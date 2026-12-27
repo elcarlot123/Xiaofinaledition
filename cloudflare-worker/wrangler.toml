@@ -10,5 +10,5 @@ FALLBACK_MODEL = "gpt-4o-mini"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "xiao_api_pro_control"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_name = "xiaoapipro"
+database_id = "ee57f483-c436-42a6-8535-6df5287908ef"
