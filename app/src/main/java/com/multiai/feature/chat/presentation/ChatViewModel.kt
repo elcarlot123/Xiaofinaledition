@@ -164,9 +164,8 @@ class ChatViewModel(
                 }
             }
 
-            // Keep the chat locked when server time cannot be verified. The next
-            // app start or explicit refresh can safely retry without trusting the
-            // device wall clock.
+            // Keep the chat locked when server time cannot be verified. A later
+            // app start retries safely instead of trusting the device wall clock.
             if (!ServerClock.isSynced()) {
                 _toastMessage.value =
                     "Gagal memeriksa masa berlaku voucher. Periksa koneksi lalu buka ulang aplikasi."
