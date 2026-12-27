@@ -87,7 +87,7 @@ async function audit(
     .run();
 }
 
-async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId: string; deviceHash: string } | null> {
+async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId: string; deviceHash: string; expiresAtUtcMs: number } | null> {
   const auth = req.headers.get("Authorization") ?? "";
   const deviceHash = req.headers.get("X-Device-ID") ?? "";
   if (!auth.startsWith("Bearer ") || deviceHash.length !== 64) return null;
@@ -117,7 +117,7 @@ async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId
   if (row.device_hash !== deviceHash) return null;
   if (now >= row.expires_at_utc_ms || now >= row.v_exp) return null;
 
-  return { voucherId: row.voucher_id, deviceHash };
+  return { voucherId: row.voucher_id, deviceHash, expiresAtUtcMs: row.v_exp };
 }
 
 async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
@@ -236,12 +236,13 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/voucher/refresh") {
       const session = await verifyVoucherSession(req, env);
       if (!session) return json({ error: "Unauthorized" }, 401, cors);
-      const v = await env.DB
-        .prepare("SELECT expires_at_utc_ms, is_banned FROM vouchers WHERE id = ?1")
-        .bind(session.voucherId)
-        .first<{ expires_at_utc_ms: number; is_banned: number }>();
-      if (!v || v.is_banned !== 0) return json({ error: "Forbidden" }, 403, cors);
-      return json({ server_utc_ms: now, expires_at_utc_ms: v.expires_at_utc_ms, is_banned: false }, 200, cors);
+      // verifyVoucherSession already joined the voucher row and checked its expiry.
+      // Reuse that result instead of issuing a second D1 read on every refresh.
+      return json({
+        server_utc_ms: now,
+        expires_at_utc_ms: session.expiresAtUtcMs,
+        is_banned: false,
+      }, 200, cors);
     }
 
     if (req.method === "POST" && url.pathname === "/v1/voucher/migrate") {
