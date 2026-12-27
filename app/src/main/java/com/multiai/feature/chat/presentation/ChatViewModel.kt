@@ -20,8 +20,10 @@ import com.multiai.core.network.model.RelayChatMessageDto
 import com.multiai.core.security.auth.AdminGateVerifier
 import com.multiai.core.security.device.DeviceIdProvider
 import com.multiai.core.security.storage.EncryptedSessionStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +41,8 @@ enum class AppDestination {
     VOUCHER_ACTIVATION,
     ADMIN_SETTINGS,
 }
+
+private const val MAX_VOUCHER_REFRESH_ATTEMPTS = 3
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
@@ -132,19 +136,40 @@ class ChatViewModel(
         if (snap.sessionToken.isNullOrBlank() || !SecretRedactor.isSafeRelayBaseUrl(relay)) return
         if (voucherRefreshJob?.isActive == true) return
         voucherRefreshJob = viewModelScope.launch {
-            runCatching {
-                val res = voucherApiService.refreshUtcAndStatus(
-                    endpointUrl = "$relay/v1/voucher/refresh",
-                    request = RefreshUtcRequest(
-                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
-                        clientTimestampMs = ServerClock.nowUtcMs(),
-                    ),
-                )
-                ServerClock.syncWithServerUtc(res.serverUtcMs)
-                if (res.isBanned) {
-                    sessionStore.triggerHardLockout()
-                    _destination.value = AppDestination.VOUCHER_ACTIVATION
+            repeat(MAX_VOUCHER_REFRESH_ATTEMPTS) { attempt ->
+                try {
+                    val res = voucherApiService.refreshUtcAndStatus(
+                        endpointUrl = "$relay/v1/voucher/refresh",
+                        request = RefreshUtcRequest(
+                            nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                            clientTimestampMs = ServerClock.nowUtcMs(),
+                        ),
+                    )
+                    if (res.serverUtcMs <= 0L) {
+                        throw IllegalStateException("Relay returned an invalid server time.")
+                    }
+
+                    ServerClock.syncWithServerUtc(res.serverUtcMs)
+                    if (res.isBanned) {
+                        sessionStore.triggerHardLockout()
+                        _destination.value = AppDestination.VOUCHER_ACTIVATION
+                    }
+                    return@launch
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    if (attempt < MAX_VOUCHER_REFRESH_ATTEMPTS - 1) {
+                        delay(1_000L shl attempt)
+                    }
                 }
+            }
+
+            // Keep the chat locked when server time cannot be verified. The next
+            // app start or explicit refresh can safely retry without trusting the
+            // device wall clock.
+            if (!ServerClock.isSynced()) {
+                _toastMessage.value =
+                    "Gagal memeriksa masa berlaku voucher. Periksa koneksi lalu buka ulang aplikasi."
             }
         }
     }
