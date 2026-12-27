@@ -1,0 +1,166 @@
+name: Xiao Api Pro Android CI
+
+on:
+  push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main", "develop"]
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build type (debug or release)"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+          - release
+      flavor:
+        description: "Product flavor (optional; leave empty for default single APK)"
+        required: false
+        default: ""
+        type: string
+      abi_split:
+        description: "Single target ABI (none/universal/arm64-v8a/armeabi-v7a)"
+        required: false
+        default: "universal"
+        type: choice
+        options:
+          - universal
+          - none
+          - arm64-v8a
+          - armeabi-v7a
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-single-apk:
+    name: Build & Verify Single APK (JDK 21)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "21"
+          cache: "gradle"
+
+      - name: Single-APK ABI Split Guard & Normalization
+        id: guard
+        env:
+          INPUT_BUILD_TYPE: ${{ github.event.inputs.build_type || 'debug' }}
+          INPUT_FLAVOR: ${{ github.event.inputs.flavor || '' }}
+          INPUT_ABI: ${{ github.event.inputs.abi_split || 'universal' }}
+        run: |
+          set -euo pipefail
+          BUILD_TYPE=$(echo "$INPUT_BUILD_TYPE" | tr '[:upper:]' '[:lower:]' | xargs)
+          FLAVOR=$(echo "$INPUT_FLAVOR" | xargs)
+          ABI_RAW=$(echo "$INPUT_ABI" | tr '[:upper:]' '[:lower:]' | xargs)
+
+          case "$BUILD_TYPE" in
+            debug|release) ;;
+            *) echo "::error::Invalid build_type='$BUILD_TYPE' (expected debug|release)"; exit 1 ;;
+          esac
+
+          if [ -n "$FLAVOR" ] && ! echo "$FLAVOR" | grep -qE '^[a-zA-Z][a-zA-Z0-9]*$'; then
+            echo "::error::Invalid flavor='$FLAVOR'"; exit 1
+          fi
+
+          ABI_FLAG=""
+          case "$ABI_RAW" in
+            ""|none|universal)
+              ABI_NORM="universal"
+              ;;
+            arm64-v8a|armeabi-v7a)
+              ABI_NORM="$ABI_RAW"
+              ABI_FLAG="-PtargetAbi=$ABI_NORM"
+              ;;
+            *)
+              echo "::error::Invalid abi_split='$ABI_RAW' (allowed: none, universal, arm64-v8a, armeabi-v7a)"; exit 1
+              ;;
+          esac
+
+          TYPE_CAP="$(echo "${BUILD_TYPE:0:1}" | tr '[:lower:]' '[:upper:]')${BUILD_TYPE:1}"
+          FLAVOR_CAP=""
+          if [ -n "$FLAVOR" ]; then
+            FLAVOR_CAP="$(echo "${FLAVOR:0:1}" | tr '[:lower:]' '[:upper:]')${FLAVOR:1}"
+          fi
+          TASK=":app:assemble${FLAVOR_CAP}${TYPE_CAP}"
+
+          echo "build_type=$BUILD_TYPE" >> "$GITHUB_OUTPUT"
+          echo "abi_norm=$ABI_NORM" >> "$GITHUB_OUTPUT"
+          echo "abi_flag=$ABI_FLAG" >> "$GITHUB_OUTPUT"
+          echo "gradle_task=$TASK" >> "$GITHUB_OUTPUT"
+          echo "Normalized single-APK target: task=$TASK abi=$ABI_NORM"
+
+      - name: Security sanity check (no provider API keys in APK source)
+        run: |
+          set -euo pipefail
+          if grep -rnE '(AIza[0-9A-Za-z\-_]{30,}|sk-[A-Za-z0-9\-_]{24,})' app/src/ ; then
+            echo "::error::Hardcoded provider API key detected in app/src/!"
+            exit 1
+          fi
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests & lint gate
+        env:
+          # Isolated CI/relay environment only — NEVER embedded in APK source or BuildConfig
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Optional build-time admin unlock gate (hashed to SHA-256 if plaintext is provided)
+          ADMIN_UNLOCK_PASSWORD_SHA256: ${{ secrets.ADMIN_UNLOCK_PASSWORD_SHA256 }}
+          ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Check signing secrets for release builds
+        if: steps.guard.outputs.build_type == 'release'
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "::error::Release build requires STORE_PASSWORD and KEY_PASSWORD repository secrets."
+            exit 1
+          fi
+
+      - name: Assemble Single Target APK
+        env:
+          # Isolated CI/relay environment only — zero provider key baked into APK
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Build-time admin unlock gate (only SHA-256 digest is injected into BuildConfig)
+          ADMIN_UNLOCK_PASSWORD_SHA256: ${{ secrets.ADMIN_UNLOCK_PASSWORD_SHA256 }}
+          ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
+        run: ./gradlew "${{ steps.guard.outputs.gradle_task }}" ${{ steps.guard.outputs.abi_flag }} --no-daemon
+
+      - name: Verify exactly one APK artifact produced
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          APK_COUNT=$(find app/build/outputs/apk -name "*.apk" | wc -l | xargs)
+          if [ "$APK_COUNT" -ne 1 ]; then
+            echo "::error::Single-APK guard failed: expected 1 APK, found $APK_COUNT"
+            find app/build/outputs/apk -name "*.apk"
+            exit 1
+          fi
+          APK_PATH=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "Verified single APK: $APK_PATH"
+
+      - name: Upload Single APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiao-api-pro-${{ steps.guard.outputs.build_type }}-${{ steps.guard.outputs.abi_norm }}
+          path: ${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+          retention-days: 14

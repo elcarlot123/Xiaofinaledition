@@ -1,0 +1,19 @@
+{
+  "id": "xiao_dark_ember",
+  "displayName": "Ember",
+  "isDefaultFallback": false,
+  "background": "#120E0B",
+  "surface": "#1C1612",
+  "surfaceVariant": "#261E18",
+  "primary": "#F2A65A",
+  "onPrimary": "#2A1503",
+  "secondary": "#E87A90",
+  "onBackground": "#F6EFEA",
+  "onSurface": "#EDE3DC",
+  "onSurfaceVariant": "#AE9D91",
+  "outline": "#352920",
+  "danger": "#FF6E6E",
+  "warning": "#FFC466",
+  "backdropAsset": "xiao_bg_ember_1x1",
+  "backdropAlpha": 0.09
+}

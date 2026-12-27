@@ -1,0 +1,705 @@
+package com.multiai.feature.chat.presentation
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.multiai.core.common.result.AppResult
+import com.multiai.core.common.security.SecretRedactor
+import com.multiai.core.common.time.ServerClock
+import com.multiai.core.database.dao.ChatDao
+import com.multiai.core.database.entity.MessageEntity
+import com.multiai.core.database.entity.PromptPresetEntity
+import com.multiai.core.database.entity.ThreadEntity
+import com.multiai.core.network.api.VoucherApiService
+import com.multiai.core.network.client.RelaySseClient
+import com.multiai.core.network.model.ActivateVoucherRequest
+import com.multiai.core.network.model.AdminChallengeResponse
+import com.multiai.core.network.model.AdminVerifyRequest
+import com.multiai.core.network.model.MigrateDeviceRequest
+import com.multiai.core.network.model.RefreshUtcRequest
+import com.multiai.core.network.model.RelayChatMessageDto
+import com.multiai.core.security.auth.AdminGateVerifier
+import com.multiai.core.security.device.DeviceIdProvider
+import com.multiai.core.security.storage.EncryptedSessionStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+enum class AppDestination {
+    CHAT,
+    VOUCHER_CATALOG,
+    VOUCHER_ACTIVATION,
+    ADMIN_SETTINGS,
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatViewModel(
+    private val chatDao: ChatDao,
+    private val sessionStore: EncryptedSessionStore,
+    private val deviceIdProvider: DeviceIdProvider,
+    private val relaySseClient: RelaySseClient,
+    private val voucherApiService: VoucherApiService,
+    val voucherPackageRepository: com.multiai.feature.voucher.domain.repository.VoucherPackageRepository,
+) : ViewModel() {
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _activeThreadId = MutableStateFlow<String?>(null)
+    val activeThreadId: StateFlow<String?> = _activeThreadId.asStateFlow()
+
+    private val _streamingMessageId = MutableStateFlow<String?>(null)
+    val streamingMessageId: StateFlow<String?> = _streamingMessageId.asStateFlow()
+
+    private val _composerText = MutableStateFlow("")
+    val composerText: StateFlow<String> = _composerText.asStateFlow()
+
+    private val _destination = MutableStateFlow(AppDestination.CHAT)
+    val destination: StateFlow<AppDestination> = _destination.asStateFlow()
+
+    private val _voucherFeedback = MutableStateFlow<String?>(null)
+    val voucherFeedback: StateFlow<String?> = _voucherFeedback.asStateFlow()
+
+    private val _voucherSubmitting = MutableStateFlow(false)
+    val voucherSubmitting: StateFlow<Boolean> = _voucherSubmitting.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    // In-memory only; wiped on admin logout and never exported or written to logs
+    private val _adminProofToken = MutableStateFlow<String?>(null)
+    val adminProofToken: StateFlow<String?> = _adminProofToken.asStateFlow()
+
+    private val _selectedPackageId = MutableStateFlow<String?>(null)
+    val selectedPackageId: StateFlow<String?> = _selectedPackageId.asStateFlow()
+
+    private val _selectedPackageLabel = MutableStateFlow<String?>(null)
+    val selectedPackageLabel: StateFlow<String?> = _selectedPackageLabel.asStateFlow()
+
+    private val _lastPackageSyncLabel = MutableStateFlow("Belum disinkronkan")
+    val lastPackageSyncLabel: StateFlow<String> = _lastPackageSyncLabel.asStateFlow()
+
+    val allAdminPackages: StateFlow<List<com.multiai.core.database.entity.VoucherPackageEntity>> =
+        voucherPackageRepository.allPackages
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val sessionState: StateFlow<EncryptedSessionStore.SessionSnapshot> = sessionStore.sessionState
+
+    val threads: StateFlow<List<ThreadEntity>> = _searchQuery
+        .flatMapLatest { q ->
+            if (q.isBlank()) chatDao.observeThreads() else chatDao.searchThreads(q.trim())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val messages: StateFlow<List<MessageEntity>> = _activeThreadId
+        .flatMapLatest { tid ->
+            if (tid == null) flowOf(emptyList()) else chatDao.observeMessages(tid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val pinnedMessages: StateFlow<List<MessageEntity>> = _activeThreadId
+        .flatMapLatest { tid ->
+            if (tid == null) flowOf(emptyList()) else chatDao.observePinnedMessages(tid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val presets: StateFlow<List<PromptPresetEntity>> = chatDao.observePresets()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private var activeStreamJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            if (chatDao.countPresets() == 0) {
+                chatDao.upsertPresets(defaultPresets())
+            }
+            refreshUtcIfActive()
+        }
+    }
+
+    fun refreshUtcIfActive() {
+        val snap = sessionStore.sessionState.value
+        val relay = snap.relayBaseUrl.trim().trimEnd('/')
+        if (snap.sessionToken.isNullOrBlank() || !SecretRedactor.isSafeRelayBaseUrl(relay)) return
+        viewModelScope.launch {
+            runCatching {
+                val res = voucherApiService.refreshUtcAndStatus(
+                    endpointUrl = "$relay/v1/voucher/refresh",
+                    request = RefreshUtcRequest(
+                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                        clientTimestampMs = ServerClock.nowUtcMs(),
+                    ),
+                )
+                ServerClock.syncWithServerUtc(res.serverUtcMs)
+                if (res.isBanned) {
+                    sessionStore.triggerHardLockout()
+                    _destination.value = AppDestination.VOUCHER_ACTIVATION
+                }
+            }
+        }
+    }
+
+    fun unlockAdminWithPassword(
+        rawPassword: String,
+        verifier: AdminGateVerifier,
+    ): AdminGateVerifier.PasswordVerifyResult {
+        val result = verifier.verifyPassword(rawPassword)
+        if (result is AdminGateVerifier.PasswordVerifyResult.Unlocked) {
+            sessionStore.incrementCachedAdminLoginOptimistic()
+            _destination.value = AppDestination.ADMIN_SETTINGS
+        }
+        return result
+    }
+
+    suspend fun requestAdminChallengeFromServer(): AppResult<AdminChallengeResponse> {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            return AppResult.Error("No HTTPS relay linked.")
+        }
+        return try {
+            val res = voucherApiService.requestAdminChallenge("$relay/v1/admin/challenge")
+            sessionStore.updateCachedAdminLoginsUsed(res.loginsUsed)
+            AppResult.Success(res)
+        } catch (http: retrofit2.HttpException) {
+            AppResult.Error(
+                message = "Server challenge rejected (HTTP ${http.code()}).",
+                httpCode = http.code(),
+            )
+        } catch (t: Throwable) {
+            AppResult.Error(SecretRedactor.redact(t.message ?: "Challenge request failed."), cause = t)
+        }
+    }
+
+    /**
+     * Separate server-side authorization flow for issuing `X-Admin-Proof`.
+     * Required by sensitive Cloudflare Worker mutations such as `PUT /v1/admin/voucher-packages`.
+     * NEVER satisfied by the local build-time unlock password alone.
+     */
+    suspend fun verifyAdminGateOnServer(
+        envelope: AdminGateVerifier.ChallengeEnvelope,
+        hmacTagHex: String,
+    ): AppResult<Unit> {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            return AppResult.Error("Hubungkan Relay HTTPS terlebih dahulu untuk memperoleh X-Admin-Proof.")
+        }
+        return try {
+            val res = voucherApiService.verifyAdminGate(
+                endpointUrl = "$relay/v1/admin/verify",
+                request = AdminVerifyRequest(
+                    challengeHex = envelope.challenge64ByteHex,
+                    hmacTagHex = hmacTagHex.trim(),
+                    nonce = envelope.issuedNonce,
+                ),
+            )
+            sessionStore.updateCachedAdminLoginsUsed(res.loginsUsed)
+            if (res.verified && !res.adminProofToken.isNullOrBlank()) {
+                _adminProofToken.value = res.adminProofToken
+                _toastMessage.value = "Otorisasi server (X-Admin-Proof) aktif."
+                AppResult.Success(Unit)
+            } else {
+                AppResult.Error("Server menolak tanda tangan HMAC.", httpCode = 403)
+            }
+        } catch (http: retrofit2.HttpException) {
+            AppResult.Error(
+                message = "Server rejected admin verification (HTTP ${http.code()}).",
+                httpCode = http.code(),
+            )
+        } catch (t: Throwable) {
+            AppResult.Error(SecretRedactor.redact(t.message ?: "Admin verification failed."), cause = t)
+        }
+    }
+
+    fun navigateTo(dest: AppDestination) {
+        _destination.value = dest
+    }
+
+    fun onSearchQueryChange(q: String) {
+        _searchQuery.value = q
+    }
+
+    fun onComposerChange(text: String) {
+        _composerText.value = text
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun selectThread(threadId: String?) {
+        cancelActiveStream()
+        _activeThreadId.value = threadId
+    }
+
+    fun startNewThread() {
+        cancelActiveStream()
+        _activeThreadId.value = null
+        _composerText.value = ""
+    }
+
+    fun deleteThread(threadId: String) {
+        viewModelScope.launch {
+            if (_activeThreadId.value == threadId) {
+                cancelActiveStream()
+                _activeThreadId.value = null
+            }
+            chatDao.deleteThread(threadId)
+            _toastMessage.value = "Thread deleted"
+        }
+    }
+
+    fun setThemePreset(presetId: String) {
+        sessionStore.setThemePreset(presetId)
+    }
+
+    fun toggleCompactMode() {
+        sessionStore.setCompactMode(!sessionStore.sessionState.value.compactMode)
+    }
+
+    fun selectModel(modelId: String) {
+        sessionStore.setSelectedModel(modelId)
+        val tid = _activeThreadId.value ?: return
+        viewModelScope.launch {
+            chatDao.updateThreadModel(tid, modelId, System.currentTimeMillis())
+        }
+    }
+
+    fun saveRelayBaseUrl(rawUrl: String): Boolean {
+        val ok = sessionStore.saveRelayBaseUrl(rawUrl)
+        if (ok) {
+            _toastMessage.value = if (rawUrl.isBlank()) "Relay cleared" else "Relay endpoint saved"
+        }
+        return ok
+    }
+
+    fun saveSellerWhatsAppConfig(rawNumber: String, rawStoreLabel: String): Boolean {
+        val ok = sessionStore.saveSellerWhatsAppConfig(rawNumber, rawStoreLabel)
+        if (ok) {
+            _toastMessage.value = if (rawNumber.isBlank()) {
+                "Nomor WhatsApp penjual dihapus"
+            } else {
+                "Nomor WhatsApp penjual disimpan"
+            }
+        }
+        return ok
+    }
+
+    fun prepareWhatsAppOrder(
+        pkg: com.multiai.core.database.entity.VoucherPackageEntity,
+    ): com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.OrderLaunchPlan {
+        val snap = sessionStore.sessionState.value
+        return com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.resolveOrderPlan(
+            sellerNumber = snap.sellerWhatsAppNumber,
+            pkg = pkg,
+            deviceFingerprint = deviceIdProvider.shortFingerprint(),
+            sellerStoreLabel = snap.sellerStoreLabel,
+            knownRawAndroidId = deviceIdProvider.rawIdForRedactionOnly(),
+            knownDeviceIdHash = deviceIdProvider.deviceIdHash(),
+            knownSessionToken = snap.sessionToken,
+        )
+    }
+
+    fun onAdminLogout() {
+        _adminProofToken.value = null
+        _destination.value = AppDestination.CHAT
+        _toastMessage.value = "Admin signed out — consumed login quota is not refunded."
+    }
+
+    fun selectPackageAndContinueToActivation(packageId: String, packageLabel: String) {
+        _selectedPackageId.value = packageId
+        _selectedPackageLabel.value = packageLabel
+        _destination.value = AppDestination.VOUCHER_ACTIVATION
+    }
+
+    fun openActivationDirect() {
+        _selectedPackageId.value = null
+        _selectedPackageLabel.value = null
+        _destination.value = AppDestination.VOUCHER_ACTIVATION
+    }
+
+    fun clearSelectedPackage() {
+        _selectedPackageId.value = null
+        _selectedPackageLabel.value = null
+        _destination.value = AppDestination.VOUCHER_CATALOG
+    }
+
+    private fun currentTimeShort(): String {
+        val sdf = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+        return sdf.format(java.util.Date())
+    }
+
+    suspend fun saveAdminPackage(
+        editingId: String?,
+        name: String,
+        durationDays: Int,
+        priceIdr: Long,
+        currency: String,
+        quotaNote: String,
+        isActive: Boolean,
+        sortOrder: Int,
+    ): AppResult<com.multiai.core.database.entity.VoucherPackageEntity> {
+        val result = voucherPackageRepository.upsertLocal(
+            editingId = editingId,
+            name = name,
+            durationDays = durationDays,
+            priceIdr = priceIdr,
+            currency = currency,
+            quotaNote = quotaNote,
+            isActive = isActive,
+            sortOrder = sortOrder,
+        )
+        if (result is AppResult.Success) {
+            _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
+        }
+        return result
+    }
+
+    fun toggleAdminPackageActive(packageId: String, active: Boolean) {
+        viewModelScope.launch {
+            voucherPackageRepository.toggleActive(packageId, active)
+            _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
+        }
+    }
+
+    fun deleteAdminPackage(packageId: String) {
+        viewModelScope.launch {
+            voucherPackageRepository.deletePackage(packageId)
+            _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
+            _toastMessage.value = "Paket dihapus"
+        }
+    }
+
+    suspend fun syncAdminPackagesToServer(): AppResult<Int> {
+        val result = voucherPackageRepository.syncAllPackagesToRelay(
+            relayBaseUrl = sessionStore.sessionState.value.relayBaseUrl,
+            adminProofToken = _adminProofToken.value,
+        )
+        if (result is AppResult.Success) {
+            _lastPackageSyncLabel.value = "Server OK • ${currentTimeShort()}"
+        } else if (result is AppResult.Error) {
+            _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
+        }
+        return result
+    }
+
+    fun dismissLockoutToLocalWorkspace() {
+        sessionStore.clearLockoutForRetry()
+        _destination.value = AppDestination.CHAT
+    }
+
+    fun togglePin(message: MessageEntity) {
+        viewModelScope.launch {
+            chatDao.setMessagePinned(message.id, !message.isPinned)
+            _toastMessage.value = if (!message.isPinned) "Message pinned" else "Message unpinned"
+        }
+    }
+
+    fun forkFromMessage(target: MessageEntity) {
+        val sourceTid = target.threadId
+        viewModelScope.launch {
+            val sourceThread = chatDao.getThreadById(sourceTid) ?: return@launch
+            val allMsgs = chatDao.getMessagesSnapshot(sourceTid)
+            val cutIndex = allMsgs.indexOfFirst { it.id == target.id }
+            if (cutIndex < 0) return@launch
+            val now = System.currentTimeMillis()
+            val newThreadId = UUID.randomUUID().toString()
+            val forkedThread = ThreadEntity(
+                id = newThreadId,
+                title = "↳ ${sourceThread.title.take(28)}",
+                modelId = sourceThread.modelId,
+                summary = sourceThread.summary,
+                parentThreadId = sourceThread.id,
+                forkedFromMessageId = target.id,
+                createdAt = now,
+                updatedAt = now,
+            )
+            val copied = allMsgs.take(cutIndex + 1).map { m ->
+                m.copy(id = UUID.randomUUID().toString(), threadId = newThreadId)
+            }
+            chatDao.insertForkedThread(forkedThread, copied)
+            _activeThreadId.value = newThreadId
+            _toastMessage.value = "Forked branch (${copied.size} messages)"
+        }
+    }
+
+    fun buildRedactedExport(): String {
+        val snapshot = sessionStore.sessionState.value
+        val activeTid = _activeThreadId.value
+        val activeTitle = threads.value.firstOrNull { it.id == activeTid }?.title ?: "肖 Api Pro Thread"
+        val pairs = messages.value.map { it.role to it.content }
+        return SecretRedactor.buildRedactedMarkdownExport(
+            threadTitle = activeTitle,
+            modelId = snapshot.selectedModelId,
+            messages = pairs,
+            knownRawAndroidId = deviceIdProvider.rawIdForRedactionOnly(),
+            knownDeviceIdHash = deviceIdProvider.deviceIdHash(),
+            knownSessionToken = snapshot.sessionToken,
+        )
+    }
+
+    fun cancelActiveStream() {
+        activeStreamJob?.cancel()
+        activeStreamJob = null
+        _streamingMessageId.value = null
+    }
+
+    fun sendMessage() {
+        val text = _composerText.value.trim()
+        val snap = sessionStore.sessionState.value
+        if (text.isEmpty() || !snap.chatEnabled || _streamingMessageId.value != null) return
+        _composerText.value = ""
+
+        activeStreamJob = viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val threadId = _activeThreadId.value ?: UUID.randomUUID().toString().also { newId ->
+                val autoTitle = text.lineSequence().first().take(38).ifBlank { "New Conversation" }
+                chatDao.upsertThread(
+                    ThreadEntity(
+                        id = newId,
+                        title = autoTitle,
+                        modelId = snap.selectedModelId,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                _activeThreadId.value = newId
+            }
+
+            val userMsg = MessageEntity(
+                id = UUID.randomUUID().toString(),
+                threadId = threadId,
+                role = "user",
+                content = text,
+                modelId = snap.selectedModelId,
+                createdAt = now,
+            )
+            chatDao.upsertMessage(userMsg)
+            chatDao.updateThreadTitle(
+                threadId = threadId,
+                title = (threads.value.firstOrNull { it.id == threadId }?.title ?: text.take(38)),
+                updatedAt = now,
+            )
+
+            // If no HTTPS relay is configured, report honestly instead of fabricating an AI response
+            if (!SecretRedactor.isSafeRelayBaseUrl(snap.relayBaseUrl)) {
+                val infoMsg = MessageEntity(
+                    id = UUID.randomUUID().toString(),
+                    threadId = threadId,
+                    role = "assistant",
+                    content = "No HTTPS relay endpoint is linked yet, so your prompt was saved locally in Room.\n\n" +
+                        "To stream live Multi-AI responses with zero provider API keys inside the APK:\n" +
+                        "1. Open the drawer and trigger Admin Settings (long-press or triple-tap the subtle pill at the footer).\n" +
+                        "2. Verify the 64-byte challenge gate and enter your Cloudflare Workers relay base URL.\n\n" +
+                        "```bash\n# Example relay deployment\ncd cloudflare-worker && npx wrangler deploy\n```",
+                    modelId = snap.selectedModelId,
+                    isError = false,
+                    createdAt = now + 1L,
+                )
+                chatDao.upsertMessage(infoMsg)
+                activeStreamJob = null
+                return@launch
+            }
+
+            // Prepare streaming assistant message with 60ms throttled UI flush
+            val history = chatDao.getMessagesSnapshot(threadId).map {
+                RelayChatMessageDto(role = it.role, content = it.content)
+            }
+            val assistantId = UUID.randomUUID().toString()
+            _streamingMessageId.value = assistantId
+            chatDao.upsertMessage(
+                MessageEntity(
+                    id = assistantId,
+                    threadId = threadId,
+                    role = "assistant",
+                    content = "",
+                    modelId = snap.selectedModelId,
+                    createdAt = now + 1L,
+                ),
+            )
+
+            run {
+                val buffer = StringBuilder()
+                var lastFlushMs = 0L
+                var currentModel = snap.selectedModelId
+                var fallbackBadge: String? = null
+
+                relaySseClient.streamChat(
+                    relayBaseUrl = snap.relayBaseUrl,
+                    modelId = snap.selectedModelId,
+                    messages = history,
+                    compactMode = snap.compactMode,
+                ).collect { event ->
+                    when (event) {
+                        is RelaySseClient.StreamEvent.Token -> {
+                            buffer.append(event.delta)
+                            if (!event.activeModel.isNullOrBlank()) currentModel = event.activeModel
+                            if (!event.fallbackFrom.isNullOrBlank()) {
+                                fallbackBadge = "Fallback: ${event.fallbackFrom} → $currentModel"
+                            }
+                            val t = System.currentTimeMillis()
+                            if (t - lastFlushMs >= STREAM_THROTTLE_MS) {
+                                lastFlushMs = t
+                                chatDao.upsertMessage(
+                                    MessageEntity(
+                                        id = assistantId,
+                                        threadId = threadId,
+                                        role = "assistant",
+                                        content = buffer.toString(),
+                                        modelId = currentModel,
+                                        fallbackModelBadge = fallbackBadge,
+                                        createdAt = now + 1L,
+                                    ),
+                                )
+                            }
+                        }
+                        is RelaySseClient.StreamEvent.Completed -> {
+                            chatDao.upsertMessage(
+                                MessageEntity(
+                                    id = assistantId,
+                                    threadId = threadId,
+                                    role = "assistant",
+                                    content = buffer.toString().ifBlank { "(Empty response from relay)" },
+                                    modelId = event.finalModel ?: currentModel,
+                                    fallbackModelBadge = fallbackBadge,
+                                    createdAt = now + 1L,
+                                ),
+                            )
+                            _streamingMessageId.value = null
+                        }
+                        is RelaySseClient.StreamEvent.Failed -> {
+                            chatDao.upsertMessage(
+                                MessageEntity(
+                                    id = assistantId,
+                                    threadId = threadId,
+                                    role = "assistant",
+                                    content = SecretRedactor.redact(event.message),
+                                    modelId = currentModel,
+                                    fallbackModelBadge = fallbackBadge,
+                                    isError = true,
+                                    createdAt = now + 1L,
+                                ),
+                            )
+                            _streamingMessageId.value = null
+                            if (event.isLockout) {
+                                _destination.value = AppDestination.VOUCHER_ACTIVATION
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun activateVoucher(username: String, voucherCode: String) {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            _voucherFeedback.value = "Link your HTTPS Cloudflare Workers relay URL in Admin Settings first."
+            return
+        }
+        viewModelScope.launch {
+            _voucherSubmitting.value = true
+            _voucherFeedback.value = null
+            runCatching {
+                val res = voucherApiService.activateVoucher(
+                    endpointUrl = "$relay/v1/voucher/activate",
+                    request = ActivateVoucherRequest(
+                        username = username.trim(),
+                        voucherCode = voucherCode.trim(),
+                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                        clientTimestampMs = ServerClock.nowUtcMs(),
+                    ),
+                )
+                ServerClock.syncWithServerUtc(res.serverUtcMs)
+                sessionStore.saveVoucherSession(
+                    sessionToken = res.sessionToken,
+                    username = res.username,
+                    voucherHint = res.voucherHint,
+                    expiresAtUtcMs = res.expiresAtUtcMs,
+                )
+                _voucherFeedback.value = "Voucher bound to device ${res.deviceFingerprintShort}."
+                _destination.value = AppDestination.CHAT
+            }.onFailure { err ->
+                _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Voucher activation failed.")
+            }
+            _voucherSubmitting.value = false
+        }
+    }
+
+    fun migrateDevice(username: String, migrationCode: String) {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            _voucherFeedback.value = "Link your HTTPS Cloudflare Workers relay URL in Admin Settings first."
+            return
+        }
+        viewModelScope.launch {
+            _voucherSubmitting.value = true
+            _voucherFeedback.value = null
+            runCatching {
+                val res = voucherApiService.migrateDevice(
+                    endpointUrl = "$relay/v1/voucher/migrate",
+                    request = MigrateDeviceRequest(
+                        username = username.trim(),
+                        migrationCode = migrationCode.trim(),
+                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                        clientTimestampMs = ServerClock.nowUtcMs(),
+                    ),
+                )
+                ServerClock.syncWithServerUtc(res.serverUtcMs)
+                sessionStore.saveVoucherSession(
+                    sessionToken = res.sessionToken,
+                    username = res.username,
+                    voucherHint = res.voucherHint,
+                    expiresAtUtcMs = res.expiresAtUtcMs,
+                )
+                _voucherFeedback.value = "Device migrated cleanly to ${res.deviceFingerprintShort}."
+                _destination.value = AppDestination.CHAT
+            }.onFailure { err ->
+                _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Device migration failed.")
+            }
+            _voucherSubmitting.value = false
+        }
+    }
+
+    private fun defaultPresets(): List<PromptPresetEntity> = listOf(
+        PromptPresetEntity(
+            id = "preset_sec_audit",
+            title = "Security Diff Audit",
+            category = "Security",
+            prompt = "Audit this Kotlin diff for key leaks, unvalidated URLs, Room migration mismatches, and HTTP 401/403 lockout gaps.",
+            isCompactRecommended = false,
+        ),
+        PromptPresetEntity(
+            id = "preset_compose_polish",
+            title = "Compose Refactor",
+            category = "Android",
+            prompt = "Refactor this Jetpack Compose screen for edge-to-edge WindowInsets, 48.dp touch targets, and minimal recomposition.",
+            isCompactRecommended = false,
+        ),
+        PromptPresetEntity(
+            id = "preset_sql_migration",
+            title = "Room Migration Check",
+            category = "Database",
+            prompt = "Verify my SQLite ALTER TABLE migration statements match the Room @Entity schema annotations verbatim.",
+            isCompactRecommended = true,
+        ),
+        PromptPresetEntity(
+            id = "preset_tldr",
+            title = "Concise TL;DR",
+            category = "Quota Saver",
+            prompt = "Summarize the key engineering decisions in 5 crisp bullet points.",
+            isCompactRecommended = true,
+        ),
+    )
+
+    companion object {
+        const val STREAM_THROTTLE_MS = 60L
+    }
+}

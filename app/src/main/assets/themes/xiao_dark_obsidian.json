@@ -1,0 +1,19 @@
+{
+  "id": "xiao_dark_obsidian",
+  "displayName": "Obsidian",
+  "isDefaultFallback": true,
+  "background": "#0A0D12",
+  "surface": "#11161E",
+  "surfaceVariant": "#18202B",
+  "primary": "#48E5D8",
+  "onPrimary": "#04211E",
+  "secondary": "#8EA8FF",
+  "onBackground": "#F0F4F8",
+  "onSurface": "#E6EDF5",
+  "onSurfaceVariant": "#94A3B8",
+  "outline": "#242E3D",
+  "danger": "#FF6B6B",
+  "warning": "#F7B955",
+  "backdropAsset": "xiao_bg_obsidian_1x1",
+  "backdropAlpha": 0.08
+}

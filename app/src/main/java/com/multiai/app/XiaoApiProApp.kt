@@ -1,0 +1,195 @@
+package com.multiai.app
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.multiai.core.common.security.SecretRedactor
+import com.multiai.core.designsystem.theme.MultiAiTheme
+import com.multiai.core.designsystem.theme.ThemePresetLoader
+import com.multiai.feature.chat.presentation.AppDestination
+import com.multiai.feature.chat.presentation.ChatViewModel
+import com.multiai.feature.chat.ui.ChatScreen
+import com.multiai.feature.settings.ui.NetworkTokenSection
+import com.multiai.feature.settings.ui.SettingsLoginGateSheet
+import com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel
+import com.multiai.feature.voucher.ui.ActivationScreen
+import com.multiai.feature.voucher.ui.VoucherPackageCatalogScreen
+
+@Composable
+fun XiaoApiProApp(container: AppContainer) {
+    val context = LocalContext.current
+    val factory = remember(container) {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return when {
+                    modelClass.isAssignableFrom(ChatViewModel::class.java) -> ChatViewModel(
+                        chatDao = container.database.chatDao(),
+                        sessionStore = container.sessionStore,
+                        deviceIdProvider = container.deviceIdProvider,
+                        relaySseClient = container.relaySseClient,
+                        voucherApiService = container.voucherApiService,
+                        voucherPackageRepository = container.voucherPackageRepository,
+                    ) as T
+                    modelClass.isAssignableFrom(VoucherPackageCatalogViewModel::class.java) ->
+                        VoucherPackageCatalogViewModel(container.voucherPackageRepository) as T
+                    else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+        }
+    }
+    val vm: ChatViewModel = viewModel(factory = factory)
+    val catalogVm: VoucherPackageCatalogViewModel = viewModel(factory = factory)
+
+    val session by vm.sessionState.collectAsStateWithLifecycle()
+    val threads by vm.threads.collectAsStateWithLifecycle()
+    val activeThreadId by vm.activeThreadId.collectAsStateWithLifecycle()
+    val messages by vm.messages.collectAsStateWithLifecycle()
+    val pinnedMessages by vm.pinnedMessages.collectAsStateWithLifecycle()
+    val presets by vm.presets.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val composerText by vm.composerText.collectAsStateWithLifecycle()
+    val streamingMessageId by vm.streamingMessageId.collectAsStateWithLifecycle()
+    val destination by vm.destination.collectAsStateWithLifecycle()
+    val voucherFeedback by vm.voucherFeedback.collectAsStateWithLifecycle()
+    val voucherSubmitting by vm.voucherSubmitting.collectAsStateWithLifecycle()
+    val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
+    val adminProofToken by vm.adminProofToken.collectAsStateWithLifecycle()
+    val allAdminPackages by vm.allAdminPackages.collectAsStateWithLifecycle()
+    val selectedPackageId by vm.selectedPackageId.collectAsStateWithLifecycle()
+    val selectedPackageLabel by vm.selectedPackageLabel.collectAsStateWithLifecycle()
+    val lastPackageSyncLabel by vm.lastPackageSyncLabel.collectAsStateWithLifecycle()
+
+    val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
+    val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
+    val catalogRefreshing by catalogVm.isRefreshing.collectAsStateWithLifecycle()
+    val catalogStatus by catalogVm.statusBanner.collectAsStateWithLifecycle()
+    val catalogStatusError by catalogVm.isStatusError.collectAsStateWithLifecycle()
+
+    val shortFingerprint = remember(container) { container.deviceIdProvider.shortFingerprint() }
+    var showAdminGateSheet by remember { mutableStateOf(false) }
+
+    // Listen for global HTTP 401/403 hard lockout events
+    LaunchedEffect(container.hardLockoutInterceptor) {
+        container.hardLockoutInterceptor.lockoutEvents.collect {
+            vm.navigateTo(AppDestination.VOUCHER_ACTIVATION)
+        }
+    }
+
+    val activePreset = remember(session.selectedThemePresetId, context) {
+        ThemePresetLoader.loadById(context, session.selectedThemePresetId)
+    }
+
+    MultiAiTheme(preset = activePreset) {
+        when (destination) {
+            AppDestination.CHAT -> {
+                ChatScreen(
+                    session = session,
+                    shortFingerprint = shortFingerprint,
+                    threads = threads,
+                    activeThreadId = activeThreadId,
+                    messages = messages,
+                    pinnedMessages = pinnedMessages,
+                    presets = presets,
+                    searchQuery = searchQuery,
+                    composerText = composerText,
+                    streamingMessageId = streamingMessageId,
+                    toastMessage = toastMessage,
+                    onToastConsumed = vm::clearToast,
+                    onSearchChange = vm::onSearchQueryChange,
+                    onComposerChange = vm::onComposerChange,
+                    onSelectThread = vm::selectThread,
+                    onNewThread = vm::startNewThread,
+                    onDeleteThread = vm::deleteThread,
+                    onSendMessage = vm::sendMessage,
+                    onCancelStream = vm::cancelActiveStream,
+                    onSelectModel = vm::selectModel,
+                    onToggleCompactMode = vm::toggleCompactMode,
+                    onTogglePin = vm::togglePin,
+                    onForkFromMessage = vm::forkFromMessage,
+                    onSelectThemePreset = vm::setThemePreset,
+                    onBuildRedactedExport = vm::buildRedactedExport,
+                    onOpenPackageCatalog = { vm.navigateTo(AppDestination.VOUCHER_CATALOG) },
+                    onOpenVoucher = { vm.navigateTo(AppDestination.VOUCHER_ACTIVATION) },
+                    onOpenAdminGate = { showAdminGateSheet = true },
+                )
+            }
+
+            AppDestination.VOUCHER_CATALOG -> {
+                VoucherPackageCatalogScreen(
+                    packages = catalogPackages,
+                    selectedPackageId = catalogSelectedId,
+                    isRefreshing = catalogRefreshing,
+                    statusMessage = catalogStatus,
+                    isStatusError = catalogStatusError,
+                    relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl),
+                    onSelectPackage = { catalogVm.selectPackage(it.id) },
+                    onRefreshCatalog = { catalogVm.refreshFromRelay(session.relayBaseUrl) },
+                    onPrepareWhatsAppOrder = vm::prepareWhatsAppOrder,
+                    onContinueToActivation = vm::selectPackageAndContinueToActivation,
+                    onOpenActivationDirect = vm::openActivationDirect,
+                    onBack = { vm.navigateTo(AppDestination.CHAT) },
+                )
+            }
+
+            AppDestination.VOUCHER_ACTIVATION -> {
+                ActivationScreen(
+                    session = session,
+                    shortFingerprint = shortFingerprint,
+                    isSubmitting = voucherSubmitting,
+                    feedbackMessage = voucherFeedback,
+                    selectedPackageId = selectedPackageId,
+                    selectedPackageLabel = selectedPackageLabel,
+                    onClearSelectedPackage = vm::clearSelectedPackage,
+                    onActivate = vm::activateVoucher,
+                    onMigrate = vm::migrateDevice,
+                    onDismissLockoutRetry = vm::dismissLockoutToLocalWorkspace,
+                    onBack = { vm.navigateTo(AppDestination.CHAT) },
+                )
+            }
+
+            AppDestination.ADMIN_SETTINGS -> {
+                NetworkTokenSection(
+                    currentRelayBaseUrl = session.relayBaseUrl,
+                    currentSellerWhatsApp = session.sellerWhatsAppNumber,
+                    currentSellerStoreLabel = session.sellerStoreLabel,
+                    shortDeviceFingerprint = shortFingerprint,
+                    adminLoginsUsed = session.cachedAdminLoginsUsed,
+                    hasAdminProof = !adminProofToken.isNullOrBlank(),
+                    lastPackageSyncLabel = lastPackageSyncLabel,
+                    packages = allAdminPackages,
+                    adminGateVerifier = container.adminGateVerifier,
+                    onRequestServerChallenge = vm::requestAdminChallengeFromServer,
+                    onVerifyWithServer = vm::verifyAdminGateOnServer,
+                    onSaveRelayUrl = vm::saveRelayBaseUrl,
+                    onSaveSellerWhatsApp = vm::saveSellerWhatsAppConfig,
+                    onSavePackage = vm::saveAdminPackage,
+                    onTogglePackageActive = vm::toggleAdminPackageActive,
+                    onDeletePackage = vm::deleteAdminPackage,
+                    onSyncPackagesToServer = vm::syncAdminPackagesToServer,
+                    onConfirmLogout = vm::onAdminLogout,
+                    onBack = { vm.navigateTo(AppDestination.CHAT) },
+                )
+            }
+        }
+
+        if (showAdminGateSheet) {
+            SettingsLoginGateSheet(
+                adminGateVerifier = container.adminGateVerifier,
+                onSubmitPassword = { password ->
+                    vm.unlockAdminWithPassword(password, container.adminGateVerifier)
+                },
+                onDismiss = { showAdminGateSheet = false },
+                onUnlocked = { showAdminGateSheet = false },
+            )
+        }
+    }
+}

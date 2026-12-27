@@ -1,0 +1,529 @@
+package com.multiai.feature.settings.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Storefront
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.multiai.core.common.result.AppResult
+import com.multiai.core.common.security.SecretRedactor
+import com.multiai.core.database.entity.VoucherPackageEntity
+import com.multiai.core.designsystem.components.HairlineDivider
+import com.multiai.core.designsystem.components.SoftSquareBackdrop
+import com.multiai.core.network.model.AdminChallengeResponse
+import com.multiai.core.security.auth.AdminGateVerifier
+
+/**
+ * Admin Settings screen — Relay Endpoint Override, Voucher Package Catalog & Logout Control.
+ *
+ * SECURITY INVARIANTS:
+ * - NO provider API key field exists anywhere in this screen.
+ * - Relay base URL MUST use HTTPS and MUST NOT carry API keys or query secrets.
+ * - Logging out triggers a mandatory HARD WARNING confirming consumed 50-login quota is NOT refunded.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NetworkTokenSection(
+    currentRelayBaseUrl: String,
+    currentSellerWhatsApp: String = "",
+    currentSellerStoreLabel: String = "",
+    shortDeviceFingerprint: String,
+    adminLoginsUsed: Int,
+    hasAdminProof: Boolean,
+    lastPackageSyncLabel: String,
+    packages: List<VoucherPackageEntity>,
+    adminGateVerifier: AdminGateVerifier? = null,
+    onRequestServerChallenge: (suspend () -> AppResult<AdminChallengeResponse>)? = null,
+    onVerifyWithServer: (suspend (AdminGateVerifier.ChallengeEnvelope, String) -> AppResult<Unit>)? = null,
+    onSaveRelayUrl: (String) -> Boolean,
+    onSaveSellerWhatsApp: (number: String, storeLabel: String) -> Boolean = { _, _ -> true },
+    onSavePackage: suspend (
+        editingId: String?,
+        name: String,
+        durationDays: Int,
+        priceIdr: Long,
+        currency: String,
+        quotaNote: String,
+        isActive: Boolean,
+        sortOrder: Int,
+    ) -> AppResult<VoucherPackageEntity>,
+    onTogglePackageActive: (packageId: String, active: Boolean) -> Unit,
+    onDeletePackage: (packageId: String) -> Unit,
+    onSyncPackagesToServer: suspend () -> AppResult<Int>,
+    onConfirmLogout: () -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler { onBack() }
+
+    var relayDraft by remember(currentRelayBaseUrl) { mutableStateOf(currentRelayBaseUrl) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    var sellerWaDraft by remember(currentSellerWhatsApp) { mutableStateOf(currentSellerWhatsApp) }
+    var sellerLabelDraft by remember(currentSellerStoreLabel) { mutableStateOf(currentSellerStoreLabel) }
+    var waStatusMessage by remember { mutableStateOf<String?>(null) }
+    var waIsError by remember { mutableStateOf(false) }
+
+    var showServerProofSheet by remember { mutableStateOf(false) }
+    var showLogoutWarning by remember { mutableStateOf(false) }
+
+    SoftSquareBackdrop {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("admin_settings_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "Admin • Relay Control",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Link,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Cloudflare Workers Relay Override",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Text(
+                            text = "All chat streams and voucher checks pass through this HTTPS relay. " +
+                                "Master API keys remain strictly on the server — never inside this APK.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = relayDraft,
+                            onValueChange = {
+                                relayDraft = it
+                                statusMessage = null
+                            },
+                            label = { Text("Relay Base URL (HTTPS)") },
+                            placeholder = { Text("https://xiao-relay.your-subdomain.workers.dev") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("relay_url_input"),
+                        )
+                        statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    relayDraft = ""
+                                    onSaveRelayUrl("")
+                                    isError = false
+                                    statusMessage = "Relay endpoint cleared (local workspace mode)."
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("clear_relay_url_button"),
+                            ) {
+                                Text("Clear")
+                            }
+                            Button(
+                                onClick = {
+                                    val saved = onSaveRelayUrl(relayDraft)
+                                    if (saved) {
+                                        isError = false
+                                        statusMessage = "Saved: ${SecretRedactor.sanitizeRelayUrlForDisplay(relayDraft)}"
+                                    } else {
+                                        isError = true
+                                        statusMessage = "Invalid URL. Use https:// without query secrets or local IPs."
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("save_relay_url_button"),
+                            ) {
+                                Text("Save Relay")
+                            }
+                        }
+                    }
+                }
+
+                // Seller WhatsApp order routing configuration (encrypted local storage, zero secrets)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Storefront,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "Kontak WhatsApp Penjual",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        Text(
+                            text = "Digunakan saat pembeli menekan \"Pesan via WhatsApp Penjual\" di katalog paket. " +
+                                "Disimpan lokal terenkripsi tanpa secret, pepper, atau token admin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = sellerWaDraft,
+                            onValueChange = { next ->
+                                sellerWaDraft = next.filter { ch -> ch.isDigit() }
+                                waStatusMessage = null
+                            },
+                            label = { Text("Nomor WhatsApp Penjual (tanpa '+')") },
+                            placeholder = { Text("6281234567890") },
+                            supportingText = { Text("Format digit internasional, contoh: 6281234567890 (8–15 digit)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("seller_wa_number_input"),
+                        )
+                        OutlinedTextField(
+                            value = sellerLabelDraft,
+                            onValueChange = {
+                                sellerLabelDraft = it.take(60)
+                                waStatusMessage = null
+                            },
+                            label = { Text("Label Toko / Penjual (Opsional)") },
+                            placeholder = { Text("Contoh: Toko Xiao Official") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("seller_store_label_input"),
+                        )
+                        waStatusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (waIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    sellerWaDraft = ""
+                                    sellerLabelDraft = ""
+                                    onSaveSellerWhatsApp("", "")
+                                    waIsError = false
+                                    waStatusMessage = "Kontak WhatsApp penjual dihapus."
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("clear_seller_wa_button"),
+                            ) {
+                                Text("Hapus")
+                            }
+                            Button(
+                                onClick = {
+                                    val saved = onSaveSellerWhatsApp(sellerWaDraft, sellerLabelDraft)
+                                    if (saved) {
+                                        waIsError = false
+                                        waStatusMessage = if (sellerWaDraft.isBlank()) {
+                                            "Nomor WhatsApp penjual dikosongkan."
+                                        } else {
+                                            "Tersimpan: wa.me/${sellerWaDraft.trim()}"
+                                        }
+                                    } else {
+                                        waIsError = true
+                                        waStatusMessage = "Format tidak valid. Gunakan 8–15 digit internasional tanpa '+' atau awalan 0."
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1.4f)
+                                    .testTag("save_seller_wa_button"),
+                            ) {
+                                Text("Simpan WhatsApp")
+                            }
+                        }
+                    }
+                }
+
+                AdminVoucherPackagesSection(
+                    packages = packages,
+                    relayLive = SecretRedactor.isSafeRelayBaseUrl(currentRelayBaseUrl),
+                    hasAdminProof = hasAdminProof,
+                    lastSyncLabel = lastPackageSyncLabel,
+                    onSavePackage = onSavePackage,
+                    onTogglePackageActive = onTogglePackageActive,
+                    onDeletePackage = onDeletePackage,
+                    onSyncToServer = onSyncPackagesToServer,
+                )
+
+                // Security posture summary
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Active Security Invariants",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                        }
+                        HairlineDivider()
+                        PostureRow("Provider API keys in APK", "0 (Relay-Only)")
+                        PostureRow("Device binding fingerprint", shortDeviceFingerprint)
+                        PostureRow("HTTP 401/403 policy", "Hard Lockout & Wipe")
+                        PostureRow("Export auto-redaction", "Enabled (keys/64B/IDs)")
+                        PostureRow(
+                            "Admin quota (server cap)",
+                            "$adminLoginsUsed / ${AdminGateVerifier.MAX_SUCCESSFUL_ADMIN_LOGINS} used",
+                        )
+                        PostureRow(
+                            "Server proof (X-Admin-Proof)",
+                            when {
+                                hasAdminProof -> "Aktif (Server Verified)"
+                                SecretRedactor.isSafeRelayBaseUrl(currentRelayBaseUrl) -> "Belum aktif"
+                                else -> "Relay off"
+                            },
+                        )
+                        if (
+                            !hasAdminProof &&
+                            SecretRedactor.isSafeRelayBaseUrl(currentRelayBaseUrl) &&
+                            adminGateVerifier != null &&
+                            onRequestServerChallenge != null &&
+                            onVerifyWithServer != null
+                        ) {
+                            OutlinedButton(
+                                onClick = { showServerProofSheet = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_server_proof_button"),
+                            ) {
+                                Text("Verifikasi Server (X-Admin-Proof)")
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                // Logout with mandatory hard warning
+                Button(
+                    onClick = { showLogoutWarning = true },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("admin_logout_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .padding(end = 6.dp),
+                    )
+                    Text("Sign Out Admin Session")
+                }
+            }
+        }
+    }
+
+    if (showLogoutWarning) {
+        AlertDialog(
+            onDismissRequest = { showLogoutWarning = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text(stringResource(R.string.logout_hard_warning_title)) },
+            text = { Text(stringResource(R.string.logout_hard_warning_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLogoutWarning = false
+                        onConfirmLogout()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_admin_logout_button"),
+                ) {
+                    Text("Logout Anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutWarning = false }) {
+                    Text("Stay Signed In")
+                }
+            },
+        )
+    }
+
+    if (
+        showServerProofSheet &&
+        adminGateVerifier != null &&
+        onRequestServerChallenge != null &&
+        onVerifyWithServer != null
+    ) {
+        ServerAdminProofSheet(
+            adminGateVerifier = adminGateVerifier,
+            onRequestServerChallenge = onRequestServerChallenge,
+            onVerifyWithServer = onVerifyWithServer,
+            onDismiss = { showServerProofSheet = false },
+            onProofIssued = { showServerProofSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun PostureRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">肖 Api Pro</string>
+    <string name="cd_open_drawer">Open navigation drawer</string>
+    <string name="cd_new_chat">New conversation</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_stop_streaming">Stop streaming</string>
+    <string name="cd_model_selector">Select AI model</string>
+    <string name="cd_prompt_presets">Prompt presets</string>
+    <string name="cd_copy_code">Copy code block</string>
+    <string name="cd_pin_message">Pin message</string>
+    <string name="cd_fork_thread">Fork conversation from this message</string>
+    <string name="cd_peanut_admin_trigger">Workspace diagnostics</string>
+    <string name="cd_export_thread">Export redacted conversation</string>
+    <string name="cd_voucher_status">Voucher and device status</string>
+    <string name="cd_compact_mode">Toggle compact quota-saver mode</string>
+    <string name="cd_theme_swatch">Select dark theme preset</string>
+    <string name="composer_placeholder">Ask 肖 Api Pro anything…</string>
+    <string name="relay_offline_badge">Relay Off</string>
+    <string name="relay_active_badge">Relay Live</string>
+    <string name="hard_lockout_title">Session Locked</string>
+    <string name="hard_lockout_subtitle">Your relay returned HTTP 401/403. Local session credentials were cleared for safety.</string>
+    <string name="logout_hard_warning_title">Permanent Quota Notice</string>
+    <string name="logout_hard_warning_body">Signing out of Admin Settings does NOT refund your consumed login quota (50 successful logins max, enforced by the server). Proceed anyway?</string>
+    <string name="error_invalid_relay_url">Relay URL must start with https:// and exclude API keys or query secrets.</string>
+</resources>

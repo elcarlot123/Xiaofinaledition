@@ -1,0 +1,14 @@
+name = "xiao-api-pro-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-15"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+MAX_ADMIN_LOGINS = "50"
+DEFAULT_MODEL = "gemini-2.5-flash"
+FALLBACK_MODEL = "gpt-4o-mini"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "xiao_api_pro_control"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

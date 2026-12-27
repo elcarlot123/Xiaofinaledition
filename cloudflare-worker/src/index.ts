@@ -1,0 +1,626 @@
+import {
+  hmacSha256Hex,
+  pepperedHash,
+  randomHex,
+  sha256Hex,
+  shortFingerprint,
+  timingSafeEqualHex,
+} from "./crypto";
+
+export interface Env {
+  DB: D1Database;
+  GEMINI_API_KEY: string;
+  OPENAI_API_KEY?: string;
+  ADMIN_HMAC_SECRET: string;
+  VOUCHER_PEPPER: string;
+  SESSION_SIGNING_SECRET: string;
+  MAX_ADMIN_LOGINS: string;
+  DEFAULT_MODEL: string;
+  FALLBACK_MODEL: string;
+  ALLOWED_ORIGIN?: string;
+}
+
+const NONCE_TTL_MS = 5 * 60 * 1000;
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 60 * 60 * 1000;
+const ALLOWED_CURRENCIES = new Set(["IDR", "USD"]);
+const FORBIDDEN_SECRET_PATTERN = /(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})/i;
+
+function corsHeaders(req: Request, env: Env): Record<string, string> {
+  const origin = req.headers.get("Origin") ?? "";
+  const allowed = env.ALLOWED_ORIGIN?.trim() ?? "";
+  if (allowed && origin === allowed) {
+    return {
+      "Access-Control-Allow-Origin": allowed,
+      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App",
+      Vary: "Origin",
+    };
+  }
+  return {};
+}
+
+function json(body: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...extraHeaders },
+  });
+}
+
+async function parseJsonSafe<T>(req: Request): Promise<T | null> {
+  try {
+    return await req.json<T>();
+  } catch {
+    return null;
+  }
+}
+
+async function consumeNonce(db: D1Database, nonce: string, nowMs: number): Promise<boolean> {
+  if (!nonce || nonce.length < 12) return false;
+  // Opportunistic cleanup of expired nonces
+  await db.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms <= ?1").bind(nowMs).run();
+  const existing = await db
+    .prepare("SELECT nonce FROM used_nonces WHERE nonce = ?1")
+    .bind(nonce)
+    .first();
+  if (existing) return false;
+  await db
+    .prepare("INSERT INTO used_nonces (nonce, expires_at_utc_ms) VALUES (?1, ?2)")
+    .bind(nonce, nowMs + NONCE_TTL_MS)
+    .run();
+  return true;
+}
+
+async function audit(
+  db: D1Database,
+  eventType: string,
+  deviceHash: string,
+  detail: string,
+  nowMs: number,
+): Promise<void> {
+  await db
+    .prepare(
+      "INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(crypto.randomUUID(), eventType, shortFingerprint(deviceHash), detail, nowMs)
+    .run();
+}
+
+async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId: string; deviceHash: string } | null> {
+  const auth = req.headers.get("Authorization") ?? "";
+  const deviceHash = req.headers.get("X-Device-ID") ?? "";
+  if (!auth.startsWith("Bearer ") || deviceHash.length !== 64) return null;
+  const token = auth.slice(7).trim();
+  const tokenHash = await pepperedHash(token, env.SESSION_SIGNING_SECRET);
+  const now = Date.now();
+
+  const row = await env.DB
+    .prepare(
+      `SELECT s.voucher_id, s.device_hash, s.expires_at_utc_ms, s.revoked, v.is_banned, v.expires_at_utc_ms AS v_exp
+       FROM sessions s
+       JOIN vouchers v ON v.id = s.voucher_id
+       WHERE s.session_hash = ?1`,
+    )
+    .bind(tokenHash)
+    .first<{
+      voucher_id: string;
+      device_hash: string;
+      expires_at_utc_ms: number;
+      revoked: number;
+      is_banned: number;
+      v_exp: number;
+    }>();
+
+  if (!row) return null;
+  if (row.revoked !== 0 || row.is_banned !== 0) return null;
+  if (row.device_hash !== deviceHash) return null;
+  if (now >= row.expires_at_utc_ms || now >= row.v_exp) return null;
+
+  return { voucherId: row.voucher_id, deviceHash };
+}
+
+async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
+  const rawProof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+  if (rawProof.length < 32) return false;
+  const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
+  const now = Date.now();
+  const row = await env.DB
+    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+    .bind(tokenHash)
+    .first<{ expires_at_utc_ms: number; revoked: number }>();
+  if (!row) return false;
+  return row.revoked === 0 && now < row.expires_at_utc_ms;
+}
+
+async function callUpstreamStream(
+  model: string,
+  messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
+  env: Env,
+): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "gemini" | "openai" }> {
+  if (model.startsWith("gpt-") && env.OPENAI_API_KEY) {
+    const res = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.OPENAI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        max_tokens: maxTokens,
+        messages: messages.map((m) => ({
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: m.content,
+        })),
+      }),
+    });
+    return { ok: res.ok, status: res.status, body: res.body, provider: "openai" };
+  }
+
+  const geminiModel = model.startsWith("gemini-") ? model : env.DEFAULT_MODEL || "gemini-2.5-flash";
+  const geminiUrl =
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
+  const res = await fetch(geminiUrl, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      contents: messages.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+      })),
+      generationConfig: { maxOutputTokens: maxTokens },
+    }),
+  });
+  return { ok: res.ok, status: res.status, body: res.body, provider: "gemini" };
+}
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const cors = corsHeaders(req, env);
+    if (req.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    const url = new URL(req.url);
+    const now = Date.now();
+    const deviceHash = req.headers.get("X-Device-ID") ?? "";
+
+    // 1. Voucher Activation (1:1 device binding + anti-replay nonce)
+    if (req.method === "POST" && url.pathname === "/v1/voucher/activate") {
+      if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
+      const body = await parseJsonSafe<{ username?: string; voucher_code?: string; nonce?: string }>(req);
+      if (!body?.username?.trim() || !body?.voucher_code?.trim() || !body?.nonce) {
+        return json({ error: "Malformed request payload" }, 400, cors);
+      }
+      if (!(await consumeNonce(env.DB, body.nonce, now))) {
+        return json({ error: "Replay detected or invalid nonce" }, 409, cors);
+      }
+
+      const vHash = await pepperedHash(body.voucher_code, env.VOUCHER_PEPPER);
+      const voucher = await env.DB
+        .prepare("SELECT * FROM vouchers WHERE voucher_hash = ?1 AND username = ?2")
+        .bind(vHash, body.username.trim())
+        .first<{
+          id: string;
+          username: string;
+          bound_device_hash: string | null;
+          expires_at_utc_ms: number;
+          is_banned: number;
+        }>();
+
+      if (!voucher) return json({ error: "Invalid voucher credentials" }, 401, cors);
+      if (voucher.is_banned !== 0) return json({ error: "Voucher banned" }, 403, cors);
+      if (now >= voucher.expires_at_utc_ms) return json({ error: "Voucher expired" }, 403, cors);
+      if (voucher.bound_device_hash && voucher.bound_device_hash !== deviceHash) {
+        return json({ error: "Voucher already bound to another device" }, 403, cors);
+      }
+
+      const shortFp = shortFingerprint(deviceHash);
+      if (!voucher.bound_device_hash) {
+        await env.DB
+          .prepare(
+            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE id = ?4",
+          )
+          .bind(deviceHash, shortFp, now, voucher.id)
+          .run();
+      }
+
+      const rawSession = randomHex(32);
+      const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
+      await env.DB
+        .prepare(
+          "INSERT INTO sessions (session_hash, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+        )
+        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
+        .run();
+
+      await audit(env.DB, "VOUCHER_ACTIVATE", deviceHash, `Activated for ${voucher.username}`, now);
+      return json({
+        session_token: rawSession,
+        username: voucher.username,
+        voucher_hint: `••••-${body.voucher_code.trim().slice(-4)}`,
+        expires_at_utc_ms: voucher.expires_at_utc_ms,
+        server_utc_ms: now,
+        device_fingerprint_short: shortFp,
+      }, 200, cors);
+    }
+
+    // 2. UTC Refresh & Ban Status Check
+    if (req.method === "POST" && url.pathname === "/v1/voucher/refresh") {
+      const session = await verifyVoucherSession(req, env);
+      if (!session) return json({ error: "Unauthorized" }, 401, cors);
+      const v = await env.DB
+        .prepare("SELECT expires_at_utc_ms, is_banned FROM vouchers WHERE id = ?1")
+        .bind(session.voucherId)
+        .first<{ expires_at_utc_ms: number; is_banned: number }>();
+      if (!v || v.is_banned !== 0) return json({ error: "Forbidden" }, 403, cors);
+      return json({ server_utc_ms: now, expires_at_utc_ms: v.expires_at_utc_ms, is_banned: false }, 200, cors);
+    }
+
+    // 3. One-Time Device Migration (revokes old device sessions, respects ban & expiry)
+    if (req.method === "POST" && url.pathname === "/v1/voucher/migrate") {
+      if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
+      const body = await parseJsonSafe<{ username?: string; migration_code?: string; nonce?: string }>(req);
+      if (!body?.username?.trim() || !body?.migration_code?.trim() || !body?.nonce) {
+        return json({ error: "Malformed request payload" }, 400, cors);
+      }
+      if (!(await consumeNonce(env.DB, body.nonce, now))) {
+        return json({ error: "Replay detected" }, 409, cors);
+      }
+      const codeHash = await pepperedHash(body.migration_code, env.VOUCHER_PEPPER);
+      const mig = await env.DB
+        .prepare("SELECT * FROM migration_codes WHERE code_hash = ?1 AND used = 0")
+        .bind(codeHash)
+        .first<{ voucher_id: string; expires_at_utc_ms: number }>();
+      if (!mig || now >= mig.expires_at_utc_ms) return json({ error: "Invalid or expired migration code" }, 403, cors);
+
+      const voucher = await env.DB
+        .prepare("SELECT * FROM vouchers WHERE id = ?1 AND username = ?2")
+        .bind(mig.voucher_id, body.username.trim())
+        .first<{ id: string; username: string; expires_at_utc_ms: number; is_banned: number }>();
+      if (!voucher || voucher.is_banned !== 0 || now >= voucher.expires_at_utc_ms) {
+        return json({ error: "Voucher ineligible for migration" }, 403, cors);
+      }
+
+      const shortFp = shortFingerprint(deviceHash);
+      await env.DB.batch([
+        env.DB.prepare("UPDATE migration_codes SET used = 1 WHERE code_hash = ?1").bind(codeHash),
+        env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE voucher_id = ?1").bind(voucher.id),
+        env.DB
+          .prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE id = ?3")
+          .bind(deviceHash, shortFp, voucher.id),
+      ]);
+
+      const rawSession = randomHex(32);
+      const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
+      await env.DB
+        .prepare(
+          "INSERT INTO sessions (session_hash, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+        )
+        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
+        .run();
+
+      await audit(env.DB, "DEVICE_MIGRATE", deviceHash, `Migrated ${voucher.username}`, now);
+      return json({
+        session_token: rawSession,
+        username: voucher.username,
+        voucher_hint: "MIGRATED",
+        expires_at_utc_ms: voucher.expires_at_utc_ms,
+        server_utc_ms: now,
+        device_fingerprint_short: shortFp,
+      }, 200, cors);
+    }
+
+    // 4. Authoritative 64-Byte Admin Challenge Issuance
+    if (req.method === "POST" && url.pathname === "/v1/admin/challenge") {
+      await env.DB.prepare("DELETE FROM admin_challenges WHERE expires_at_utc_ms <= ?1").bind(now).run();
+      const quota = await env.DB
+        .prepare("SELECT successful_logins_used, max_logins FROM admin_quota WHERE id = 1")
+        .first<{ successful_logins_used: number; max_logins: number }>();
+      const used = quota?.successful_logins_used ?? 0;
+      const maxLogins = quota?.max_logins ?? Number(env.MAX_ADMIN_LOGINS || "50");
+      if (used >= maxLogins) {
+        return json({ error: "Admin 50-login quota permanently exhausted" }, 403, cors);
+      }
+
+      const challengeHex = randomHex(64); // 128 hex chars
+      const nonce = randomHex(12);
+      const expiresAt = now + CHALLENGE_TTL_MS;
+      await env.DB
+        .prepare(
+          "INSERT INTO admin_challenges (challenge_hex, nonce, expires_at_utc_ms, consumed) VALUES (?1, ?2, ?3, 0)",
+        )
+        .bind(challengeHex, nonce, expiresAt)
+        .run();
+      return json({ challenge_hex: challengeHex, nonce, expires_at_utc_ms: expiresAt, logins_used: used, max_logins: maxLogins }, 200, cors);
+    }
+
+    // 5. Authoritative HMAC-SHA256 Verification & Atomic 50-Login Cap Decrement
+    if (req.method === "POST" && url.pathname === "/v1/admin/verify") {
+      const body = await parseJsonSafe<{ challenge_hex?: string; hmac_tag_hex?: string; nonce?: string }>(req);
+      if (!body?.challenge_hex || !body?.hmac_tag_hex || !body?.nonce) {
+        return json({ error: "Malformed request payload" }, 400, cors);
+      }
+      const ch = await env.DB
+        .prepare("SELECT * FROM admin_challenges WHERE challenge_hex = ?1 AND consumed = 0")
+        .bind(body.challenge_hex.trim())
+        .first<{ challenge_hex: string; nonce: string; expires_at_utc_ms: number }>();
+      if (!ch || ch.nonce !== body.nonce || now >= ch.expires_at_utc_ms) {
+        return json({ error: "Invalid or expired challenge" }, 403, cors);
+      }
+
+      const expectedTag = await hmacSha256Hex(env.ADMIN_HMAC_SECRET, `${ch.challenge_hex}:${ch.nonce}`);
+      if (!timingSafeEqualHex(expectedTag, body.hmac_tag_hex)) {
+        await audit(env.DB, "ADMIN_VERIFY_FAIL", deviceHash || "unknown", "HMAC mismatch", now);
+        return json({ error: "Invalid HMAC signature" }, 403, cors);
+      }
+
+      const updateResult = await env.DB
+        .prepare(
+          `UPDATE admin_quota
+           SET successful_logins_used = successful_logins_used + 1, updated_at_utc_ms = ?1
+           WHERE id = 1 AND successful_logins_used < max_logins`,
+        )
+        .bind(now)
+        .run();
+
+      if ((updateResult.meta.changes ?? 0) === 0) {
+        return json({ error: "Admin login cap reached (50/50)" }, 403, cors);
+      }
+
+      await env.DB
+        .prepare("UPDATE admin_challenges SET consumed = 1 WHERE challenge_hex = ?1")
+        .bind(ch.challenge_hex)
+        .run();
+
+      const updatedQuota = await env.DB
+        .prepare("SELECT successful_logins_used, max_logins FROM admin_quota WHERE id = 1")
+        .first<{ successful_logins_used: number; max_logins: number }>();
+
+      const proofToken = randomHex(32);
+      const proofTokenHash = await pepperedHash(proofToken, env.SESSION_SIGNING_SECRET);
+      await env.DB
+        .prepare(
+          "INSERT INTO admin_sessions (token_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, 0, ?3)",
+        )
+        .bind(proofTokenHash, now + ADMIN_SESSION_TTL_MS, now)
+        .run();
+
+      await audit(env.DB, "ADMIN_LOGIN_OK", deviceHash || "unknown", `Login #${updatedQuota?.successful_logins_used}`, now);
+      return json({
+        verified: true,
+        admin_proof_token: proofToken,
+        logins_used: updatedQuota?.successful_logins_used ?? 1,
+        max_logins: updatedQuota?.max_logins ?? 50,
+      }, 200, cors);
+    }
+
+    // 5b. Public Active Voucher Package Catalog (commercial metadata only)
+    if (req.method === "GET" && url.pathname === "/v1/voucher/packages") {
+      const rows = await env.DB
+        .prepare(
+          `SELECT id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms
+           FROM voucher_packages
+           WHERE is_active = 1
+           ORDER BY sort_order ASC, price_idr ASC`,
+        )
+        .all<{
+          id: string;
+          name: string;
+          duration_days: number;
+          price_idr: number;
+          currency: string;
+          quota_note: string;
+          is_active: number;
+          sort_order: number;
+          updated_at_utc_ms: number;
+        }>();
+      const packages = (rows.results ?? []).map((r) => ({
+        id: r.id,
+        name: r.name,
+        duration_days: r.duration_days,
+        price_idr: r.price_idr,
+        currency: r.currency,
+        quota_note: r.quota_note,
+        is_active: r.is_active !== 0,
+        sort_order: r.sort_order,
+        updated_at_utc_ms: r.updated_at_utc_ms,
+      }));
+      return json({ packages, server_utc_ms: now }, 200, cors);
+    }
+
+    // 5c. Admin Save/Sync Voucher Package Catalog (server-verified X-Admin-Proof required)
+    if (req.method === "PUT" && url.pathname === "/v1/admin/voucher-packages") {
+      if (!(await verifyAdminProof(req, env))) {
+        return json({ error: "Admin proof required or expired" }, 401, cors);
+      }
+      const body = await parseJsonSafe<{
+        packages?: Array<{
+          id?: string;
+          name?: string;
+          duration_days?: number;
+          price_idr?: number;
+          currency?: string;
+          quota_note?: string;
+          is_active?: boolean;
+          sort_order?: number;
+        }>;
+      }>(req);
+      if (!body?.packages || !Array.isArray(body.packages) || body.packages.length > 50) {
+        return json({ error: "Invalid packages array (max 50)" }, 400, cors);
+      }
+
+      const normalized: Array<{
+        id: string;
+        name: string;
+        duration_days: number;
+        price_idr: number;
+        currency: string;
+        quota_note: string;
+        is_active: boolean;
+        sort_order: number;
+        updated_at_utc_ms: number;
+      }> = [];
+
+      for (const item of body.packages) {
+        const id = (item.id ?? "").trim().slice(0, 64);
+        const name = (item.name ?? "").trim();
+        const duration = Number(item.duration_days);
+        const price = Number(item.price_idr);
+        const currency = ((item.currency ?? "IDR").trim().toUpperCase());
+        const note = (item.quota_note ?? "").trim();
+        const sortOrder = Number.isFinite(item.sort_order) ? Math.trunc(Number(item.sort_order)) : 0;
+
+        if (!id || !name || name.length > 80) {
+          return json({ error: "Package id and name (1..80 chars) required" }, 400, cors);
+        }
+        if (!Number.isInteger(duration) || duration < 1 || duration > 3650) {
+          return json({ error: "duration_days must be integer 1..3650" }, 400, cors);
+        }
+        if (!Number.isFinite(price) || price <= 0 || price > 1_000_000_000) {
+          return json({ error: "price_idr must be > 0" }, 400, cors);
+        }
+        if (!ALLOWED_CURRENCIES.has(currency)) {
+          return json({ error: "Unsupported currency (IDR/USD only)" }, 400, cors);
+        }
+        if (note.length > 240 || FORBIDDEN_SECRET_PATTERN.test(name) || FORBIDDEN_SECRET_PATTERN.test(note)) {
+          return json({ error: "Package metadata must not contain voucher codes or API keys" }, 400, cors);
+        }
+
+        normalized.push({
+          id,
+          name,
+          duration_days: duration,
+          price_idr: Math.round(price),
+          currency,
+          quota_note: note,
+          is_active: item.is_active !== false,
+          sort_order: sortOrder,
+          updated_at_utc_ms: now,
+        });
+      }
+
+      const statements: D1PreparedStatement[] = [
+        env.DB.prepare("DELETE FROM voucher_packages"),
+      ];
+      for (const p of normalized) {
+        statements.push(
+          env.DB
+            .prepare(
+              `INSERT INTO voucher_packages
+               (id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+            )
+            .bind(
+              p.id,
+              p.name,
+              p.duration_days,
+              p.price_idr,
+              p.currency,
+              p.quota_note,
+              p.is_active ? 1 : 0,
+              p.sort_order,
+              p.updated_at_utc_ms,
+            ),
+        );
+      }
+      await env.DB.batch(statements);
+      await audit(env.DB, "ADMIN_PACKAGES_SYNC", deviceHash || "admin", `Saved ${normalized.length} packages`, now);
+      return json({ saved: normalized.length, server_utc_ms: now, packages: normalized }, 200, cors);
+    }
+
+    // 6. Relay-First SSE Chat Streaming Proxy (Master API Key stays on server + fallback routing)
+    if (req.method === "POST" && url.pathname === "/v1/chat/stream") {
+      const session = await verifyVoucherSession(req, env);
+      if (!session) return json({ error: "Unauthorized or device mismatch" }, 401, cors);
+
+      const body = await parseJsonSafe<{
+        model?: string;
+        messages?: Array<{ role: string; content: string }>;
+        max_tokens?: number;
+        compact_mode?: boolean;
+      }>(req);
+      if (!body?.messages || !Array.isArray(body.messages) || body.messages.length === 0) {
+        return json({ error: "Messages array required" }, 400, cors);
+      }
+
+      const requestedModel = body.model || env.DEFAULT_MODEL || "gemini-2.5-flash";
+      const fallbackModel = env.FALLBACK_MODEL || "gemini-2.5-flash";
+      const maxTokens = Math.min(body.max_tokens ?? (body.compact_mode ? 512 : 2048), 4096);
+
+      let activeModel = requestedModel;
+      let fallbackFrom: string | null = null;
+      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, env);
+
+      if ((!upstream.ok || !upstream.body) && (upstream.status === 429 || upstream.status >= 500) && fallbackModel !== requestedModel) {
+        fallbackFrom = requestedModel;
+        activeModel = fallbackModel;
+        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, env);
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        return json({ error: `Upstream relay status ${upstream.status}` }, upstream.status === 429 ? 429 : 502, cors);
+      }
+
+      const provider = upstream.provider;
+      const upstreamBody = upstream.body;
+      const stream = new ReadableStream({
+        async start(controller) {
+          const reader = upstreamBody.getReader();
+          const decoder = new TextDecoder();
+          const encoder = new TextEncoder();
+          let carry = "";
+          let sentFallbackBadge = false;
+          try {
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              carry += decoder.decode(value, { stream: true });
+              const lines = carry.split("\n");
+              carry = lines.pop() ?? "";
+              for (const line of lines) {
+                const t = line.trim();
+                if (!t.startsWith("data:")) continue;
+                const raw = t.slice(5).trim();
+                if (!raw || raw === "[DONE]") continue;
+                try {
+                  const parsed = JSON.parse(raw);
+                  const text = provider === "openai"
+                    ? (parsed?.choices?.[0]?.delta?.content ?? "")
+                    : (parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");
+                  if (text || (fallbackFrom && !sentFallbackBadge)) {
+                    const payload = {
+                      delta: text,
+                      active_model: activeModel,
+                      fallback_from: fallbackFrom && !sentFallbackBadge ? fallbackFrom : null,
+                      done: false,
+                    };
+                    if (fallbackFrom) sentFallbackBadge = true;
+                    controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+                  }
+                } catch {
+                  // Ignore non-JSON heartbeat lines
+                }
+              }
+            }
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(stream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+          ...cors,
+        },
+      });
+    }
+
+    return json({ error: "Not found" }, 404, cors);
+  },
+};

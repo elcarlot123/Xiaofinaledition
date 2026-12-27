@@ -1,0 +1,19 @@
+{
+  "id": "xiao_dark_slate",
+  "displayName": "Slate",
+  "isDefaultFallback": false,
+  "background": "#0D1117",
+  "surface": "#161B22",
+  "surfaceVariant": "#1F2630",
+  "primary": "#79B8FF",
+  "onPrimary": "#051933",
+  "secondary": "#7CE0C3",
+  "onBackground": "#EEF2F7",
+  "onSurface": "#E2E8F0",
+  "onSurfaceVariant": "#9AA5B4",
+  "outline": "#2A323E",
+  "danger": "#FF7B72",
+  "warning": "#E3B341",
+  "backdropAsset": "xiao_bg_slate_1x1",
+  "backdropAlpha": 0.09
+}

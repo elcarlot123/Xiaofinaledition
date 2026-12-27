@@ -1,0 +1,6 @@
+{
+  "name": "肖 Api Pro",
+  "description": "Multi-AI conversational workspace with relay-first SSE streaming, voucher binding, dark theme presets, and hybrid admin gate.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
