@@ -63,6 +63,7 @@ fun XiaoApiProApp(container: AppContainer) {
     val voucherSubmitting by vm.voucherSubmitting.collectAsStateWithLifecycle()
     val toastMessage by vm.toastMessage.collectAsStateWithLifecycle()
     val adminProofToken by vm.adminProofToken.collectAsStateWithLifecycle()
+    val isAdminUnlocked by vm.isAdminUnlocked.collectAsStateWithLifecycle()
     val allAdminPackages by vm.allAdminPackages.collectAsStateWithLifecycle()
     val selectedPackageId by vm.selectedPackageId.collectAsStateWithLifecycle()
     val selectedPackageLabel by vm.selectedPackageLabel.collectAsStateWithLifecycle()
@@ -119,7 +120,13 @@ fun XiaoApiProApp(container: AppContainer) {
                     onBuildRedactedExport = vm::buildRedactedExport,
                     onOpenPackageCatalog = { vm.navigateTo(AppDestination.VOUCHER_CATALOG) },
                     onOpenVoucher = { vm.navigateTo(AppDestination.VOUCHER_ACTIVATION) },
-                    onOpenAdminGate = { showAdminGateSheet = true },
+                    onOpenAdminGate = {
+                        if (isAdminUnlocked) {
+                            vm.navigateTo(AppDestination.ADMIN_SETTINGS)
+                        } else {
+                            showAdminGateSheet = true
+                        }
+                    },
                 )
             }
 
