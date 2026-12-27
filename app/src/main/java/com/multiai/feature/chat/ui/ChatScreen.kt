@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
+import com.multiai.core.common.time.ServerClock
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
@@ -85,6 +86,7 @@ import com.multiai.core.designsystem.theme.ThemePresetLoader
 import com.multiai.core.security.storage.EncryptedSessionStore
 import com.multiai.feature.settings.ui.PeanutAdminTrigger
 import com.multiai.feature.voucher.ui.VoucherUtcWarningBanner
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -129,6 +131,21 @@ fun ChatScreen(
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showPresetsSheet by remember { mutableStateOf(false) }
+    var countdownTick by remember { mutableStateOf(0L) }
+
+    // Refresh only the local UI countdown. This does not call Cloudflare.
+    LaunchedEffect(session.sessionToken, session.expiresAtUtcMs) {
+        while (true) {
+            countdownTick += 1L
+            delay(1_000L)
+        }
+    }
+
+    val voucherAccessValid = countdownTick >= 0L &&
+        !session.sessionToken.isNullOrBlank() &&
+        session.expiresAtUtcMs != null &&
+        ServerClock.isSynced() &&
+        !ServerClock.isExpired(session.expiresAtUtcMs)
 
     val relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl)
 
@@ -543,7 +560,7 @@ fun ChatScreen(
                         value = composerText,
                         onValueChange = onComposerChange,
                         isStreaming = streamingMessageId != null,
-                        chatEnabled = session.chatEnabled,
+                        chatEnabled = session.chatEnabled && voucherAccessValid,
                         compactMode = session.compactMode,
                         onToggleCompactMode = onToggleCompactMode,
                         onOpenPresets = { showPresetsSheet = true },
