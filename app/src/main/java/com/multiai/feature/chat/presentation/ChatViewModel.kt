@@ -78,6 +78,10 @@ class ChatViewModel(
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    // Admin UI unlock is process-scoped; it is not a substitute for server authorization.
+    private val _isAdminUnlocked = MutableStateFlow(false)
+    val isAdminUnlocked: StateFlow<Boolean> = _isAdminUnlocked.asStateFlow()
+
     // In-memory only; wiped on admin logout and never exported or written to logs
     private val _adminProofToken = MutableStateFlow<String?>(null)
     val adminProofToken: StateFlow<String?> = _adminProofToken.asStateFlow()
@@ -179,7 +183,10 @@ class ChatViewModel(
     ): AdminGateVerifier.PasswordVerifyResult {
         val result = verifier.verifyPassword(rawPassword)
         if (result is AdminGateVerifier.PasswordVerifyResult.Unlocked) {
-            sessionStore.incrementCachedAdminLoginOptimistic()
+            if (!_isAdminUnlocked.value) {
+                sessionStore.incrementCachedAdminLoginOptimistic()
+            }
+            _isAdminUnlocked.value = true
             _destination.value = AppDestination.ADMIN_SETTINGS
         }
         return result
@@ -334,6 +341,7 @@ class ChatViewModel(
     }
 
     fun onAdminLogout() {
+        _isAdminUnlocked.value = false
         _adminProofToken.value = null
         _destination.value = AppDestination.CHAT
         _toastMessage.value = "Admin signed out — consumed login quota is not refunded."
