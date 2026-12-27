@@ -131,22 +131,6 @@ fun ChatScreen(
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showPresetsSheet by remember { mutableStateOf(false) }
-    var countdownTick by remember { mutableStateOf(0L) }
-
-    // Refresh only the local UI countdown. This does not call Cloudflare.
-    LaunchedEffect(session.sessionToken, session.expiresAtUtcMs) {
-        while (true) {
-            countdownTick += 1L
-            delay(1_000L)
-        }
-    }
-
-    val voucherAccessValid = countdownTick >= 0L &&
-        !session.sessionToken.isNullOrBlank() &&
-        session.expiresAtUtcMs != null &&
-        ServerClock.isSynced() &&
-        !ServerClock.isExpired(session.expiresAtUtcMs)
-
     val relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl)
 
     LaunchedEffect(toastMessage) {
@@ -556,12 +540,11 @@ fun ChatScreen(
                     )
                 },
                 bottomBar = {
-                    CapsuleComposer(
+                    VoucherGatedComposer(
+                        session = session,
                         value = composerText,
                         onValueChange = onComposerChange,
                         isStreaming = streamingMessageId != null,
-                        chatEnabled = session.chatEnabled && voucherAccessValid,
-                        compactMode = session.compactMode,
                         onToggleCompactMode = onToggleCompactMode,
                         onOpenPresets = { showPresetsSheet = true },
                         onSend = onSendMessage,
@@ -753,4 +736,47 @@ private fun EmptyCanvasHero(
             }
         }
     }
+}
+
+
+@Composable
+private fun VoucherGatedComposer(
+    session: EncryptedSessionStore.SessionSnapshot,
+    value: String,
+    onValueChange: (String) -> Unit,
+    isStreaming: Boolean,
+    onToggleCompactMode: () -> Unit,
+    onOpenPresets: () -> Unit,
+    onSend: () -> Unit,
+    onCancelStream: () -> Unit,
+) {
+    var countdownTick by remember(session.sessionToken, session.expiresAtUtcMs) {
+        mutableStateOf(0L)
+    }
+
+    // Local-only UI timer. It does not poll Cloudflare or create network requests.
+    LaunchedEffect(session.sessionToken, session.expiresAtUtcMs) {
+        while (true) {
+            countdownTick += 1L
+            delay(1_000L)
+        }
+    }
+
+    val voucherAccessValid = countdownTick >= 0L &&
+        !session.sessionToken.isNullOrBlank() &&
+        session.expiresAtUtcMs != null &&
+        ServerClock.isSynced() &&
+        !ServerClock.isExpired(session.expiresAtUtcMs)
+
+    CapsuleComposer(
+        value = value,
+        onValueChange = onValueChange,
+        isStreaming = isStreaming,
+        chatEnabled = session.chatEnabled && voucherAccessValid,
+        compactMode = session.compactMode,
+        onToggleCompactMode = onToggleCompactMode,
+        onOpenPresets = onOpenPresets,
+        onSend = onSend,
+        onCancelStream = onCancelStream,
+    )
 }
