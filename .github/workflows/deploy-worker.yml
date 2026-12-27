@@ -1,41 +1,35 @@
-"result": [
-    {
-      "created_on": "2026-12-25T21:36:05.633419Z",
-      "modified_on": "2026-12-25T23:43:26.556059Z",
-      "id": "xiao-ai-backend",
-      "tag": "4d9f3c0de60545b099dbff65832e1e70",
-      "tags": [],
-      "deployment_id": "",
-      "tail_consumers": null,
-      "logpush": false,
-      "observability": {
-        "enabled": false,
-        "head_sampling_rate": 1,
-        "redact_query_string": false,
-        "logs": {
-          "enabled": true,
-          "head_sampling_rate": 1,
-          "persist": true,
-          "invocation_logs": true
-        },
-        "traces": {
-          "enabled": false,
-          "persist": true,
-          "head_sampling_rate": 1
-        }
-      },
-      "has_assets": false,
-      "has_modules": true,
-      "etag": "15d0ff28262bfc5b3a828a22c108c2f9dfe2d019f4cb5bfe7f56364a9d64bf4c",
-      "handlers": [
-        "fetch"
-      ],
-      "last_deployed_from": "dash",
-      "compatibility_date": "2026-12-25",
-      "usage_model": "standard",
-      "routes": null
-    }
-  ],
-  "success": true,
-  "errors": [],
-  "messages": []
+name: Deploy Cloudflare Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "cloudflare-worker/**"
+      - ".github/workflows/deploy-worker.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cloudflare-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify worker files exist
+        run: |
+          test -f cloudflare-worker/wrangler.toml
+          test -f cloudflare-worker/src/index.ts
+          ! grep -q "REPLACE_WITH_D1_DATABASE_ID" cloudflare-worker/wrangler.toml
+
+      - name: Deploy Worker via Wrangler
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudflare-worker
+          command: deploy
