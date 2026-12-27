@@ -1,26 +1,41 @@
 package com.multiai.core.common.time
 
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
- * Tracks authoritative UTC server time offset to protect voucher expiry UX
- * against local device clock manipulation.
+ * Uses Cloudflare's UTC time as the anchor and Android's monotonic elapsed clock
+ * while this process is alive. Changing the device wall clock cannot extend the
+ * local countdown. The Worker remains the final authority for every chat request.
  *
- * Server remains the final authority for voucher validity.
+ * A process restart clears this in-memory anchor; the app must sync again through
+ * /v1/voucher/refresh before treating the local countdown as authoritative.
  */
 object ServerClock {
+    private val serverEpochAnchorMs = AtomicLong(0L)
+    private val elapsedRealtimeAnchorMs = AtomicLong(0L)
     private val serverOffsetMs = AtomicLong(0L)
+    private val synced = AtomicBoolean(false)
+
     const val GRACE_WARNING_THRESHOLD_MS: Long = 24L * 60L * 60L * 1000L
 
     fun syncWithServerUtc(serverEpochMs: Long, localEpochMs: Long = System.currentTimeMillis()) {
-        if (serverEpochMs > 0L) {
-            serverOffsetMs.set(serverEpochMs - localEpochMs)
-        }
+        if (serverEpochMs <= 0L) return
+
+        serverOffsetMs.set(serverEpochMs - localEpochMs)
+        serverEpochAnchorMs.set(serverEpochMs)
+        elapsedRealtimeAnchorMs.set(SystemClock.elapsedRealtime())
+        synced.set(true)
     }
 
+    fun isSynced(): Boolean = synced.get()
+
     fun nowUtcMs(localEpochMs: Long = System.currentTimeMillis()): Long {
-        return localEpochMs + serverOffsetMs.get()
+        if (!synced.get()) return localEpochMs
+        val elapsedDelta = (SystemClock.elapsedRealtime() - elapsedRealtimeAnchorMs.get()).coerceAtLeast(0L)
+        return serverEpochAnchorMs.get() + elapsedDelta
     }
 
     fun remainingMs(expiresAtUtcMs: Long?): Long? {
@@ -52,5 +67,5 @@ object ServerClock {
         }
     }
 
-    fun clockSkewDetected(): Boolean = abs(serverOffsetMs.get()) > 5L * 60L * 1000L
+    fun clockSkewDetected(): Boolean = synced.get() && abs(serverOffsetMs.get()) > 5L * 60L * 1000L
 }
