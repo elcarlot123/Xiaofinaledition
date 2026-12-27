@@ -13,7 +13,9 @@
 /captures
 .externalNativeBuild
 .cxx
-local.properties
 .env
 debug.keystore
+*.jks
+*.keystore
+keystore.properties
 .android-preview/
