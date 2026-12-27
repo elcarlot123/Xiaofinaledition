@@ -135,7 +135,7 @@ jobs:
           # Optional build-time admin unlock gate (hashed to SHA-256 if plaintext is provided)
           ADMIN_UNLOCK_PASSWORD_SHA256: ${{ secrets.ADMIN_UNLOCK_PASSWORD_SHA256 }}
           ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --info --stacktrace
 
       - name: Prepare signing secrets for release builds
         if: steps.guard.outputs.build_type == 'release'
