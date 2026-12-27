@@ -110,6 +110,21 @@ jobs:
             exit 1
           fi
 
+      - name: Ensure debug keystore exists for signingConfig
+        run: |
+          set -euo pipefail
+          if [ ! -f "debug.keystore" ]; then
+            keytool -genkeypair \
+              -keystore debug.keystore \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
@@ -122,15 +137,24 @@ jobs:
           ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Check signing secrets for release builds
+      - name: Prepare signing secrets for release builds
         if: steps.guard.outputs.build_type == 'release'
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
             echo "::error::Release build requires STORE_PASSWORD and KEY_PASSWORD repository secrets."
+            exit 1
+          fi
+          TARGET_KEYSTORE="${KEYSTORE_PATH:-${GITHUB_WORKSPACE}/my-upload-key.jks}"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            mkdir -p "$(dirname "$TARGET_KEYSTORE")"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$TARGET_KEYSTORE"
+          elif [ ! -f "$TARGET_KEYSTORE" ]; then
+            echo "::error::Release keystore not found at '$TARGET_KEYSTORE' and KEYSTORE_BASE64 secret is empty."
             exit 1
           fi
 
@@ -141,6 +165,9 @@ jobs:
           # Build-time admin unlock gate (only SHA-256 digest is injected into BuildConfig)
           ADMIN_UNLOCK_PASSWORD_SHA256: ${{ secrets.ADMIN_UNLOCK_PASSWORD_SHA256 }}
           ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: ./gradlew "${{ steps.guard.outputs.gradle_task }}" ${{ steps.guard.outputs.abi_flag }} --no-daemon
 
       - name: Verify exactly one APK artifact produced
