@@ -1,3 +1,4 @@
+cat << 'EOF' > cloudflare-worker/src/index.ts
 import {
   hmacSha256Hex,
   pepperedHash,
@@ -9,8 +10,10 @@ import {
 
 export interface Env {
   DB: D1Database;
-  GEMINI_API_KEY: string;
+  GEMINI_API_KEY?: string;
   OPENAI_API_KEY?: string;
+  ZEPHROUTER_API_KEY?: string;
+  ZEPHROUTER_BASE_URL?: string;
   ADMIN_HMAC_SECRET: string;
   VOUCHER_PEPPER: string;
   SESSION_SIGNING_SECRET: string;
@@ -57,7 +60,6 @@ async function parseJsonSafe<T>(req: Request): Promise<T | null> {
 
 async function consumeNonce(db: D1Database, nonce: string, nowMs: number): Promise<boolean> {
   if (!nonce || nonce.length < 12) return false;
-  // Opportunistic cleanup of expired nonces
   await db.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms <= ?1").bind(nowMs).run();
   const existing = await db
     .prepare("SELECT nonce FROM used_nonces WHERE nonce = ?1")
@@ -137,42 +139,29 @@ async function callUpstreamStream(
   messages: Array<{ role: string; content: string }>,
   maxTokens: number,
   env: Env,
-): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "gemini" | "openai" }> {
-  if (model.startsWith("gpt-") && env.OPENAI_API_KEY) {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model,
-        stream: true,
-        max_tokens: maxTokens,
-        messages: messages.map((m) => ({
-          role: m.role === "assistant" ? "assistant" : "user",
-          content: m.content,
-        })),
-      }),
-    });
-    return { ok: res.ok, status: res.status, body: res.body, provider: "openai" };
-  }
+): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
+  const baseUrl = (env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1").replace(/\/+$/, "");
+  const apiKey = env.ZEPHROUTER_API_KEY || env.OPENAI_API_KEY || env.GEMINI_API_KEY || "";
+  const targetModel = model || env.DEFAULT_MODEL || "gemini-2.5-flash";
 
-  const geminiModel = model.startsWith("gemini-") ? model : env.DEFAULT_MODEL || "gemini-2.5-flash";
-  const geminiUrl =
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(env.GEMINI_API_KEY)}`;
-  const res = await fetch(geminiUrl, {
+  const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
     body: JSON.stringify({
-      contents: messages.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
+      model: targetModel,
+      stream: true,
+      max_tokens: maxTokens,
+      messages: messages.map((m) => ({
+        role: m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user",
+        content: m.content,
       })),
-      generationConfig: { maxOutputTokens: maxTokens },
     }),
   });
-  return { ok: res.ok, status: res.status, body: res.body, provider: "gemini" };
+
+  return { ok: res.ok, status: res.status, body: res.body, provider: "openai" };
 }
 
 export default {
@@ -186,7 +175,6 @@ export default {
     const now = Date.now();
     const deviceHash = req.headers.get("X-Device-ID") ?? "";
 
-    // 1. Voucher Activation (1:1 device binding + anti-replay nonce)
     if (req.method === "POST" && url.pathname === "/v1/voucher/activate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; voucher_code?: string; nonce?: string }>(req);
@@ -246,7 +234,6 @@ export default {
       }, 200, cors);
     }
 
-    // 2. UTC Refresh & Ban Status Check
     if (req.method === "POST" && url.pathname === "/v1/voucher/refresh") {
       const session = await verifyVoucherSession(req, env);
       if (!session) return json({ error: "Unauthorized" }, 401, cors);
@@ -258,7 +245,6 @@ export default {
       return json({ server_utc_ms: now, expires_at_utc_ms: v.expires_at_utc_ms, is_banned: false }, 200, cors);
     }
 
-    // 3. One-Time Device Migration (revokes old device sessions, respects ban & expiry)
     if (req.method === "POST" && url.pathname === "/v1/voucher/migrate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; migration_code?: string; nonce?: string }>(req);
@@ -312,7 +298,6 @@ export default {
       }, 200, cors);
     }
 
-    // 4. Authoritative 64-Byte Admin Challenge Issuance
     if (req.method === "POST" && url.pathname === "/v1/admin/challenge") {
       await env.DB.prepare("DELETE FROM admin_challenges WHERE expires_at_utc_ms <= ?1").bind(now).run();
       const quota = await env.DB
@@ -324,7 +309,7 @@ export default {
         return json({ error: "Admin 50-login quota permanently exhausted" }, 403, cors);
       }
 
-      const challengeHex = randomHex(64); // 128 hex chars
+      const challengeHex = randomHex(64);
       const nonce = randomHex(12);
       const expiresAt = now + CHALLENGE_TTL_MS;
       await env.DB
@@ -336,7 +321,6 @@ export default {
       return json({ challenge_hex: challengeHex, nonce, expires_at_utc_ms: expiresAt, logins_used: used, max_logins: maxLogins }, 200, cors);
     }
 
-    // 5. Authoritative HMAC-SHA256 Verification & Atomic 50-Login Cap Decrement
     if (req.method === "POST" && url.pathname === "/v1/admin/verify") {
       const body = await parseJsonSafe<{ challenge_hex?: string; hmac_tag_hex?: string; nonce?: string }>(req);
       if (!body?.challenge_hex || !body?.hmac_tag_hex || !body?.nonce) {
@@ -396,7 +380,6 @@ export default {
       }, 200, cors);
     }
 
-    // 5b. Public Active Voucher Package Catalog (commercial metadata only)
     if (req.method === "GET" && url.pathname === "/v1/voucher/packages") {
       const rows = await env.DB
         .prepare(
@@ -430,7 +413,6 @@ export default {
       return json({ packages, server_utc_ms: now }, 200, cors);
     }
 
-    // 5c. Admin Save/Sync Voucher Package Catalog (server-verified X-Admin-Proof required)
     if (req.method === "PUT" && url.pathname === "/v1/admin/voucher-packages") {
       if (!(await verifyAdminProof(req, env))) {
         return json({ error: "Admin proof required or expired" }, 401, cors);
@@ -530,7 +512,6 @@ export default {
       return json({ saved: normalized.length, server_utc_ms: now, packages: normalized }, 200, cors);
     }
 
-    // 6. Relay-First SSE Chat Streaming Proxy (Master API Key stays on server + fallback routing)
     if (req.method === "POST" && url.pathname === "/v1/chat/stream") {
       const session = await verifyVoucherSession(req, env);
       if (!session) return json({ error: "Unauthorized or device mismatch" }, 401, cors);
@@ -624,3 +605,4 @@ export default {
     return json({ error: "Not found" }, 404, cors);
   },
 };
+EOF
