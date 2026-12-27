@@ -455,6 +455,25 @@ class ChatViewModel(
         val text = _composerText.value.trim()
         val snap = sessionStore.sessionState.value
         if (text.isEmpty() || !snap.chatEnabled || _streamingMessageId.value != null) return
+
+        // Fail closed until this process has synchronized with the server clock.
+        // This avoids trusting a device wall clock after an app/process restart.
+        if (snap.sessionToken.isNullOrBlank() || snap.expiresAtUtcMs == null) {
+            _destination.value = AppDestination.VOUCHER_ACTIVATION
+            return
+        }
+        if (!ServerClock.isSynced()) {
+            _toastMessage.value = "Memeriksa masa berlaku voucher. Coba kirim kembali setelah tersambung."
+            refreshUtcIfActive()
+            return
+        }
+        if (ServerClock.isExpired(snap.expiresAtUtcMs)) {
+            sessionStore.triggerHardLockout()
+            _destination.value = AppDestination.VOUCHER_ACTIVATION
+            _toastMessage.value = "Voucher sudah kedaluwarsa. Silakan aktivasi voucher baru."
+            return
+        }
+
         _composerText.value = ""
 
         activeStreamJob = viewModelScope.launch {
