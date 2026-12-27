@@ -115,6 +115,7 @@ class ChatViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private var activeStreamJob: Job? = null
+    private var voucherRefreshJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -129,7 +130,8 @@ class ChatViewModel(
         val snap = sessionStore.sessionState.value
         val relay = snap.relayBaseUrl.trim().trimEnd('/')
         if (snap.sessionToken.isNullOrBlank() || !SecretRedactor.isSafeRelayBaseUrl(relay)) return
-        viewModelScope.launch {
+        if (voucherRefreshJob?.isActive == true) return
+        voucherRefreshJob = viewModelScope.launch {
             runCatching {
                 val res = voucherApiService.refreshUtcAndStatus(
                     endpointUrl = "$relay/v1/voucher/refresh",
