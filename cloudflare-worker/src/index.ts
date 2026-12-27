@@ -1,4 +1,3 @@
-cat << 'EOF' > cloudflare-worker/src/index.ts
 import {
   hmacSha256Hex,
   pepperedHash,
@@ -605,4 +604,3 @@ export default {
     return json({ error: "Not found" }, 404, cors);
   },
 };
-EOF
