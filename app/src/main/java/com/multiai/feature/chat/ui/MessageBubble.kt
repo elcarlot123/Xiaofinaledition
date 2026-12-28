@@ -319,12 +319,12 @@ private fun MarkdownText(
     val lineHeightPx = with(density) { style.lineHeight.toPx() }
     val markwon = remember(context, textSizePx) {
         Markwon.builder(context)
-            .usePlugin(MarkwonInlineParserPlugin.create())
             .usePlugin(
                 JLatexMathPlugin.create(textSizePx) { builder ->
                     builder.inlinesEnabled(true)
                 },
             )
+            .usePlugin(MarkwonInlineParserPlugin.create())
             .build()
     }
     val normalizedText = remember(text) {
