@@ -31,9 +31,9 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\(", index)) {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
-                        output.append('$')
+                        output.append("$")
                             .append(source, index + 2, closing)
-                            .append('$')
+                            .append("$")
                         index = closing + 2
                         continue
                     }
@@ -67,9 +67,9 @@ internal object MarkdownMathSyntax {
                             // text literally instead of treating the prose as LaTeX.
                             output.append("\\$").append(expression).append("\\$")
                         } else {
-                            // JLatexMath's inline parser already understands $...$.
-                            // Do not promote inline equations to display equations.
-                            output.append(source, index, closing + 1)
+                            // Markwon's JLatexMath inline syntax uses $...$
+                            // on one line. Newlines are reserved for display blocks.
+                            output.append("$").append(expression).append("$")
                         }
                         index = closing + 1
                         continue
