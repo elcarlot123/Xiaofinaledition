@@ -29,12 +29,16 @@ class HardLockoutInterceptor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
-        if (response.code == 401 || response.code == 403) {
+        val endpointPath = response.request.url.encodedPath
+        // Admin proof failures must never wipe the independent voucher/chat session.
+        // Admin callers handle 401/403 locally and clear only the in-memory admin proof.
+        val isAdminEndpoint = endpointPath.startsWith("/v1/admin/")
+        if ((response.code == 401 || response.code == 403) && !isAdminEndpoint) {
             sessionStore.triggerHardLockout()
             _lockoutEvents.tryEmit(
                 LockoutEvent(
                     httpCode = response.code,
-                    endpointPath = response.request.url.encodedPath,
+                    endpointPath = endpointPath,
                 ),
             )
         }
