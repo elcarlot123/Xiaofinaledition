@@ -67,7 +67,7 @@ internal object MarkdownMathSyntax {
                             // text literally instead of treating the prose as LaTeX.
                             output.append("\\$").append(expression).append("\\$")
                         } else {
-                            // Markwon's JLatexMath inline syntax uses `$...$`
+                            // Markwon's JLatexMath inline syntax uses `$$...$$`
                             // on one line. Newlines are reserved for display blocks.
                             output.append("$$").append(expression).append("$$")
                         }
