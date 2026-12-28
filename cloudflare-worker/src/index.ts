@@ -721,4 +721,9 @@ export default {
 
     return json({ error: "Not found" }, 404, cors);
   },
+
+  async scheduled(_event: ScheduledController, env: Env): Promise<void> {
+    const now = Date.now();
+    await env.DB.prepare("UPDATE voucher_idempotency SET encrypted_response = NULL, status = 'purged', ciphertext_purged_at_utc_ms = ?1 WHERE encrypted_response IS NOT NULL AND ciphertext_expires_at_utc_ms <= ?1").bind(now).run();
+  },
 };
