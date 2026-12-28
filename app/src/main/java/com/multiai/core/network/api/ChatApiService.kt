@@ -16,8 +16,8 @@ import retrofit2.http.Url
  * - DO NOT add any `apiKey` parameter to this service or its callers.
  * - All requests MUST flow through an authorized HTTPS relay/proxy (Cloudflare Workers)
  *   which injects the server-side Master API Key and validates voucher session + device binding.
- * - All calls share OkHttp's DeviceAuthInterceptor and HardLockoutInterceptor (HTTP 401/403
- *   immediately wipes local session credentials and turns off chat).
+ * - All calls share OkHttp's DeviceAuthInterceptor and HardLockoutInterceptor. HTTP 401
+ *   from this authenticated route invalidates the local voucher session and turns off chat.
  */
 interface ChatApiService {
 
