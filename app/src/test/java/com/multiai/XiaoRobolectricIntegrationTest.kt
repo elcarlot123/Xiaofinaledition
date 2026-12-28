@@ -291,6 +291,10 @@ class XiaoRobolectricIntegrationTest {
                     is com.multiai.core.common.result.AppResult.Error,
             )
             assertTrue(
+                repo.upsertLocal(null, "Pro", 30, 50_000L, "IDR", "XIAO-WXYZ-5678", true, 0)
+                    is com.multiai.core.common.result.AppResult.Error,
+            )
+            assertTrue(
                 repo.upsertLocal(null, "Pro", 30, 50_000L, "IDR", "AIza" + "SyFakeSecretKey1234567890", true, 0)
                     is com.multiai.core.common.result.AppResult.Error,
             )
