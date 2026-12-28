@@ -113,11 +113,11 @@ internal object MarkdownMathSyntax {
             value.contains('+') ||
             value.contains('*') ||
             value.contains('/') ||
-            Regex("""\\\\[A-Za-z]+""").containsMatchIn(value)
+            Regex("""\\[A-Za-z]+""").containsMatchIn(value)
         if (hasMathSyntax) return false
 
         // A compact form such as 2x is a plausible mathematical term, not a price.
-        if (Regex("""^\\d+(?:\\.\\d+)?[A-Za-z]""").containsMatchIn(value)) return false
+        if (Regex("""^\d+(?:\.\d+)?[A-Za-z]""").containsMatchIn(value)) return false
 
         return true
     }
