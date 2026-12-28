@@ -37,7 +37,7 @@ class EncryptedSessionStore(context: Context) {
         val cachedAdminLoginsUsed: Int = 0,
         val adminGateLockedOut: Boolean = false,
         val compactMode: Boolean = false,
-        val selectedModelId: String = "gemini-2.5-flash",
+        val selectedModelId: String = DEFAULT_MODEL_ID,
         val sellerWhatsAppNumber: String = "",
         val sellerStoreLabel: String = "",
     )
@@ -108,7 +108,15 @@ class EncryptedSessionStore(context: Context) {
             cachedAdminLoginsUsed = prefs.getInt(K_ADMIN_LOGINS_USED, 0).coerceIn(0, 50),
             adminGateLockedOut = prefs.getBoolean(K_LOCKED_OUT, false),
             compactMode = prefs.getBoolean(K_COMPACT_MODE, false),
-            selectedModelId = prefs.getString(K_MODEL_ID, "gemini-2.5-flash") ?: "gemini-2.5-flash",
+            selectedModelId = when (prefs.getString(K_MODEL_ID, null)) {
+                null,
+                "",
+                "gemini-2.5-flash",
+                "gemini-2.5-pro",
+                "gpt-4o-mini",
+                "claude-3.7-sonnet" -> DEFAULT_MODEL_ID
+                else -> prefs.getString(K_MODEL_ID, DEFAULT_MODEL_ID) ?: DEFAULT_MODEL_ID
+            },
             sellerWhatsAppNumber = decrypt(prefs.getString(K_SELLER_WA_NUMBER, null)).orEmpty(),
             sellerStoreLabel = decrypt(prefs.getString(K_SELLER_STORE_LABEL, null)).orEmpty(),
         )
@@ -232,6 +240,7 @@ class EncryptedSessionStore(context: Context) {
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
+        private const val DEFAULT_MODEL_ID = "zr/qwen3-coder-30b"
         private const val K_SELLER_WA_NUMBER = "enc_seller_wa_number"
         private const val K_SELLER_STORE_LABEL = "enc_seller_store_label"
         private val SELLER_WA_REGEX = Regex("^[1-9][0-9]{7,14}$")
