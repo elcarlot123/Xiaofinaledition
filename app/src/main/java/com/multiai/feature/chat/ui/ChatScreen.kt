@@ -80,6 +80,8 @@ import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
 import com.multiai.core.designsystem.components.CapsuleComposer
+import com.multiai.feature.chat.attachments.ChatAttachment
+import com.multiai.feature.chat.attachments.ChatAttachmentControls
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
 import com.multiai.core.designsystem.theme.ThemePresetLoader
@@ -110,6 +112,7 @@ fun ChatScreen(
     onNewThread: () -> Unit,
     onDeleteThread: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onSendMessageWithAttachments: (List<Map<String, Any>>) -> Unit,
     onCancelStream: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleCompactMode: () -> Unit,
@@ -127,6 +130,7 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
 
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -540,6 +544,12 @@ fun ChatScreen(
                     )
                 },
                 bottomBar = {
+                    Column {
+                    ChatAttachmentControls(
+                        enabled = session.chatEnabled && streamingMessageId == null,
+                        onAttachmentsChanged = { pendingAttachments = it },
+                        onError = { scope.launch { snackbarHostState.showSnackbar(it) } },
+                    )
                     VoucherGatedComposer(
                         session = session,
                         value = composerText,
@@ -547,9 +557,13 @@ fun ChatScreen(
                         isStreaming = streamingMessageId != null,
                         onToggleCompactMode = onToggleCompactMode,
                         onOpenPresets = { showPresetsSheet = true },
-                        onSend = onSendMessage,
+                        onSend = {
+                            if (pendingAttachments.isEmpty()) onSendMessage()
+                            else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList() }
+                        },
                         onCancelStream = onCancelStream,
                     )
+                    }
                 },
             ) { innerPadding ->
                 Column(
