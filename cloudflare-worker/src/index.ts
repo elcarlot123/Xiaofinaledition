@@ -194,7 +194,7 @@ async function findVoucherIdempotency(env: Env, key: string): Promise<VoucherIde
 
 async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: string, env: Env, now: number, cors: Record<string, string>): Promise<Response> {
   if (row.request_hash !== requestHash) return json({ error: "idempotency_key_conflict" }, 409, cors);
-  if (now >= row.ciphertext_expires_at_utc_ms) {
+  if (Date.now() >= row.ciphertext_expires_at_utc_ms) {
     return json({ voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: true }, 200, cors);
   }
   if (!row.encrypted_response || !env.VOUCHER_RECOVERY_KEY) {
@@ -203,6 +203,9 @@ async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: st
   try {
     const aad = row.idempotency_key + ":" + row.request_hash;
     const plaintext = await decryptRecoveryPayload(row.encrypted_response, env.VOUCHER_RECOVERY_KEY, aad);
+    if (Date.now() >= row.ciphertext_expires_at_utc_ms) {
+      return json({ voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: true }, 200, cors);
+    }
     const payload = JSON.parse(plaintext) as Record<string, unknown>;
     return json({ ...payload, idempotent_replay: true, recovery_expired: false }, 200, cors);
   } catch {
@@ -609,11 +612,6 @@ export default {
 
       const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() ?? "";
       if (!/^[A-Za-z0-9._-]{16,64}$/.test(idempotencyKey)) return json({ error: "invalid_idempotency_key" }, 400, cors);
-      const recoveryKey = env.VOUCHER_RECOVERY_KEY;
-      if (!recoveryKey || !/^[0-9a-fA-F]{64}$/.test(recoveryKey)) {
-        return json({ error: "recovery_key_misconfigured" }, 500, cors);
-      }
-
       const body = await parseJsonSafe<Record<string, unknown>>(req);
       if (!body || Object.keys(body).some((key) => key !== "username" && key !== "package_id")) {
         return json({ error: "invalid_payload" }, 400, cors);
@@ -626,7 +624,12 @@ export default {
 
       const requestHash = await sha256Hex(username + ":" + packageId);
       const existing = await findVoucherIdempotency(env, idempotencyKey);
-      if (existing) return replayVoucherCreation(existing, requestHash, env, now, cors);
+      if (existing) return replayVoucherCreation(existing, requestHash, env, Date.now(), cors);
+
+      const recoveryKey = env.VOUCHER_RECOVERY_KEY;
+      if (!recoveryKey || !/^[0-9a-fA-F]{64}$/.test(recoveryKey)) {
+        return json({ error: "recovery_key_misconfigured" }, 500, cors);
+      }
 
       const pkg = await env.DB.prepare("SELECT id, name, duration_days, is_active FROM voucher_packages WHERE id = ?1")
         .bind(packageId).first<{ id: string; name: string; duration_days: number; is_active: number }>();
