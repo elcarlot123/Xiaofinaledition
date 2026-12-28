@@ -180,7 +180,6 @@ class ChatViewModel(
                     }
                     return@launch
                 } catch (cancelled: CancellationException) {
-                if (pendingAdminVoucherRequest != pending) throw cancelled
                     throw cancelled
                 } catch (_: Throwable) {
                     if (attempt < MAX_VOUCHER_REFRESH_ATTEMPTS - 1) {
