@@ -94,7 +94,7 @@ fun ChatAttachmentControls(enabled: Boolean, clearSignal: Int, onAttachmentsChan
         confirmButton = { Column {
             TextButton(onClick = { showMenu.value = false; gallery.launch("image/*") }) { Text("Galeri") }
             TextButton(onClick = { showMenu.value = false; camera.launch(null) }) { Text("Kamera") }
-            TextButton(onClick = { showMenu.value = false; document.launch(arrayOf("text/plain", "text/csv", "application/json", "text/markdown", "image/*")) }) { Text("Dokumen") }
+            TextButton(onClick = { showMenu.value = false; document.launch(arrayOf("text/plain", "text/csv", "application/json", "text/markdown", "application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/*")) }) { Text("Dokumen") }
         } },
         dismissButton = { TextButton(onClick = { showMenu.value = false }) { Text("Batal") } },
     )
