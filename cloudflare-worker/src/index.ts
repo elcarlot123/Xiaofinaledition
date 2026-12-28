@@ -558,6 +558,77 @@ export default {
       return json({ saved: normalized.length, server_utc_ms: now, packages: normalized }, 200, cors);
     }
 
+    if (req.method === "POST" && url.pathname === "/v1/admin/vouchers") {
+      if (!(await verifyAdminProof(req, env))) return json({ error: "admin_proof_required" }, 401, cors);
+
+      const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() ?? "";
+      if (!/^[A-Za-z0-9._-]{16,64}$/.test(idempotencyKey)) return json({ error: "invalid_idempotency_key" }, 400, cors);
+      if (!env.VOUCHER_RECOVERY_KEY || !/^[0-9a-fA-F]{64}$/.test(env.VOUCHER_RECOVERY_KEY)) {
+        return json({ error: "recovery_key_misconfigured" }, 500, cors);
+      }
+
+      const body = await parseJsonSafe<Record<string, unknown>>(req);
+      if (!body || Object.keys(body).some((key) => key !== "username" && key !== "package_id")) {
+        return json({ error: "invalid_payload" }, 400, cors);
+      }
+      const username = typeof body.username === "string" ? body.username.trim() : "";
+      const packageId = typeof body.package_id === "string" ? body.package_id.trim() : "";
+      if (!/^[A-Za-z0-9._-]{3,40}$/.test(username) || !/^[A-Za-z0-9._-]{1,64}$/.test(packageId)) {
+        return json({ error: "invalid_payload" }, 400, cors);
+      }
+
+      const requestHash = await sha256Hex(username + ":" + packageId);
+      const existing = await findVoucherIdempotency(env, idempotencyKey);
+      if (existing) return replayVoucherCreation(existing, requestHash, env, now, cors);
+
+      const pkg = await env.DB.prepare("SELECT id, name, duration_days, is_active FROM voucher_packages WHERE id = ?1")
+        .bind(packageId).first<{ id: string; name: string; duration_days: number; is_active: number }>();
+      if (!pkg) return json({ error: "package_not_found" }, 404, cors);
+      if (pkg.is_active !== 1) return json({ error: "package_inactive" }, 409, cors);
+      if (!Number.isInteger(pkg.duration_days) || pkg.duration_days < 1 || pkg.duration_days > 3650) {
+        return json({ error: "package_changed" }, 409, cors);
+      }
+      const durationDays = pkg.duration_days;
+      const expiresAt = now + durationDays * 86_400_000;
+      if (!Number.isSafeInteger(expiresAt)) return json({ error: "voucher_generation_failed" }, 500, cors);
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const voucherCode = generateVoucherCode();
+        const voucherHash = await pepperedHash(voucherCode, env.VOUCHER_PEPPER);
+        const voucherId = crypto.randomUUID();
+        const voucherHint = voucherCode.slice(-4);
+        const ciphertextExpiresAt = now + VOUCHER_RECOVERY_TTL_MS;
+        const payload = {
+          voucher_id: voucherId, voucher_code: voucherCode, voucher_hint: voucherHint,
+          username, package_id: packageId, package_name: pkg.name, duration_days: durationDays,
+          created_at_utc_ms: now, expires_at_utc_ms: expiresAt, idempotent_replay: false,
+          recovery_expires_at_utc_ms: ciphertextExpiresAt, recovery_expired: false,
+        };
+        const aad = idempotencyKey + ":" + requestHash;
+        const encryptedResponse = await encryptRecoveryPayload(JSON.stringify(payload), env.VOUCHER_RECOVERY_KEY, aad);
+        try {
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms, ciphertext_purged_at_utc_ms) VALUES (?1, ?2, 'completed', ?3, ?4, ?5, 201, ?6, ?7, ?8, NULL)")
+              .bind(idempotencyKey, requestHash, voucherId, voucherHint, packageId, encryptedResponse, now, ciphertextExpiresAt),
+            env.DB.prepare("INSERT INTO vouchers (id, username, voucher_hash, bound_device_hash, device_fingerprint_short, expires_at_utc_ms, is_banned, created_at_utc_ms, activated_at_utc_ms, package_id) VALUES (?1, ?2, ?3, NULL, NULL, ?4 + (SELECT duration_days * 86400000 FROM voucher_packages WHERE id = ?5 AND is_active = 1 AND duration_days = ?6), 0, ?4, NULL, ?5)")
+              .bind(voucherId, username, voucherHash, now, packageId, durationDays),
+            env.DB.prepare("INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'ADMIN_VOUCHER_CREATE', ?2, ?3, ?4)")
+              .bind(crypto.randomUUID(), shortFingerprint(deviceHash || "admin"), "Created voucher for package " + packageId, now),
+          ]);
+          return json(payload, 201, cors);
+        } catch {
+          const winner = await findVoucherIdempotency(env, idempotencyKey);
+          if (winner) return replayVoucherCreation(winner, requestHash, env, Date.now(), cors);
+          const latestPackage = await env.DB.prepare("SELECT id, is_active, duration_days FROM voucher_packages WHERE id = ?1")
+            .bind(packageId).first<{ id: string; is_active: number; duration_days: number }>();
+          if (!latestPackage) return json({ error: "package_not_found" }, 404, cors);
+          if (latestPackage.is_active !== 1) return json({ error: "package_inactive" }, 409, cors);
+          if (latestPackage.duration_days !== durationDays) return json({ error: "package_changed" }, 409, cors);
+          // Otherwise retry a fresh CSPRNG voucher code after a unique-hash collision.
+        }
+      }
+      return json({ error: "voucher_generation_failed" }, 500, cors);
+    }
     if (req.method === "POST" && url.pathname === "/v1/chat/stream") {
       const session = await verifyVoucherSession(req, env);
       if (!session) return json({ error: "Unauthorized or device mismatch" }, 401, cors);
