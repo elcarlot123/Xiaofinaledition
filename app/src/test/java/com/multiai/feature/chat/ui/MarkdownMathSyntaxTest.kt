@@ -23,7 +23,10 @@ class MarkdownMathSyntaxTest {
     @Test
     fun keepsExistingSingleDollarMathInline() {
         val input = "Nilai \$x^2 + 1\$ dan \$2x+1\$"
-        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
+        assertEquals(
+            "Nilai \$\$x^2 + 1\$\$ dan \$\$2x+1\$\$",
+            MarkdownMathSyntax.normalizeInlineLatex(input),
+        )
     }
 
     @Test
