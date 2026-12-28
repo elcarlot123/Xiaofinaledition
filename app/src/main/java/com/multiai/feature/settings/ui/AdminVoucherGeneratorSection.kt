@@ -166,7 +166,7 @@ fun AdminVoucherGeneratorSection(
             Button(
                 onClick = { onCreateVoucher(username, selectedPackageId) },
                 enabled = hasAdminProof && !state.isSubmitting && !state.isPending &&
-                    state.voucherCode == null && selectedPackage != null,
+                    state.voucherCode == null && state.voucherId == null && selectedPackage != null,
                 modifier = Modifier.fillMaxWidth().testTag("admin_voucher_generate_button"),
             ) {
                 if (state.isSubmitting) {
