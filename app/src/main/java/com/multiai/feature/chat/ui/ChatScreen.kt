@@ -797,6 +797,5 @@ private fun VoucherGatedComposer(
         onOpenPresets = onOpenPresets,
         onSend = onSend,
         onCancelStream = onCancelStream,
-        hasAttachments = hasAttachments,
     )
 }
