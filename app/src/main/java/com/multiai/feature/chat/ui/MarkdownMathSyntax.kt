@@ -14,9 +14,9 @@ internal object MarkdownMathSyntax {
         while (index < source.length) {
             val char = source[index]
 
-            if (char == '\`') {
+            if (char == '\u0060') {
                 var end = index
-                while (end < source.length && source[end] == '\`') end++
+                while (end < source.length && source[end] == '\u0060') end++
                 val delimiterLength = end - index
                 if (codeDelimiterLength == 0) {
                     codeDelimiterLength = delimiterLength
