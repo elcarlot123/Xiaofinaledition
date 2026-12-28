@@ -90,6 +90,35 @@ async function audit(
     .run();
 }
 
+const ACTIVATION_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+interface ActivationRateLimitRow {
+  key_hash: string;
+  window_started_at_utc_ms: number;
+  failure_count: number;
+}
+
+async function reserveActivationAttempt(db: D1Database, username: string, ip: string, now: number): Promise<{ limited: boolean; retryAfterSeconds: number; keys: string[] }> {
+  const keys = await Promise.all([sha256Hex("activation:user:" + username.toLowerCase()), sha256Hex("activation:ip:" + ip)]);
+  await db.batch(keys.map((key) => db.prepare(
+    "INSERT INTO activation_rate_limits (key_hash, window_started_at_utc_ms, failure_count, updated_at_utc_ms) VALUES (?1, ?2, 1, ?2) ON CONFLICT(key_hash) DO UPDATE SET failure_count = CASE WHEN activation_rate_limits.window_started_at_utc_ms <= ?2 - ?3 THEN 1 ELSE activation_rate_limits.failure_count + 1 END, window_started_at_utc_ms = CASE WHEN activation_rate_limits.window_started_at_utc_ms <= ?2 - ?3 THEN ?2 ELSE activation_rate_limits.window_started_at_utc_ms END, updated_at_utc_ms = ?2"
+  ).bind(key, now, ACTIVATION_RATE_WINDOW_MS)));
+  const rows = await db.prepare("SELECT key_hash, window_started_at_utc_ms, failure_count FROM activation_rate_limits WHERE key_hash IN (?1, ?2)")
+    .bind(keys[0], keys[1]).all<ActivationRateLimitRow>();
+  const byKey = new Map((rows.results ?? []).map((row) => [row.key_hash, row]));
+  const userRow = byKey.get(keys[0]);
+  const ipRow = byKey.get(keys[1]);
+  const limited = (userRow?.failure_count ?? 0) > 5 || (ipRow?.failure_count ?? 0) > 10;
+  const retryAt = Math.max(
+    (userRow?.failure_count ?? 0) > 5 ? (userRow?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS : now,
+    (ipRow?.failure_count ?? 0) > 10 ? (ipRow?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS : now,
+  );
+  return { limited, retryAfterSeconds: Math.max(1, Math.ceil((retryAt - now) / 1000)), keys };
+}
+
+async function clearActivationRateLimit(db: D1Database, keys: string[]): Promise<void> {
+  await db.prepare("DELETE FROM activation_rate_limits WHERE key_hash IN (?1, ?2)").bind(keys[0], keys[1]).run();
+}
 async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId: string; deviceHash: string; expiresAtUtcMs: number } | null> {
   const auth = req.headers.get("Authorization") ?? "";
   const deviceHash = req.headers.get("X-Device-ID") ?? "";
@@ -229,6 +258,18 @@ export default {
       if (!(await consumeNonce(env.DB, body.nonce, now))) {
         return json({ error: "Replay detected or invalid nonce" }, 409, cors);
       }
+      const activationLimit = await reserveActivationAttempt(
+        env.DB,
+        body.username.trim(),
+        req.headers.get("CF-Connecting-IP") ?? "unknown",
+        now,
+      );
+      if (activationLimit.limited) {
+        return json({ error: "rate_limited" }, 429, {
+          ...cors,
+          "Retry-After": String(activationLimit.retryAfterSeconds),
+        });
+      }
 
       const vHash = await pepperedHash(body.voucher_code, env.VOUCHER_PEPPER);
       const voucher = await env.DB
@@ -268,6 +309,7 @@ export default {
         .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
         .run();
 
+      await clearActivationRateLimit(env.DB, activationLimit.keys);
       await audit(env.DB, "VOUCHER_ACTIVATE", deviceHash, `Activated for ${voucher.username}`, now);
       return json({
         session_token: rawSession,
