@@ -435,23 +435,44 @@ export default {
         return json({ error: "Invalid HMAC signature" }, 403, cors);
       }
 
-      const updateResult = await env.DB
-        .prepare(
-          `UPDATE admin_quota
-           SET successful_logins_used = successful_logins_used + 1, updated_at_utc_ms = ?1
-           WHERE id = 1 AND successful_logins_used < max_logins`,
-        )
-        .bind(now)
-        .run();
+      // Consume the challenge and reserve one login slot in a single D1 batch.
+      // D1 batch runs transactionally; changes() makes the quota update depend on
+      // the immediately preceding conditional challenge update. Concurrent replays
+      // therefore cannot both increment the permanent admin-login quota.
+      const consumeAndReserve = await env.DB.batch([
+        env.DB
+          .prepare(
+            `UPDATE admin_challenges
+             SET consumed = 1
+             WHERE challenge_hex = ?1
+               AND nonce = ?2
+               AND consumed = 0
+               AND expires_at_utc_ms > ?3
+               AND EXISTS (
+                 SELECT 1 FROM admin_quota
+                 WHERE id = 1 AND successful_logins_used < max_logins
+               )`,
+          )
+          .bind(ch.challenge_hex, ch.nonce, now),
+        env.DB
+          .prepare(
+            `UPDATE admin_quota
+             SET successful_logins_used = successful_logins_used + 1, updated_at_utc_ms = ?1
+             WHERE id = 1
+               AND successful_logins_used < max_logins
+               AND changes() = 1`,
+          )
+          .bind(now),
+      ]);
 
-      if ((updateResult.meta.changes ?? 0) === 0) {
+      const challengeConsumed = (consumeAndReserve[0]?.meta.changes ?? 0) === 1;
+      const quotaReserved = (consumeAndReserve[1]?.meta.changes ?? 0) === 1;
+      if (!challengeConsumed) {
+        return json({ error: "Invalid, expired, or already-used challenge" }, 403, cors);
+      }
+      if (!quotaReserved) {
         return json({ error: "Admin login cap reached (50/50)" }, 403, cors);
       }
-
-      await env.DB
-        .prepare("UPDATE admin_challenges SET consumed = 1 WHERE challenge_hex = ?1")
-        .bind(ch.challenge_hex)
-        .run();
 
       const updatedQuota = await env.DB
         .prepare("SELECT successful_logins_used, max_logins FROM admin_quota WHERE id = 1")
