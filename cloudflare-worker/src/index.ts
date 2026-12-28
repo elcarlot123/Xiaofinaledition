@@ -192,7 +192,7 @@ async function findVoucherIdempotency(env: Env, key: string): Promise<VoucherIde
   return env.DB.prepare("SELECT idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms FROM voucher_idempotency WHERE idempotency_key = ?1").bind(key).first<VoucherIdempotencyRow>();
 }
 
-async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: string, env: Env, now: number, cors: Record<string, string>): Promise<Response> {
+async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: string, env: Env, cors: Record<string, string>): Promise<Response> {
   if (row.request_hash !== requestHash) return json({ error: "idempotency_key_conflict" }, 409, cors);
   if (Date.now() >= row.ciphertext_expires_at_utc_ms) {
     return json({ voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: true }, 200, cors);
@@ -624,7 +624,7 @@ export default {
 
       const requestHash = await sha256Hex(username + ":" + packageId);
       const existing = await findVoucherIdempotency(env, idempotencyKey);
-      if (existing) return replayVoucherCreation(existing, requestHash, env, Date.now(), cors);
+      if (existing) return replayVoucherCreation(existing, requestHash, env, cors);
 
       const recoveryKey = env.VOUCHER_RECOVERY_KEY;
       if (!recoveryKey || !/^[0-9a-fA-F]{64}$/.test(recoveryKey)) {
@@ -668,7 +668,7 @@ export default {
           return json(payload, 201, cors);
         } catch {
           const winner = await findVoucherIdempotency(env, idempotencyKey);
-          if (winner) return replayVoucherCreation(winner, requestHash, env, Date.now(), cors);
+          if (winner) return replayVoucherCreation(winner, requestHash, env, cors);
           const latestPackage = await env.DB.prepare("SELECT id, is_active, duration_days FROM voucher_packages WHERE id = ?1")
             .bind(packageId).first<{ id: string; is_active: number; duration_days: number }>();
           if (!latestPackage) return json({ error: "package_not_found" }, 404, cors);
