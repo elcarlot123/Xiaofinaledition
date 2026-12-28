@@ -8,12 +8,10 @@ import okhttp3.Interceptor
 import okhttp3.Response
 
 /**
- * Enforces hard lockout on HTTP 401 (Unauthorized) or HTTP 403 (Forbidden).
+ * Enforces hard lockout for voucher/chat endpoints returning HTTP 401 or 403.
  *
- * Upon 401/403:
- * 1. Immediately wipes local encrypted voucher session credentials.
- * 2. Turns off the chat relay switch.
- * 3. Emits a lockout event so the UI routes straight to the Activation/Lock screen.
+ * Admin endpoints are intentionally excluded: an expired X-Admin-Proof must clear
+ * only the in-memory admin proof and must never wipe the independent voucher session.
  */
 class HardLockoutInterceptor(
     private val sessionStore: EncryptedSessionStore,
