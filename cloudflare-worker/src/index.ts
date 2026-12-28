@@ -210,7 +210,7 @@ async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: st
 }
 async function callUpstreamStream(
   model: string,
-  messages: Array<{ role: string; content: string }>,
+  messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>,
   maxTokens: number,
   env: Env,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
@@ -230,6 +230,7 @@ async function callUpstreamStream(
       max_tokens: maxTokens,
       messages: messages.map((m) => ({
         role: m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user",
+        // Preserve OpenAI-compatible multimodal content parts (text/image_url) verbatim.
         content: m.content,
       })),
     }),
@@ -704,7 +705,7 @@ export default {
 
       const body = await parseJsonSafe<{
         model?: string;
-        messages?: Array<{ role: string; content: string }>;
+        messages?: Array<{ role: string; content: string | Array<Record<string, unknown>> }>;
         max_tokens?: number;
         compact_mode?: boolean;
       }>(req);
