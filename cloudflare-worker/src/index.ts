@@ -105,7 +105,8 @@ async function reserveActivationAttempt(db: D1Database, username: string, ip: st
   ).bind(key, now, ACTIVATION_RATE_WINDOW_MS)));
   const rows = await db.prepare("SELECT key_hash, window_started_at_utc_ms, attempt_count FROM activation_rate_limits WHERE key_hash IN (?1, ?2)")
     .bind(keys[0], keys[1]).all<ActivationRateLimitRow>();
-  const byKey = new Map((rows.results ?? []).map((row) => [row.key_hash, row]));
+  const byKey = new Map<string, ActivationRateLimitRow>();
+  for (const row of rows.results ?? []) byKey.set(row.key_hash, row);
   const userRow = byKey.get(keys[0]);
   const ipRow = byKey.get(keys[1]);
   const limited = (userRow?.attempt_count ?? 0) > 5 || (ipRow?.attempt_count ?? 0) > 10;
@@ -608,7 +609,8 @@ export default {
 
       const idempotencyKey = req.headers.get("Idempotency-Key")?.trim() ?? "";
       if (!/^[A-Za-z0-9._-]{16,64}$/.test(idempotencyKey)) return json({ error: "invalid_idempotency_key" }, 400, cors);
-      if (!env.VOUCHER_RECOVERY_KEY || !/^[0-9a-fA-F]{64}$/.test(env.VOUCHER_RECOVERY_KEY)) {
+      const recoveryKey = env.VOUCHER_RECOVERY_KEY;
+      if (!recoveryKey || !/^[0-9a-fA-F]{64}$/.test(recoveryKey)) {
         return json({ error: "recovery_key_misconfigured" }, 500, cors);
       }
 
