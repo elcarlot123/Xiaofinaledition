@@ -150,8 +150,32 @@ class ChatViewModel(
             if (chatDao.countPresets() == 0) {
                 chatDao.upsertPresets(defaultPresets())
             }
+            retryPendingAdminRevocation()
             restoreAdminSession()
             refreshUtcIfActive()
+        }
+    }
+
+    /**
+     * Retries a previously queued logout revocation. The pending credential is never
+     * restored as an active admin session and remains encrypted until the server
+     * confirms the request or reports that the session is already invalid.
+     */
+    private suspend fun retryPendingAdminRevocation() {
+        val pending = sessionStore.pendingAdminRevocationOrNull() ?: return
+        try {
+            voucherApiService.revokeAdminSession(
+                endpointUrl = "${pending.relayBaseUrl}/v1/admin/logout",
+                adminProofToken = pending.token,
+            )
+            sessionStore.clearPendingAdminRevocation()
+        } catch (http: retrofit2.HttpException) {
+            if (http.code() == 401 || http.code() == 403) {
+                // The server no longer accepts this proof, so it cannot authorize access.
+                sessionStore.clearPendingAdminRevocation()
+            }
+        } catch (_: Throwable) {
+            // Keep the encrypted item for the next app start / retry opportunity.
         }
     }
 
@@ -433,32 +457,48 @@ class ChatViewModel(
 
     fun onAdminLogout() {
         val snapshot = sessionStore.sessionState.value
-        val proof = _adminProofToken.value ?: snapshot.adminProofToken
+        val proof = (_adminProofToken.value ?: snapshot.adminProofToken)?.trim()
         val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
         viewModelScope.launch {
-            var serverRevoked = proof.isNullOrBlank()
-            try {
-                if (!proof.isNullOrBlank() && SecretRedactor.isSafeRelayBaseUrl(relay)) {
-                    val response = voucherApiService.revokeAdminSession(
-                        endpointUrl = "$relay/v1/admin/logout",
-                        adminProofToken = proof,
-                    )
-                    serverRevoked = response.revoked
+            var serverRevocationConfirmed = proof.isNullOrBlank()
+            if (!proof.isNullOrBlank() && SecretRedactor.isSafeRelayBaseUrl(relay)) {
+                val queued = sessionStore.savePendingAdminRevocation(proof, relay)
+                if (queued) {
+                    try {
+                        voucherApiService.revokeAdminSession(
+                            endpointUrl = "$relay/v1/admin/logout",
+                            adminProofToken = proof,
+                        )
+                        // HTTP 200 confirms the server processed the revoke request.
+                        sessionStore.clearPendingAdminRevocation()
+                        serverRevocationConfirmed = true
+                    } catch (http: retrofit2.HttpException) {
+                        if (http.code() == 401 || http.code() == 403) {
+                            // Already revoked, expired, or otherwise invalid on the server.
+                            sessionStore.clearPendingAdminRevocation()
+                            serverRevocationConfirmed = true
+                        }
+                    } catch (_: Throwable) {
+                        // Keep the encrypted revocation item for a later retry.
+                    }
                 }
-            } catch (_: Throwable) {
-                serverRevoked = false
-            } finally {
-                sessionStore.clearAdminProofSession()
-                _isAdminUnlocked.value = false
-                _adminProofToken.value = null
-                pendingAdminVoucherRequest = null
-                _adminVoucherCreationState.value = AdminVoucherCreationState()
-                _destination.value = AppDestination.CHAT
-                _toastMessage.value = if (serverRevoked) {
-                    "Sesi Admin berhasil dicabut dan dihapus dari perangkat."
-                } else {
-                    "Sesi Admin dihapus dari perangkat, tetapi pencabutan server belum terkonfirmasi. Sesi server akan kedaluwarsa otomatis dalam 30 hari."
-                }
+            }
+
+            sessionStore.clearAdminProofSession()
+            _isAdminUnlocked.value = false
+            _adminProofToken.value = null
+            pendingAdminVoucherRequest = null
+            _adminVoucherCreationState.value = AdminVoucherCreationState()
+            _destination.value = AppDestination.CHAT
+            _toastMessage.value = when {
+                serverRevocationConfirmed ->
+                    "Sesi Admin dihapus dari perangkat; status pencabutan server sudah dikonfirmasi."
+                proof.isNullOrBlank() ->
+                    "Sesi Admin dihapus dari perangkat."
+                sessionStore.pendingAdminRevocationOrNull() != null ->
+                    "Sesi Admin dihapus dari perangkat. Pencabutan server tersimpan aman dan akan dicoba ulang saat aplikasi dibuka dengan koneksi tersedia."
+                else ->
+                    "Sesi Admin dihapus dari perangkat, tetapi pencabutan server belum tersimpan. Sesi server akan kedaluwarsa otomatis dalam 30 hari."
             }
         }
     }
