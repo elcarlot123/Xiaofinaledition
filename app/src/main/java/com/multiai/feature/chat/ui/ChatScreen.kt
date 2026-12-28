@@ -131,6 +131,7 @@ fun ChatScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+    var attachmentClearSignal by remember { mutableStateOf(0) }
 
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -547,6 +548,7 @@ fun ChatScreen(
                     Column {
                     ChatAttachmentControls(
                         enabled = session.chatEnabled && streamingMessageId == null,
+                        clearSignal = attachmentClearSignal,
                         onAttachmentsChanged = { pendingAttachments = it },
                         onError = { scope.launch { snackbarHostState.showSnackbar(it) } },
                     )
@@ -555,11 +557,12 @@ fun ChatScreen(
                         value = composerText,
                         onValueChange = onComposerChange,
                         isStreaming = streamingMessageId != null,
+                        hasAttachments = pendingAttachments.isNotEmpty(),
                         onToggleCompactMode = onToggleCompactMode,
                         onOpenPresets = { showPresetsSheet = true },
                         onSend = {
                             if (pendingAttachments.isEmpty()) onSendMessage()
-                            else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList() }
+                            else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList(); attachmentClearSignal++ }
                         },
                         onCancelStream = onCancelStream,
                     )
@@ -763,6 +766,7 @@ private fun VoucherGatedComposer(
     onOpenPresets: () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
+    hasAttachments: Boolean,
 ) {
     var countdownTick by remember(session.sessionToken, session.expiresAtUtcMs) {
         mutableStateOf(0L)
@@ -787,6 +791,7 @@ private fun VoucherGatedComposer(
         onValueChange = onValueChange,
         isStreaming = isStreaming,
         chatEnabled = session.chatEnabled && voucherAccessValid,
+        hasAttachments = hasAttachments,
         compactMode = session.compactMode,
         onToggleCompactMode = onToggleCompactMode,
         onOpenPresets = onOpenPresets,
