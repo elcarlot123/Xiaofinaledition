@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -115,7 +116,7 @@ fun AdminVoucherGeneratorSection(
 
             OutlinedTextField(
                 value = username,
-                onValueChange = { username = it.filter { ch -> ch.isLetterOrDigit() || ch == '.' || ch == '_' || ch == '-' }.take(40) },
+                onValueChange = { username = it.filter { ch -> ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-' }.take(40) },
                 label = { Text("Username") },
                 placeholder = { Text("Masukkan username penerima") },
                 singleLine = true,
@@ -171,7 +172,7 @@ fun AdminVoucherGeneratorSection(
             ) {
                 if (state.isSubmitting) {
                     CircularProgressIndicator()
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.width(8.dp))
                 }
                 Text("Generate Voucher")
             }
