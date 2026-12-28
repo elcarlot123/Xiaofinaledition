@@ -48,6 +48,17 @@ import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.designsystem.theme.LocalXiaoPreset
 import kotlinx.coroutines.delay
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.viewinterop.AndroidView
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.widget.TextView
+import io.noties.markwon.Markwon
+import io.noties.markwon.ext.latex.JLatexMathPlugin
+import io.noties.markwon.ext.tables.TablePlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 
 private sealed interface MessageSegment {
     data class Prose(val text: String) : MessageSegment
@@ -199,18 +210,18 @@ fun MessageBubble(
                 segments.forEach { segment ->
                     when (segment) {
                         is MessageSegment.Prose -> {
-                            Text(
+                            MarkdownText(
                                 text = if (isStreaming && segment == segments.last()) {
                                     "${segment.text} ▍"
                                 } else {
                                     segment.text
                                 },
-                                style = MaterialTheme.typography.bodyLarge,
                                 color = if (message.isError) {
                                     MaterialTheme.colorScheme.error
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
                                 },
+                                isStreaming = isStreaming,
                             )
                         }
                         is MessageSegment.CodeBlock -> {
@@ -291,6 +302,57 @@ fun MessageBubble(
             }
         }
     }
+}
+
+/**
+ * Native Markdown + LaTeX renderer hosted inside the existing Compose bubble.
+ * The Markwon instance is cached; parsing is limited to the current prose segment.
+ */
+@Composable
+private fun MarkdownText(
+    text: String,
+    color: androidx.compose.ui.graphics.Color,
+    isStreaming: Boolean,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.bodyLarge
+    val textSizePx = with(density) { style.fontSize.toPx() }
+    val lineHeightPx = with(density) { style.lineHeight.toPx() }
+    val markwon = remember(context, textSizePx) {
+        Markwon.builder(context)
+            .usePlugin(
+                JLatexMathPlugin.create(textSizePx) { builder ->
+                    builder.inlinesEnabled(true)
+                },
+            )
+            .usePlugin(MarkwonInlineParserPlugin.create())
+            .usePlugin(TablePlugin.create())
+            .build()
+    }
+    val normalizedText = remember(text, isStreaming) {
+        MarkdownMathSyntax.normalize(text, isStreaming)
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { viewContext ->
+            TextView(viewContext).apply {
+                includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+                setTextColor(color.toArgb())
+                setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                markwon.setMarkdown(this, normalizedText)
+            }
+        },
+        update = { textView ->
+            textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+            textView.setTextColor(color.toArgb())
+            textView.setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
+            markwon.setMarkdown(textView, normalizedText)
+        },
+    )
 }
 
 @Composable
