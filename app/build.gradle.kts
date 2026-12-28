@@ -146,6 +146,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation("com.tom-roush:pdfbox-android:2.0.27.0")
   implementation(libs.converter.moshi)
   // Zero provider SDK/key in APK — chat streams exclusively through relay/proxy
   // implementation(libs.firebase.ai)
