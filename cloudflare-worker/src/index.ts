@@ -767,5 +767,6 @@ export default {
   async scheduled(_event: ScheduledController, env: Env): Promise<void> {
     const now = Date.now();
     await env.DB.prepare("UPDATE voucher_idempotency SET encrypted_response = NULL, status = 'purged', ciphertext_purged_at_utc_ms = ?1 WHERE encrypted_response IS NOT NULL AND ciphertext_expires_at_utc_ms <= ?1").bind(now).run();
+    await env.DB.prepare("DELETE FROM activation_rate_limits WHERE updated_at_utc_ms <= ?1").bind(now - 24 * 60 * 60 * 1000).run();
   },
 };
