@@ -283,11 +283,14 @@ export default {
           is_banned: number;
         }>();
 
-      if (!voucher) return json({ error: "Invalid voucher credentials" }, 401, cors);
-      if (voucher.is_banned !== 0) return json({ error: "Voucher banned" }, 403, cors);
-      if (now >= voucher.expires_at_utc_ms) return json({ error: "Voucher expired" }, 403, cors);
-      if (voucher.bound_device_hash && voucher.bound_device_hash !== deviceHash) {
-        return json({ error: "Voucher already bound to another device" }, 403, cors);
+      if (
+        !voucher ||
+        voucher.is_banned !== 0 ||
+        now >= voucher.expires_at_utc_ms ||
+        (voucher.bound_device_hash !== null && voucher.bound_device_hash !== deviceHash)
+      ) {
+        // Keep credential-state details indistinguishable to reduce username/code enumeration.
+        return json({ error: "Invalid voucher credentials" }, 401, cors);
       }
 
       const shortFp = shortFingerprint(deviceHash);
