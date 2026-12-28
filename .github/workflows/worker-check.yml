@@ -2,7 +2,7 @@ name: Xiao Api Pro Worker CI
 
 on:
   pull_request:
-    branches: ["main"]
+    branches: ["main", "feature/admin-session-30-days"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
