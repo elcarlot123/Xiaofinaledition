@@ -187,7 +187,6 @@ fun XiaoApiProApp(container: AppContainer) {
                     currentSellerWhatsApp = session.sellerWhatsAppNumber,
                     currentSellerStoreLabel = session.sellerStoreLabel,
                     shortDeviceFingerprint = shortFingerprint,
-                    adminLoginsUsed = session.cachedAdminLoginsUsed,
                     hasAdminProof = !adminProofToken.isNullOrBlank(),
                     lastPackageSyncLabel = lastPackageSyncLabel,
                     packages = allAdminPackages,
