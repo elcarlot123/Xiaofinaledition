@@ -474,7 +474,7 @@ fun ChatScreen(
                                         )
                                     }
                                     Text(
-                                        text = session.selectedModelId,
+                                        text = AvailableRelayModels.firstOrNull { it.id == session.selectedModelId }?.label ?: session.selectedModelId,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

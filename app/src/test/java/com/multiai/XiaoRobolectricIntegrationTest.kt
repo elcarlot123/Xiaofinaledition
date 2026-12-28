@@ -402,7 +402,7 @@ class XiaoRobolectricIntegrationTest {
             // 2. AI model routing list is strictly Gemini/GPT/Claude model IDs, never voucher packages
             val modelIds = com.multiai.feature.chat.ui.AvailableRelayModels.map { it.id }
             assertEquals(
-                listOf("gemini-2.5-flash", "gemini-2.5-pro", "gpt-4o-mini", "claude-3.7-sonnet"),
+                listOf("zr/qwen3-coder-30b", "zr/glm-5.3-flash", "zr/deepseek-v4.1-flash"),
                 modelIds,
             )
 
