@@ -1,9 +1,10 @@
 package com.multiai.feature.chat.ui
 
 /**
- * Converts common inline LaTeX delimiters to the delimiters understood by
- * Markwon's LaTeX extension. Markdown code spans and existing $$ blocks are
- * left untouched.
+ * Normalizes common LaTeX delimiters for Markwon's JLatexMath extension.
+ *
+ * Inline delimiters stay inline (`$...$`); display delimiters stay display
+ * (`$$...$$`). Markdown code spans and existing display math are preserved.
  */
 internal object MarkdownMathSyntax {
     fun normalizeInlineLatex(source: String): String {
@@ -12,16 +13,14 @@ internal object MarkdownMathSyntax {
         var codeDelimiterLength = 0
 
         while (index < source.length) {
-            val char = source[index]
-
-            if (char == '\u0060') {
+            if (source[index] == '`') {
                 var end = index
-                while (end < source.length && source[end] == '\u0060') end++
+                while (end < source.length && source[end] == '`') end++
                 val delimiterLength = end - index
-                if (codeDelimiterLength == 0) {
-                    codeDelimiterLength = delimiterLength
-                } else if (delimiterLength == codeDelimiterLength) {
-                    codeDelimiterLength = 0
+                codeDelimiterLength = when {
+                    codeDelimiterLength == 0 -> delimiterLength
+                    codeDelimiterLength == delimiterLength -> 0
+                    else -> codeDelimiterLength
                 }
                 output.append(source, index, end)
                 index = end
@@ -32,13 +31,14 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\(", index)) {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
-                        output.append('$').append('$')
+                        output.append('$')
                             .append(source, index + 2, closing)
-                            .append('$').append('$')
+                            .append('$')
                         index = closing + 2
                         continue
                     }
                 }
+
                 if (source.startsWith("\\[", index)) {
                     val closing = findUnescaped(source, "\\]", index + 2, allowNewline = true)
                     if (closing > index + 2) {
@@ -49,29 +49,38 @@ internal object MarkdownMathSyntax {
                         continue
                     }
                 }
-                if (char == '$') {
+
+                if (source[index] == '$') {
                     var runEnd = index
                     while (runEnd < source.length && source[runEnd] == '$') runEnd++
-                    val runLength = runEnd - index
-                    if (runLength >= 2) {
+                    if (runEnd - index >= 2) {
                         output.append(source, index, runEnd)
                         index = runEnd
                         continue
                     }
+
                     val closing = findClosingSingleDollar(source, index + 1)
                     if (closing > index + 1) {
-                        output.append('$').append('$')
-                            .append(source, index + 1, closing)
-                            .append('$').append('$')
+                        val expression = source.substring(index + 1, closing)
+                        if (looksLikeCurrency(expression)) {
+                            // Escape both delimiters so Markwon displays the currency
+                            // text literally instead of treating the prose as LaTeX.
+                            output.append("\\$").append(expression).append("\\$")
+                        } else {
+                            // JLatexMath's inline parser already understands $...$.
+                            // Do not promote inline equations to display equations.
+                            output.append(source, index, closing + 1)
+                        }
                         index = closing + 1
                         continue
                     }
                 }
             }
 
-            output.append(char)
+            output.append(source[index])
             index++
         }
+
         return output.toString()
     }
 
@@ -86,6 +95,31 @@ internal object MarkdownMathSyntax {
             index++
         }
         return -1
+    }
+
+    /**
+     * Avoids interpreting common price/range prose such as "$100 and $200"
+     * or "$100 - $200" as one large inline equation.
+     */
+    private fun looksLikeCurrency(expression: String): Boolean {
+        val value = expression.trim()
+        if (value.isEmpty() || !value.first().isDigit()) return false
+
+        val hasMathSyntax = value.contains('^') ||
+            value.contains('_') ||
+            value.contains('{') ||
+            value.contains('}') ||
+            value.contains('=') ||
+            value.contains('+') ||
+            value.contains('*') ||
+            value.contains('/') ||
+            Regex("""\\[A-Za-z]+""").containsMatchIn(value)
+        if (hasMathSyntax) return false
+
+        // A compact form such as 2x is a plausible mathematical term, not a price.
+        if (Regex("""^\d+(?:\.\d+)?[A-Za-z]""").containsMatchIn(value)) return false
+
+        return true
     }
 
     private fun findUnescaped(
