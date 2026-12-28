@@ -3,8 +3,8 @@ package com.multiai.feature.chat.ui
 /**
  * Normalizes common LaTeX delimiters for Markwon's JLatexMath extension.
  *
- * Inline math uses Markwon's same-line `$...$` syntax. Display math uses
- * `$` delimiters on separate lines. Markdown code spans and existing display math are preserved.
+ * Inline math uses Markwon's same-line `$$...$$` syntax. Display math uses
+ * `$$` delimiters on separate lines. Markdown code spans and existing display math are preserved.
  */
 internal object MarkdownMathSyntax {
     fun normalizeInlineLatex(source: String): String {
