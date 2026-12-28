@@ -665,6 +665,9 @@ export default {
             env.DB.prepare("INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'ADMIN_VOUCHER_CREATE', ?2, ?3, ?4)")
               .bind(crypto.randomUUID(), shortFingerprint(deviceHash || "admin"), "Created voucher for package " + packageId, now),
           ]);
+          if (Date.now() >= ciphertextExpiresAt) {
+            return json({ voucher_id: voucherId, voucher_hint: voucherHint, package_id: packageId, voucher_code: null, idempotent_replay: false, recovery_expired: true }, 200, cors);
+          }
           return json(payload, 201, cors);
         } catch {
           const winner = await findVoucherIdempotency(env, idempotencyKey);
