@@ -72,7 +72,7 @@ fun SettingsLoginGateSheet(
 
     fun attemptUnlock() {
         when (val result = onSubmitPassword(passwordInput)) {
-            is AdminGateVerifier.PasswordVerifyResult.Unlocked -> {
+            AdminGateVerifier.PasswordVerifyResult.Unlocked -> {
                 passwordInput = ""
                 errorMessage = null
                 onUnlocked()
