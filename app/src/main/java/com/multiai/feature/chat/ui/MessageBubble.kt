@@ -43,6 +43,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import io.noties.markwon.Markwon
+import io.noties.markwon.ext.latex.JLatexMathPlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.database.entity.MessageEntity
@@ -199,13 +209,12 @@ fun MessageBubble(
                 segments.forEach { segment ->
                     when (segment) {
                         is MessageSegment.Prose -> {
-                            Text(
+                            MarkdownText(
                                 text = if (isStreaming && segment == segments.last()) {
                                     "${segment.text} ▍"
                                 } else {
                                     segment.text
                                 },
-                                style = MaterialTheme.typography.bodyLarge,
                                 color = if (message.isError) {
                                     MaterialTheme.colorScheme.error
                                 } else {
@@ -291,6 +300,56 @@ fun MessageBubble(
             }
         }
     }
+}
+
+
+/**
+ * Renders Markdown and LaTeX with Android-native TextView spans/drawables.
+ * Kept inside the existing Compose bubble so the surrounding UI remains unchanged.
+ */
+@Composable
+private fun MarkdownText(
+    text: String,
+    color: androidx.compose.ui.graphics.Color,
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val style = MaterialTheme.typography.bodyLarge
+    val textSizePx = with(density) { style.fontSize.toPx() }
+    val lineHeightPx = with(density) { style.lineHeight.toPx() }
+    val markwon = remember(context, textSizePx) {
+        Markwon.builder(context)
+            .usePlugin(MarkwonInlineParserPlugin.create())
+            .usePlugin(
+                JLatexMathPlugin.create(textSizePx) { builder ->
+                    builder.inlinesEnabled(true)
+                },
+            )
+            .build()
+    }
+    val normalizedText = remember(text) {
+        MarkdownMathSyntax.normalizeInlineLatex(text)
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxWidth(),
+        factory = { viewContext ->
+            TextView(viewContext).apply {
+                includeFontPadding = false
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+                setTextColor(color.toArgb())
+                setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+                markwon.setMarkdown(this, normalizedText)
+            }
+        },
+        update = { textView ->
+            textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
+            textView.setTextColor(color.toArgb())
+            textView.setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
+            markwon.setMarkdown(textView, normalizedText)
+        },
+    )
 }
 
 @Composable
