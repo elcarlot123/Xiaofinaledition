@@ -10,8 +10,6 @@ import {
 
 export interface Env {
   DB: D1Database;
-  GEMINI_API_KEY?: string;
-  OPENAI_API_KEY?: string;
   ZEPHROUTER_API_KEY?: string;
   ZEPHROUTER_BASE_URL?: string;
   ADMIN_HMAC_SECRET: string;
@@ -218,7 +216,7 @@ async function callUpstreamStream(
   env: Env,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
   const baseUrl = (env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1").replace(/\/+$/, "");
-  const apiKey = env.ZEPHROUTER_API_KEY || env.OPENAI_API_KEY || env.GEMINI_API_KEY || "";
+  const apiKey = env.ZEPHROUTER_API_KEY || "";
   const targetModel = model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
@@ -715,6 +713,10 @@ export default {
       }>(req);
       if (!body?.messages || !Array.isArray(body.messages) || body.messages.length === 0) {
         return json({ error: "Messages array required" }, 400, cors);
+      }
+
+      if (!env.ZEPHROUTER_API_KEY) {
+        return json({ error: "ZephRouter API key is not configured" }, 503, cors);
       }
 
       const requestedModel = body.model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
