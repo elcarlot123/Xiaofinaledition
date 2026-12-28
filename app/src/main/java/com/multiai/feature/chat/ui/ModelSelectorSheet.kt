@@ -29,10 +29,21 @@ data class RelayModelOption(
 )
 
 val AvailableRelayModels = listOf(
-    RelayModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", "Low latency • Default relay route"),
-    RelayModelOption("gemini-2.5-pro", "Gemini 2.5 Pro", "Deep reasoning • Higher quota"),
-    RelayModelOption("gpt-4o-mini", "GPT-4o Mini", "Fast fallback route via relay"),
-    RelayModelOption("claude-3.7-sonnet", "Claude 3.7 Sonnet", "Code & architecture analysis"),
+    RelayModelOption(
+        "zr/qwen3-coder-30b",
+        "Qwen3 Coder 30B",
+        "Penalaran rendah • Cepat dan efisien",
+    ),
+    RelayModelOption(
+        "zr/glm-5.3-flash",
+        "GLM 5.3 Flash",
+        "Penalaran menengah • Kedalaman seimbang",
+    ),
+    RelayModelOption(
+        "zr/deepseek-v4.1-flash",
+        "DeepSeek V4.1 Flash",
+        "Penalaran tinggi • Sangat menyeluruh",
+    ),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -55,11 +66,11 @@ fun ModelSelectorSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Relay Model Routing",
+                text = "Tingkat Penalaran AI",
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = "Pilih model AI (Gemini/GPT/Claude) untuk routing relay — terpisah dari katalog paket voucher.",
+                text = "Pilih model sesuai kebutuhan kecepatan dan kedalaman jawaban.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
