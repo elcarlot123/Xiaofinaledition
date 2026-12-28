@@ -465,6 +465,16 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 request: com.multiai.core.network.model.AdminVerifyRequest,
             ) = error("unused")
+
+            override suspend fun validateAdminSession(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun revokeAdminSession(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
