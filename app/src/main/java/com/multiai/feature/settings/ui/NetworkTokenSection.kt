@@ -65,7 +65,7 @@ import com.multiai.feature.chat.presentation.AdminVoucherCreationState
  * SECURITY INVARIANTS:
  * - NO provider API key field exists anywhere in this screen.
  * - Relay base URL MUST use HTTPS and MUST NOT carry API keys or query secrets.
- * - Logging out triggers a mandatory HARD WARNING confirming consumed 50-login quota is NOT refunded.
+ * - Logging out revokes the current server-issued admin proof session.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,7 +74,6 @@ fun NetworkTokenSection(
     currentSellerWhatsApp: String = "",
     currentSellerStoreLabel: String = "",
     shortDeviceFingerprint: String,
-    adminLoginsUsed: Int,
     hasAdminProof: Boolean,
     lastPackageSyncLabel: String,
     packages: List<VoucherPackageEntity>,
@@ -404,10 +403,6 @@ fun NetworkTokenSection(
                         PostureRow("HTTP 401/403 policy", "Hard Lockout & Wipe")
                         PostureRow("Export auto-redaction", "Enabled (keys/64B/IDs)")
                         PostureRow(
-                            "Admin quota (server cap)",
-                            "$adminLoginsUsed / ${AdminGateVerifier.MAX_SUCCESSFUL_ADMIN_LOGINS} used",
-                        )
-                        PostureRow(
                             "Server proof (X-Admin-Proof)",
                             when {
                                 hasAdminProof -> "Aktif (Server Verified)"
@@ -437,7 +432,7 @@ fun NetworkTokenSection(
 
                 Spacer(Modifier.height(4.dp))
 
-                // Logout with mandatory hard warning
+                // Logout with confirmation before revoking the server session
                 Button(
                     onClick = { showLogoutWarning = true },
                     colors = ButtonDefaults.buttonColors(

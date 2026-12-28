@@ -7,6 +7,8 @@ import com.multiai.core.network.model.ActivateVoucherResponse
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.network.model.AdminVerifyRequest
 import com.multiai.core.network.model.AdminVerifyResponse
+import com.multiai.core.network.model.AdminSessionResponse
+import com.multiai.core.network.model.AdminLogoutResponse
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
 import com.multiai.core.network.model.RefreshUtcResponse
@@ -27,7 +29,7 @@ import retrofit2.http.Url
  * Security notes:
  * - Enforces 1:1 device binding via X-Device-ID header (SHA-256 of ANDROID_ID).
  * - Nonce + timestamp guard against replay attacks.
- * - Server holds VOUCHER_PEPPER, ADMIN_HMAC_SECRET, and authoritative 50-login admin cap.
+ * - Server holds VOUCHER_PEPPER and ADMIN_HMAC_SECRET; admin sessions are revocable and expire server-side.
  */
 interface VoucherApiService {
 
@@ -81,4 +83,16 @@ interface VoucherApiService {
         @Url endpointUrl: String,
         @Body request: AdminVerifyRequest,
     ): AdminVerifyResponse
+
+    @GET
+    suspend fun validateAdminSession(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): AdminSessionResponse
+
+    @POST
+    suspend fun revokeAdminSession(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): AdminLogoutResponse
 }

@@ -4,7 +4,6 @@ compatibility_date = "2026-01-15"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-MAX_ADMIN_LOGINS = "50"
 DEFAULT_MODEL = "zr/qwen3-coder-30b"
 FALLBACK_MODEL = "zr/deepseek-v4.1-flash"
 

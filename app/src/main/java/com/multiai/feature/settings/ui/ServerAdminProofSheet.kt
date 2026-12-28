@@ -243,7 +243,7 @@ fun ServerAdminProofSheet(
                                 expiresAtUtcMs = currentEnv.expiresAtUtcMs,
                             )
                         ) {
-                            is AdminGateVerifier.GateValidationResult.LocalFormatValid -> {
+                            AdminGateVerifier.GateValidationResult.LocalFormatValid -> {
                                 scope.launch {
                                     isBusy = true
                                     when (val srv = onVerifyWithServer(currentEnv, hmacInput)) {

@@ -16,7 +16,6 @@ export interface Env {
   VOUCHER_PEPPER: string;
   SESSION_SIGNING_SECRET: string;
   VOUCHER_RECOVERY_KEY?: string;
-  MAX_ADMIN_LOGINS: string;
   DEFAULT_MODEL: string;
   FALLBACK_MODEL: string;
   ALLOWED_ORIGIN?: string;
@@ -24,7 +23,7 @@ export interface Env {
 
 const NONCE_TTL_MS = 5 * 60 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
-const ADMIN_SESSION_TTL_MS = 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ALLOWED_CURRENCIES = new Set(["IDR", "USD"]);
 const FORBIDDEN_SECRET_PATTERN = /(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}(?:-[A-Z0-9]{4})?)/i;
 
@@ -393,14 +392,6 @@ export default {
 
     if (req.method === "POST" && url.pathname === "/v1/admin/challenge") {
       await env.DB.prepare("DELETE FROM admin_challenges WHERE expires_at_utc_ms <= ?1").bind(now).run();
-      const quota = await env.DB
-        .prepare("SELECT successful_logins_used, max_logins FROM admin_quota WHERE id = 1")
-        .first<{ successful_logins_used: number; max_logins: number }>();
-      const used = quota?.successful_logins_used ?? 0;
-      const maxLogins = quota?.max_logins ?? Number(env.MAX_ADMIN_LOGINS || "50");
-      if (used >= maxLogins) {
-        return json({ error: "Admin 50-login quota permanently exhausted" }, 403, cors);
-      }
 
       const challengeHex = randomHex(64);
       const nonce = randomHex(12);
@@ -411,7 +402,7 @@ export default {
         )
         .bind(challengeHex, nonce, expiresAt)
         .run();
-      return json({ challenge_hex: challengeHex, nonce, expires_at_utc_ms: expiresAt, logins_used: used, max_logins: maxLogins }, 200, cors);
+      return json({ challenge_hex: challengeHex, nonce, expires_at_utc_ms: expiresAt, server_utc_ms: now }, 200, cors);
     }
 
     if (req.method === "POST" && url.pathname === "/v1/admin/verify") {
@@ -433,65 +424,71 @@ export default {
         return json({ error: "Invalid HMAC signature" }, 403, cors);
       }
 
-      // Consume the challenge and reserve one login slot in a single D1 batch.
-      // D1 batch runs transactionally; changes() makes the quota update depend on
-      // the immediately preceding conditional challenge update. Concurrent replays
-      // therefore cannot both increment the permanent admin-login quota.
-      const consumeAndReserve = await env.DB.batch([
-        env.DB
-          .prepare(
-            `UPDATE admin_challenges
-             SET consumed = 1
-             WHERE challenge_hex = ?1
-               AND nonce = ?2
-               AND consumed = 0
-               AND expires_at_utc_ms > ?3
-               AND EXISTS (
-                 SELECT 1 FROM admin_quota
-                 WHERE id = 1 AND successful_logins_used < max_logins
-               )`,
-          )
-          .bind(ch.challenge_hex, ch.nonce, now),
-        env.DB
-          .prepare(
-            `UPDATE admin_quota
-             SET successful_logins_used = successful_logins_used + 1, updated_at_utc_ms = ?1
-             WHERE id = 1
-               AND successful_logins_used < max_logins
-               AND changes() = 1`,
-          )
-          .bind(now),
-      ]);
+      // Atomically consume the one-time challenge. This conditional UPDATE prevents
+      // concurrent requests from reusing the same challenge or nonce.
+      const consumed = await env.DB
+        .prepare(
+          `UPDATE admin_challenges
+           SET consumed = 1
+           WHERE challenge_hex = ?1
+             AND nonce = ?2
+             AND consumed = 0
+             AND expires_at_utc_ms > ?3`,
+        )
+        .bind(ch.challenge_hex, ch.nonce, now)
+        .run();
 
-      const challengeConsumed = (consumeAndReserve[0]?.meta.changes ?? 0) === 1;
-      const quotaReserved = (consumeAndReserve[1]?.meta.changes ?? 0) === 1;
-      if (!challengeConsumed) {
+      if ((consumed.meta.changes ?? 0) !== 1) {
         return json({ error: "Invalid, expired, or already-used challenge" }, 403, cors);
       }
-      if (!quotaReserved) {
-        return json({ error: "Admin login cap reached (50/50)" }, 403, cors);
-      }
-
-      const updatedQuota = await env.DB
-        .prepare("SELECT successful_logins_used, max_logins FROM admin_quota WHERE id = 1")
-        .first<{ successful_logins_used: number; max_logins: number }>();
 
       const proofToken = randomHex(32);
       const proofTokenHash = await pepperedHash(proofToken, env.SESSION_SIGNING_SECRET);
+      const proofExpiresAt = now + ADMIN_SESSION_TTL_MS;
       await env.DB
         .prepare(
           "INSERT INTO admin_sessions (token_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, 0, ?3)",
         )
-        .bind(proofTokenHash, now + ADMIN_SESSION_TTL_MS, now)
+        .bind(proofTokenHash, proofExpiresAt, now)
         .run();
 
-      await audit(env.DB, "ADMIN_LOGIN_OK", deviceHash || "unknown", `Login #${updatedQuota?.successful_logins_used}`, now);
+      await audit(env.DB, "ADMIN_LOGIN_OK", deviceHash || "unknown", "Server proof session issued", now);
       return json({
         verified: true,
         admin_proof_token: proofToken,
-        logins_used: updatedQuota?.successful_logins_used ?? 1,
-        max_logins: updatedQuota?.max_logins ?? 50,
+        expires_at_utc_ms: proofExpiresAt,
+        server_utc_ms: now,
       }, 200, cors);
+    }
+
+    if (req.method === "GET" && url.pathname === "/v1/admin/session") {
+      const rawProof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+      if (rawProof.length < 32) return json({ valid: false }, 401, cors);
+      const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
+      const session = await env.DB
+        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+        .bind(tokenHash)
+        .first<{ expires_at_utc_ms: number; revoked: number }>();
+      if (!session || session.revoked !== 0 || now >= session.expires_at_utc_ms) {
+        return json({ valid: false, server_utc_ms: now }, 401, cors);
+      }
+      return json({
+        valid: true,
+        expires_at_utc_ms: session.expires_at_utc_ms,
+        server_utc_ms: now,
+      }, 200, cors);
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/admin/logout") {
+      const rawProof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+      if (rawProof.length < 32) return json({ error: "Admin proof required" }, 400, cors);
+      const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
+      const revoked = await env.DB
+        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND revoked = 0")
+        .bind(tokenHash)
+        .run();
+      await audit(env.DB, "ADMIN_LOGOUT", deviceHash || "unknown", "Admin proof session revoked", now);
+      return json({ revoked: (revoked.meta.changes ?? 0) === 1, server_utc_ms: now }, 200, cors);
     }
 
     if (req.method === "GET" && url.pathname === "/v1/voucher/packages") {

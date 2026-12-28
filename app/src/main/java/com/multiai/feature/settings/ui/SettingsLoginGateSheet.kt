@@ -21,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -52,7 +51,6 @@ import com.multiai.core.security.auth.AdminGateVerifier
  * - Verifies input via SHA-256 + constant-time `MessageDigest.isEqual` against the digest
  *   injected at build time (`BuildConfig.ADMIN_UNLOCK_PASSWORD_SHA256`).
  * - No plaintext password is hardcoded in Kotlin source.
- * - Retains the 50-login quota indicator and hard warning on logout.
  * - Sensitive Cloudflare Worker mutations (e.g. `PUT /v1/admin/voucher-packages`) still
  *   require a separate server-issued `X-Admin-Proof` token acquired inside Admin Settings.
  */
@@ -71,13 +69,10 @@ fun SettingsLoginGateSheet(
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     val configured = adminGateVerifier.isPasswordConfigured()
-    val used = adminGateVerifier.usedQuotaCached()
-    val maxLogins = AdminGateVerifier.MAX_SUCCESSFUL_ADMIN_LOGINS
-    val remaining = adminGateVerifier.remainingQuotaCached()
 
     fun attemptUnlock() {
         when (val result = onSubmitPassword(passwordInput)) {
-            is AdminGateVerifier.PasswordVerifyResult.Unlocked -> {
+            AdminGateVerifier.PasswordVerifyResult.Unlocked -> {
                 passwordInput = ""
                 errorMessage = null
                 onUnlocked()
@@ -120,47 +115,6 @@ fun SettingsLoginGateSheet(
                         text = "Verifikasi password build (SHA-256 waktu-konstan)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            // Quota tracker card
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Kuota Akses Admin (tercatat)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "$used / $maxLogins • sisa $remaining",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (remaining <= 5) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { (used.toFloat() / maxLogins.toFloat()).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (remaining <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                     )
                 }
             }
@@ -265,7 +219,7 @@ fun SettingsLoginGateSheet(
                     Text("Batal")
                 }
                 Button(
-                    enabled = configured && remaining > 0,
+                    enabled = configured,
                     onClick = { attemptUnlock() },
                     modifier = Modifier
                         .weight(1.4f)
