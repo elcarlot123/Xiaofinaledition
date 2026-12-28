@@ -32,9 +32,9 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\(", index)) {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
-                        output.append("\$\$")
+                        output.append('$').append('$')
                             .append(source, index + 2, closing)
-                            .append("$$")
+                            .append('$').append('$')
                         index = closing + 2
                         continue
                     }
@@ -42,9 +42,9 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\[", index)) {
                     val closing = findUnescaped(source, "\\]", index + 2, allowNewline = true)
                     if (closing > index + 2) {
-                        output.append("\n\$\$\n")
-                            .append(source.substring(index + 2, closing).trim('\n'))
-                            .append("\\n$$\\n")
+                        output.append('\\n').append('$').append('$').append('\\n')
+                            .append(source.substring(index + 2, closing).trim('\\n'))
+                            .append('\\n').append('$').append('$').append('\\n')
                         index = closing + 2
                         continue
                     }
@@ -60,9 +60,9 @@ internal object MarkdownMathSyntax {
                     }
                     val closing = findClosingSingleDollar(source, index + 1)
                     if (closing > index + 1) {
-                        output.append("$$")
+                        output.append('$').append('$')
                             .append(source, index + 1, closing)
-                            .append("$$")
+                            .append('$').append('$')
                         index = closing + 1
                         continue
                     }
