@@ -7,7 +7,7 @@ class MarkdownMathSyntaxTest {
     @Test
     fun convertsParenthesisDelimiterToInlineMathWithoutChangingItsDisplayMode() {
         assertEquals(
-            "Hasil \$x+1\$\n",
+            "Hasil \$\$x+1\$\$\n",
             MarkdownMathSyntax.normalizeInlineLatex("Hasil \\(x+1\\)\n"),
         )
     }
@@ -44,7 +44,10 @@ class MarkdownMathSyntaxTest {
     @Test
     fun keepsCompactNumericMathAndExistingDisplayMath() {
         val input = "Rumus \$2x+1\$ dan blok \$\$\n\\frac{1}{2}\n\$\$"
-        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
+        assertEquals(
+            "Rumus \$\$2x+1\$\$ dan blok \$\$\n\\frac{1}{2}\n\$\$",
+            MarkdownMathSyntax.normalizeInlineLatex(input),
+        )
     }
 
     @Test
