@@ -66,16 +66,6 @@ CREATE TABLE IF NOT EXISTS admin_challenges (
     consumed INTEGER NOT NULL DEFAULT 0
 );
 
-CREATE TABLE IF NOT EXISTS admin_quota (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    successful_logins_used INTEGER NOT NULL DEFAULT 0,
-    max_logins INTEGER NOT NULL DEFAULT 50,
-    updated_at_utc_ms INTEGER NOT NULL
-);
-
-INSERT OR IGNORE INTO admin_quota (id, successful_logins_used, max_logins, updated_at_utc_ms)
-VALUES (1, 0, 50, 0);
-
 CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
     event_type TEXT NOT NULL,
