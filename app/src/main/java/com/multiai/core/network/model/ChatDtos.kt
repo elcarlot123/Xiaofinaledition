@@ -6,7 +6,8 @@ import com.squareup.moshi.JsonClass
 @JsonClass(generateAdapter = true)
 data class RelayChatMessageDto(
     val role: String,
-    val content: String,
+    /** String for text-only turns; OpenAI-compatible content-part array for multimodal user turns. */
+    val content: Any,
 )
 
 @JsonClass(generateAdapter = true)
