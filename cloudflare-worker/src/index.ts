@@ -219,7 +219,7 @@ async function callUpstreamStream(
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
   const baseUrl = (env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1").replace(/\/+$/, "");
   const apiKey = env.ZEPHROUTER_API_KEY || env.OPENAI_API_KEY || env.GEMINI_API_KEY || "";
-  const targetModel = model || env.DEFAULT_MODEL || "gemini-2.5-flash";
+  const targetModel = model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -717,8 +717,8 @@ export default {
         return json({ error: "Messages array required" }, 400, cors);
       }
 
-      const requestedModel = body.model || env.DEFAULT_MODEL || "gemini-2.5-flash";
-      const fallbackModel = env.FALLBACK_MODEL || "gemini-2.5-flash";
+      const requestedModel = body.model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
+      const fallbackModel = env.FALLBACK_MODEL || "zr/deepseek-v4.1-flash";
       const maxTokens = Math.min(body.max_tokens ?? (body.compact_mode ? 512 : 2048), 4096);
 
       let activeModel = requestedModel;
