@@ -5,8 +5,8 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 MAX_ADMIN_LOGINS = "50"
-DEFAULT_MODEL = "gemini-2.5-flash"
-FALLBACK_MODEL = "gpt-4o-mini"
+DEFAULT_MODEL = "zr/qwen3-coder-30b"
+FALLBACK_MODEL = "zr/deepseek-v4.1-flash"
 
 [[d1_databases]]
 binding = "DB"
