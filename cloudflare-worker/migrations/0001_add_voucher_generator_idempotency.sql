@@ -23,7 +23,7 @@ CREATE INDEX IF NOT EXISTS index_voucher_idempotency_expiry
 CREATE TABLE IF NOT EXISTS activation_rate_limits (
     key_hash TEXT PRIMARY KEY,
     window_started_at_utc_ms INTEGER NOT NULL,
-    failure_count INTEGER NOT NULL,
+    attempt_count INTEGER NOT NULL,
     updated_at_utc_ms INTEGER NOT NULL
 );
 
