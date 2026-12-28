@@ -47,8 +47,7 @@ data class AdminChallengeResponse(
     @Json(name = "challenge_hex") val challengeHex: String,
     @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long,
     val nonce: String,
-    @Json(name = "logins_used") val loginsUsed: Int,
-    @Json(name = "max_logins") val maxLogins: Int = 50,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
 )
 
 @JsonClass(generateAdapter = true)
@@ -62,6 +61,19 @@ data class AdminVerifyRequest(
 data class AdminVerifyResponse(
     val verified: Boolean,
     @Json(name = "admin_proof_token") val adminProofToken: String? = null,
-    @Json(name = "logins_used") val loginsUsed: Int,
-    @Json(name = "max_logins") val maxLogins: Int = 50,
+    @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long? = null,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminSessionResponse(
+    val valid: Boolean,
+    @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long? = null,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
+)
+
+@JsonClass(generateAdapter = true)
+data class AdminLogoutResponse(
+    val revoked: Boolean,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
 )
