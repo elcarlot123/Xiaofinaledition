@@ -31,14 +31,14 @@ class MarkdownMathSyntaxTest {
 
     @Test
     fun unmatchedDelimiterIsSafeAndStreamingSuffixIsWithheld() {
-        assertEquals("Rumus $x belum selesai", MarkdownMathSyntax.normalize("Rumus $x belum selesai"))
-        assertEquals("Sebelum ", MarkdownMathSyntax.normalize("Sebelum $x^2", isStreaming = true))
+        assertEquals("Rumus $" + "x belum selesai", MarkdownMathSyntax.normalize("Rumus $" + "x belum selesai"))
+        assertEquals("Sebelum ", MarkdownMathSyntax.normalize("Sebelum $" + "x^2", isStreaming = true))
         assertEquals("Sebelum $"+"$x^2$"+"$", MarkdownMathSyntax.normalize("Sebelum $"+"$x^2$"+"$", isStreaming = true))
     }
 
     @Test
     fun escapedDollarAndIdempotenceArePreserved() {
-        val source = "Biaya \\$5; rumus $x+1$."
+        val source = "Biaya \\$5; rumus $" + "x+1$."
         val once = MarkdownMathSyntax.normalize(source)
         assertEquals(once, MarkdownMathSyntax.normalize(once))
         assertTrue(once.contains("\\$5"))

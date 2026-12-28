@@ -48,6 +48,7 @@ import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.designsystem.theme.LocalXiaoPreset
 import kotlinx.coroutines.delay
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -333,6 +334,7 @@ private fun MarkdownText(
     val normalizedText = remember(text, isStreaming) {
         MarkdownMathSyntax.normalize(text, isStreaming)
     }
+    val lastRenderedMarkdown = remember { AtomicReference<String?>(null) }
 
     AndroidView(
         modifier = Modifier.fillMaxWidth(),
@@ -344,13 +346,17 @@ private fun MarkdownText(
                 setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 markwon.setMarkdown(this, normalizedText)
+                lastRenderedMarkdown.set(normalizedText)
             }
         },
         update = { textView ->
             textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
             textView.setTextColor(color.toArgb())
             textView.setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
-            markwon.setMarkdown(textView, normalizedText)
+            if (lastRenderedMarkdown.get() != normalizedText) {
+                markwon.setMarkdown(textView, normalizedText)
+                lastRenderedMarkdown.set(normalizedText)
+            }
         },
     )
 }
