@@ -17,9 +17,8 @@ import javax.crypto.spec.GCMParameterSpec
 /**
  * Android Keystore (AES/GCM/NoPadding) encrypted session vault.
  *
- * Stores ONLY voucher session metadata, relay endpoint override, selected dark preset,
- * and non-authoritative admin login quota UI cache.
- * NEVER stores Master API Keys or HMAC secrets.
+ * Stores encrypted voucher metadata, relay endpoint override, selected preferences,
+ * and the server-issued admin proof token. NEVER stores passwords, HMAC secrets, or API keys.
  */
 class EncryptedSessionStore(context: Context) {
 
@@ -34,7 +33,9 @@ class EncryptedSessionStore(context: Context) {
         val relayBaseUrl: String = "",
         val chatEnabled: Boolean = true,
         val selectedThemePresetId: String = "xiao_dark_obsidian",
-        val cachedAdminLoginsUsed: Int = 0,
+        val adminProofToken: String? = null,
+        val adminProofExpiresAtUtcMs: Long? = null,
+        val adminProofRelayBaseUrl: String = "",
         val adminGateLockedOut: Boolean = false,
         val compactMode: Boolean = false,
         val selectedModelId: String = DEFAULT_MODEL_ID,
@@ -105,7 +106,9 @@ class EncryptedSessionStore(context: Context) {
             relayBaseUrl = decrypt(prefs.getString(K_RELAY_URL, null)).orEmpty(),
             chatEnabled = prefs.getBoolean(K_CHAT_ENABLED, true),
             selectedThemePresetId = prefs.getString(K_THEME_PRESET, "xiao_dark_obsidian") ?: "xiao_dark_obsidian",
-            cachedAdminLoginsUsed = prefs.getInt(K_ADMIN_LOGINS_USED, 0).coerceIn(0, 50),
+            adminProofToken = decrypt(prefs.getString(K_ADMIN_PROOF_TOKEN, null)),
+            adminProofExpiresAtUtcMs = prefs.getLong(K_ADMIN_PROOF_EXPIRES_UTC, -1L).takeIf { it > 0L },
+            adminProofRelayBaseUrl = decrypt(prefs.getString(K_ADMIN_PROOF_RELAY_URL, null)).orEmpty(),
             adminGateLockedOut = prefs.getBoolean(K_LOCKED_OUT, false),
             compactMode = prefs.getBoolean(K_COMPACT_MODE, false),
             selectedModelId = when (prefs.getString(K_MODEL_ID, null)) {
@@ -148,11 +151,48 @@ class EncryptedSessionStore(context: Context) {
         if (trimmed.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(trimmed)) {
             return false
         }
-        prefs.edit()
+        val currentRelay = decrypt(prefs.getString(K_RELAY_URL, null)).orEmpty()
+        val editor = prefs.edit()
             .putString(K_RELAY_URL, if (trimmed.isEmpty()) null else encrypt(trimmed))
+        if (currentRelay != trimmed) {
+            editor.remove(K_ADMIN_PROOF_TOKEN)
+                .remove(K_ADMIN_PROOF_EXPIRES_UTC)
+                .remove(K_ADMIN_PROOF_RELAY_URL)
+        }
+        editor.apply()
+        refresh()
+        return true
+    }
+
+    /**
+     * Persists only the server-issued bearer proof, encrypted with the Android Keystore AES-GCM key.
+     * The relay binding prevents accidentally presenting a token to a different endpoint.
+     */
+    fun saveAdminProofSession(token: String, expiresAtUtcMs: Long, relayBaseUrl: String): Boolean {
+        val cleanToken = token.trim()
+        val cleanRelay = relayBaseUrl.trim().trimEnd('/')
+        if (cleanToken.length < 32 || expiresAtUtcMs <= 0L ||
+            !SecretRedactor.isSafeRelayBaseUrl(cleanRelay) ||
+            cleanRelay != decrypt(prefs.getString(K_RELAY_URL, null)).orEmpty()
+        ) {
+            return false
+        }
+        prefs.edit()
+            .putString(K_ADMIN_PROOF_TOKEN, encrypt(cleanToken))
+            .putLong(K_ADMIN_PROOF_EXPIRES_UTC, expiresAtUtcMs)
+            .putString(K_ADMIN_PROOF_RELAY_URL, encrypt(cleanRelay))
             .apply()
         refresh()
         return true
+    }
+
+    fun clearAdminProofSession() {
+        prefs.edit()
+            .remove(K_ADMIN_PROOF_TOKEN)
+            .remove(K_ADMIN_PROOF_EXPIRES_UTC)
+            .remove(K_ADMIN_PROOF_RELAY_URL)
+            .apply()
+        refresh()
     }
 
     /**
@@ -186,18 +226,6 @@ class EncryptedSessionStore(context: Context) {
     fun setSelectedModel(modelId: String) {
         prefs.edit().putString(K_MODEL_ID, modelId).apply()
         refresh()
-    }
-
-    fun updateCachedAdminLoginsUsed(used: Int) {
-        prefs.edit().putInt(K_ADMIN_LOGINS_USED, used.coerceIn(0, 50)).apply()
-        refresh()
-    }
-
-    fun incrementCachedAdminLoginOptimistic(): Int {
-        val next = (prefs.getInt(K_ADMIN_LOGINS_USED, 0) + 1).coerceAtMost(50)
-        prefs.edit().putInt(K_ADMIN_LOGINS_USED, next).apply()
-        refresh()
-        return next
     }
 
     /**
@@ -236,7 +264,9 @@ class EncryptedSessionStore(context: Context) {
         private const val K_RELAY_URL = "enc_relay_url"
         private const val K_CHAT_ENABLED = "chat_enabled"
         private const val K_THEME_PRESET = "theme_preset_id"
-        private const val K_ADMIN_LOGINS_USED = "cached_admin_logins_used"
+        private const val K_ADMIN_PROOF_TOKEN = "enc_admin_proof_token"
+        private const val K_ADMIN_PROOF_EXPIRES_UTC = "admin_proof_expires_utc_ms"
+        private const val K_ADMIN_PROOF_RELAY_URL = "enc_admin_proof_relay_url"
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
