@@ -1,9 +1,9 @@
 package com.multiai.feature.chat.attachments
 
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -11,9 +11,12 @@ import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.ByteArrayOutputStream
 import org.junit.Test
+import org.junit.runner.RunWith
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class ChatDocumentExtractionTest {
     @Test
     fun `DOCX body paragraphs and tabs are extracted as readable text`() {
@@ -35,7 +38,7 @@ class ChatDocumentExtractionTest {
 
     @Test
     fun `PDF selectable text is extracted from its pages`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
+        val context = RuntimeEnvironment.getApplication()
         PDFBoxResourceLoader.init(context)
         val output = ByteArrayOutputStream()
         PDDocument().use { pdf ->
