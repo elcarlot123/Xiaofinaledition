@@ -455,6 +455,10 @@ class ChatViewModel(
             _lastPackageSyncLabel.value = "Server OK • ${currentTimeShort()}"
         } else if (result is AppResult.Error) {
             _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
+            if (result.httpCode == 401 || result.httpCode == 403) {
+                _adminProofToken.value = null
+                _toastMessage.value = "Otorisasi Admin Server kedaluwarsa. Verifikasi ulang gerbang HMAC."
+            }
         }
         return result
     }
