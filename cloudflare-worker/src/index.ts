@@ -98,8 +98,8 @@ interface ActivationRateLimitRow {
   attempt_count: number;
 }
 
-async function reserveActivationAttempt(db: D1Database, username: string, ip: string, now: number): Promise<{ limited: boolean; retryAfterSeconds: number; keys: string[] }> {
-  const keys = await Promise.all([sha256Hex("activation:user:" + username.toLowerCase()), sha256Hex("activation:ip:" + ip)]);
+async function reserveActivationAttempt(db: D1Database, username: string, ip: string, now: number, keySecret: string): Promise<{ limited: boolean; retryAfterSeconds: number; keys: string[] }> {
+  const keys = await Promise.all([hmacSha256Hex(keySecret, "activation:user:" + username.toLowerCase()), hmacSha256Hex(keySecret, "activation:ip:" + ip)]);
   await db.batch(keys.map((key) => db.prepare(
     "INSERT INTO activation_rate_limits (key_hash, window_started_at_utc_ms, attempt_count, updated_at_utc_ms) VALUES (?1, ?2, 1, ?2) ON CONFLICT(key_hash) DO UPDATE SET attempt_count = CASE WHEN activation_rate_limits.window_started_at_utc_ms <= ?2 - ?3 THEN 1 ELSE activation_rate_limits.attempt_count + 1 END, window_started_at_utc_ms = CASE WHEN activation_rate_limits.window_started_at_utc_ms <= ?2 - ?3 THEN ?2 ELSE activation_rate_limits.window_started_at_utc_ms END, updated_at_utc_ms = ?2"
   ).bind(key, now, ACTIVATION_RATE_WINDOW_MS)));
@@ -267,6 +267,7 @@ export default {
         body.username.trim(),
         req.headers.get("CF-Connecting-IP") ?? "unknown",
         now,
+        env.SESSION_SIGNING_SECRET,
       );
       if (activationLimit.limited) {
         return json({ error: "rate_limited" }, 429, {
@@ -622,7 +623,7 @@ export default {
         return json({ error: "invalid_payload" }, 400, cors);
       }
 
-      const requestHash = await sha256Hex(username + ":" + packageId);
+      const requestHash = await hmacSha256Hex(env.SESSION_SIGNING_SECRET, username + ":" + packageId);
       const existing = await findVoucherIdempotency(env, idempotencyKey);
       if (existing) return replayVoucherCreation(existing, requestHash, env, cors);
 
