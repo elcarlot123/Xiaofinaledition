@@ -193,7 +193,7 @@ class EncryptedSessionStore(context: Context) {
     }
 
     /**
-     * Hard lockout triggered by HTTP 401/403 from relay/control plane.
+     * Hard lockout triggered only by HTTP 401 from authenticated voucher/chat routes.
      * Immediately wipes local session token, disables chat switch, and marks lockout.
      */
     fun triggerHardLockout() {
