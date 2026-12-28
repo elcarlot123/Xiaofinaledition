@@ -57,6 +57,7 @@ import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.security.auth.AdminGateVerifier
+import com.multiai.feature.chat.presentation.AdminVoucherCreationState
 
 /**
  * Admin Settings screen — Relay Endpoint Override, Voucher Package Catalog & Logout Control.
@@ -97,6 +98,10 @@ fun NetworkTokenSection(
     onSyncPackagesToServer: suspend () -> AppResult<Int>,
     onConfirmLogout: () -> Unit,
     onBack: () -> Unit,
+    adminVoucherState: AdminVoucherCreationState = AdminVoucherCreationState(),
+    onCreateAdminVoucher: (username: String, packageId: String) -> Unit = { _, _ -> },
+    onRetryAdminVoucher: () -> Unit = {},
+    onResetAdminVoucher: () -> Unit = {},
 ) {
     BackHandler { onBack() }
 
@@ -357,6 +362,15 @@ fun NetworkTokenSection(
                     onTogglePackageActive = onTogglePackageActive,
                     onDeletePackage = onDeletePackage,
                     onSyncToServer = onSyncPackagesToServer,
+                )
+
+                AdminVoucherGeneratorSection(
+                    packages = packages,
+                    hasAdminProof = hasAdminProof,
+                    state = adminVoucherState,
+                    onCreateVoucher = onCreateAdminVoucher,
+                    onRetry = onRetryAdminVoucher,
+                    onReset = onResetAdminVoucher,
                 )
 
                 // Security posture summary

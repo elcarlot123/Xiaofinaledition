@@ -171,6 +171,36 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
+    fun `HardLockoutInterceptor preserves voucher session on admin proof HTTP 401 and 403`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = EncryptedSessionStore(context)
+        val lockout = HardLockoutInterceptor(store)
+
+        listOf(401, 403).forEach { statusCode ->
+            store.saveVoucherSession("admin_test_$statusCode", "u", "hint", System.currentTimeMillis() + 60_000L)
+            val client = OkHttpClient.Builder()
+                .addInterceptor(lockout)
+                .addInterceptor(
+                    Interceptor { chain ->
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(statusCode)
+                            .message("Admin proof rejected")
+                            .body("{}".toResponseBody())
+                            .build()
+                    },
+                )
+                .build()
+            val req = Request.Builder().url("https://relay.example.workers.dev/v1/admin/vouchers").build()
+            client.newCall(req).execute().close()
+
+            assertEquals("admin_test_$statusCode", store.sessionTokenOrNull())
+            assertTrue(store.sessionState.value.chatEnabled)
+            assertFalse(store.sessionState.value.adminGateLockedOut)
+        }
+    }
+    @Test
     fun `Room ChatDao supports search pin toggle and fork branch transaction`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
@@ -258,6 +288,10 @@ class XiaoRobolectricIntegrationTest {
             )
             assertTrue(
                 repo.upsertLocal(null, "Pro", 30, 50_000L, "IDR", "XIAO-ABCD-1234-EFGH", true, 0)
+                    is com.multiai.core.common.result.AppResult.Error,
+            )
+            assertTrue(
+                repo.upsertLocal(null, "Pro", 30, 50_000L, "IDR", "XIAO-WXYZ-5678", true, 0)
                     is com.multiai.core.common.result.AppResult.Error,
             )
             assertTrue(
@@ -421,6 +455,13 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 adminProofToken: String,
                 request: com.multiai.core.network.model.SaveVoucherPackagesRequest,
+            ) = error("unused")
+
+            override suspend fun createAdminVoucher(
+                endpointUrl: String,
+                adminProofToken: String,
+                idempotencyKey: String,
+                request: com.multiai.core.network.model.CreateAdminVoucherRequest,
             ) = error("unused")
 
             override suspend fun requestAdminChallenge(endpointUrl: String) = error("unused")

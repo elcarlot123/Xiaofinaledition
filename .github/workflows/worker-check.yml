@@ -1,0 +1,35 @@
+name: Xiao Api Pro Worker CI
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "cloudflare-worker/**"
+      - ".github/workflows/worker-check.yml"
+  push:
+    branches: ["main"]
+    paths:
+      - "cloudflare-worker/**"
+      - ".github/workflows/worker-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  worker-dry-run:
+    name: Bundle Worker and verify D1 migration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Bundle Cloudflare Worker without deployment
+        run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-check --config cloudflare-worker/wrangler.toml
+
+      - name: Run production-shaped D1 migration smoke tests
+        run: python3 cloudflare-worker/test/migration_smoke.py

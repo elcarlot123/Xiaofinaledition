@@ -23,6 +23,7 @@ class SecurityAndDomainUnitTest {
             apiKey=$syntheticGoogleKey
             openai=$syntheticOpenAiKey
             voucher=XIAO-ABCD-1234-EFGH
+            voucher_new=XIAO-WXYZ-5678
             ch_hex=$fakeChallengeHex
             ch_b64=$fakeChallengeB64
             dev=$fakeDeviceHash
@@ -40,6 +41,7 @@ class SecurityAndDomainUnitTest {
         assertFalse(cleaned.contains(syntheticGoogleKey))
         assertFalse(cleaned.contains(syntheticOpenAiKey))
         assertFalse(cleaned.contains("XIAO-ABCD-1234-EFGH"))
+        assertFalse(cleaned.contains("XIAO-WXYZ-5678"))
         assertFalse(cleaned.contains(fakeChallengeHex))
         assertFalse(cleaned.contains(fakeChallengeB64))
         assertFalse(cleaned.contains(fakeDeviceHash))

@@ -1,6 +1,8 @@
 package com.multiai.core.network.api
 
 import com.multiai.core.network.model.ActivateVoucherRequest
+import com.multiai.core.network.model.CreateAdminVoucherRequest
+import com.multiai.core.network.model.CreateAdminVoucherResponse
 import com.multiai.core.network.model.ActivateVoucherResponse
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.network.model.AdminVerifyRequest
@@ -14,6 +16,7 @@ import com.multiai.core.network.model.VoucherPackageCatalogResponse
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
+import retrofit2.http.Headers
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Url
@@ -57,6 +60,16 @@ interface VoucherApiService {
         @Header("X-Admin-Proof") adminProofToken: String,
         @Body request: SaveVoucherPackagesRequest,
     ): SaveVoucherPackagesResponse
+
+
+    @Headers("Content-Type: application/json")
+    @POST
+    suspend fun createAdminVoucher(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body request: CreateAdminVoucherRequest,
+    ): CreateAdminVoucherResponse
 
     @POST
     suspend fun requestAdminChallenge(

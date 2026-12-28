@@ -68,6 +68,7 @@ fun XiaoApiProApp(container: AppContainer) {
     val selectedPackageId by vm.selectedPackageId.collectAsStateWithLifecycle()
     val selectedPackageLabel by vm.selectedPackageLabel.collectAsStateWithLifecycle()
     val lastPackageSyncLabel by vm.lastPackageSyncLabel.collectAsStateWithLifecycle()
+    val adminVoucherCreationState by vm.adminVoucherCreationState.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
@@ -184,6 +185,10 @@ fun XiaoApiProApp(container: AppContainer) {
                     onSyncPackagesToServer = vm::syncAdminPackagesToServer,
                     onConfirmLogout = vm::onAdminLogout,
                     onBack = { vm.navigateTo(AppDestination.CHAT) },
+                    adminVoucherState = adminVoucherCreationState,
+                    onCreateAdminVoucher = vm::createAdminVoucher,
+                    onRetryAdminVoucher = vm::retryAdminVoucherCreation,
+                    onResetAdminVoucher = vm::resetPendingAdminVoucherCreation,
                 )
             }
         }

@@ -50,3 +50,80 @@ export function timingSafeEqualHex(a: string, b: string): boolean {
   }
   return diff === 0;
 }
+
+
+const recoveryEncoder = new TextEncoder();
+const recoveryDecoder = new TextDecoder();
+
+function hexToBytes(hex: string): Uint8Array {
+  if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
+    throw new Error("VOUCHER_RECOVERY_KEY must be exactly 64 hexadecimal characters.");
+  }
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function base64ToBytes(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** AES-256-GCM recovery envelope. The idempotency key and request hash are authenticated as AAD. */
+export async function encryptRecoveryPayload(
+  plaintext: string,
+  keyHex: string,
+  aad: string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    hexToBytes(keyHex),
+    { name: "AES-GCM" },
+    false,
+    ["encrypt"],
+  );
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: recoveryEncoder.encode(aad), tagLength: 128 },
+    key,
+    recoveryEncoder.encode(plaintext),
+  );
+  return `v1:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(ciphertext))}`;
+}
+
+export async function decryptRecoveryPayload(
+  envelope: string,
+  keyHex: string,
+  aad: string,
+): Promise<string> {
+  const parts = envelope.split(":");
+  if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Unsupported recovery envelope.");
+  const key = await crypto.subtle.importKey(
+    "raw",
+    hexToBytes(keyHex),
+    { name: "AES-GCM" },
+    false,
+    ["decrypt"],
+  );
+  const plaintext = await crypto.subtle.decrypt(
+    {
+      name: "AES-GCM",
+      iv: base64ToBytes(parts[1]),
+      additionalData: recoveryEncoder.encode(aad),
+      tagLength: 128,
+    },
+    key,
+    base64ToBytes(parts[2]),
+  );
+  return recoveryDecoder.decode(plaintext);
+}

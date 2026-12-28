@@ -12,6 +12,7 @@ import com.multiai.core.database.entity.ThreadEntity
 import com.multiai.core.network.api.VoucherApiService
 import com.multiai.core.network.client.RelaySseClient
 import com.multiai.core.network.model.ActivateVoucherRequest
+import com.multiai.core.network.model.CreateAdminVoucherRequest
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.network.model.AdminVerifyRequest
 import com.multiai.core.network.model.MigrateDeviceRequest
@@ -34,6 +35,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import org.json.JSONObject
 
 enum class AppDestination {
     CHAT,
@@ -41,6 +43,20 @@ enum class AppDestination {
     VOUCHER_ACTIVATION,
     ADMIN_SETTINGS,
 }
+
+data class AdminVoucherCreationState(
+    val isSubmitting: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false,
+    val voucherCode: String? = null,
+    val voucherId: String? = null,
+    val voucherHint: String? = null,
+    val recoveryExpired: Boolean = false,
+    val canRetry: Boolean = false,
+    val isPending: Boolean = false,
+)
+
+private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String)
 
 private const val MAX_VOUCHER_REFRESH_ATTEMPTS = 3
 
@@ -94,6 +110,10 @@ class ChatViewModel(
 
     private val _lastPackageSyncLabel = MutableStateFlow("Belum disinkronkan")
     val lastPackageSyncLabel: StateFlow<String> = _lastPackageSyncLabel.asStateFlow()
+
+    private val _adminVoucherCreationState = MutableStateFlow(AdminVoucherCreationState())
+    val adminVoucherCreationState: StateFlow<AdminVoucherCreationState> = _adminVoucherCreationState.asStateFlow()
+    private var pendingAdminVoucherRequest: PendingAdminVoucherRequest? = null
 
     val allAdminPackages: StateFlow<List<com.multiai.core.database.entity.VoucherPackageEntity>> =
         voucherPackageRepository.allPackages
@@ -252,7 +272,22 @@ class ChatViewModel(
     }
 
     fun navigateTo(dest: AppDestination) {
+        if (_destination.value == AppDestination.ADMIN_SETTINGS && dest != AppDestination.ADMIN_SETTINGS) {
+            clearAdminVoucherCodeFromMemory()
+        }
         _destination.value = dest
+    }
+
+    private fun clearAdminVoucherCodeFromMemory() {
+        val current = _adminVoucherCreationState.value
+        if (current.voucherCode != null) {
+            _adminVoucherCreationState.value = current.copy(
+                voucherCode = null,
+                message = "Kode voucher dibersihkan dari memori. Kembali ke Admin Settings dan gunakan Pulihkan dengan kunci yang sama dalam 15 menit jika belum disalin.",
+                canRetry = pendingAdminVoucherRequest != null,
+                isPending = pendingAdminVoucherRequest != null,
+            )
+        }
     }
 
     fun onSearchQueryChange(q: String) {
@@ -343,6 +378,8 @@ class ChatViewModel(
     fun onAdminLogout() {
         _isAdminUnlocked.value = false
         _adminProofToken.value = null
+        pendingAdminVoucherRequest = null
+        _adminVoucherCreationState.value = AdminVoucherCreationState()
         _destination.value = AppDestination.CHAT
         _toastMessage.value = "Admin signed out — consumed login quota is not refunded."
     }
@@ -420,8 +457,196 @@ class ChatViewModel(
             _lastPackageSyncLabel.value = "Server OK • ${currentTimeShort()}"
         } else if (result is AppResult.Error) {
             _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
+            if (result.httpCode == 401 || result.httpCode == 403) {
+                _adminProofToken.value = null
+                _toastMessage.value = "Otorisasi Admin Server kedaluwarsa. Verifikasi ulang gerbang HMAC."
+            }
         }
         return result
+    }
+
+
+    fun createAdminVoucher(usernameInput: String, packageId: String) {
+        if (pendingAdminVoucherRequest != null) {
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama atau Batalkan & Reset.",
+                isError = true,
+            )
+            return
+        }
+        val username = usernameInput.trim()
+        if (!Regex("^[A-Za-z0-9._-]{3,40}$").matches(username)) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Username harus 3–40 karakter: huruf, angka, titik, garis bawah, atau tanda hubung.",
+                isError = true,
+            )
+            return
+        }
+        val pkg = allAdminPackages.value.firstOrNull { it.id == packageId && it.isActive }
+        if (pkg == null) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(message = "Pilih paket yang aktif dari katalog admin.", isError = true)
+            return
+        }
+        if (!_lastPackageSyncLabel.value.startsWith("Server OK")) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Sinkronkan katalog paket ke server terlebih dahulu sebelum membuat voucher.",
+                isError = true,
+            )
+            return
+        }
+        if (_adminProofToken.value.isNullOrBlank()) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Otorisasi Admin Server belum aktif. Verifikasi ulang gerbang HMAC.",
+                isError = true,
+            )
+            return
+        }
+        val pending = PendingAdminVoucherRequest(UUID.randomUUID().toString(), username, packageId)
+        pendingAdminVoucherRequest = pending
+        submitAdminVoucherRequest(pending)
+    }
+
+    fun retryAdminVoucherCreation() {
+        val pending = pendingAdminVoucherRequest ?: return
+        if (_adminProofToken.value.isNullOrBlank()) {
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Verifikasi ulang gerbang Admin Server, lalu tekan Coba Lagi. Kunci permintaan tetap sama.",
+                isError = true,
+                canRetry = true,
+                isPending = true,
+            )
+            return
+        }
+        submitAdminVoucherRequest(pending)
+    }
+
+    fun resetPendingAdminVoucherCreation() {
+        pendingAdminVoucherRequest = null
+        _adminVoucherCreationState.value = AdminVoucherCreationState(
+            message = "Permintaan lama dilepas dari memori. Jika server sudah berhasil membuat voucher, voucher tersebut tetap ada dan tidak dibatalkan.",
+        )
+    }
+
+    private fun submitAdminVoucherRequest(pending: PendingAdminVoucherRequest) {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Relay HTTPS belum terhubung. Permintaan tetap disimpan di memori.",
+                isError = true, canRetry = true, isPending = true,
+            )
+            return
+        }
+        val proof = _adminProofToken.value
+        if (proof.isNullOrBlank()) {
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Otorisasi Admin Server belum aktif. Verifikasi ulang sebelum mencoba kembali.",
+                isError = true, canRetry = true, isPending = true,
+            )
+            return
+        }
+        _adminVoucherCreationState.value = AdminVoucherCreationState(
+            isSubmitting = true,
+            message = "Mengirim permintaan dengan kunci idempotensi yang sama…",
+            isPending = true,
+        )
+        viewModelScope.launch {
+            try {
+                val response = voucherApiService.createAdminVoucher(
+                    endpointUrl = "$relay/v1/admin/vouchers",
+                    adminProofToken = proof,
+                    idempotencyKey = pending.idempotencyKey,
+                    request = CreateAdminVoucherRequest(username = pending.username, packageId = pending.packageId),
+                )
+                if (pendingAdminVoucherRequest != pending) return@launch
+                if (response.recoveryExpired || response.voucherCode.isNullOrBlank()) {
+                    pendingAdminVoucherRequest = null
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher sudah dibuat, tetapi jendela pemulihan kode 15 menit telah berakhir. Jangan ulangi permintaan lama untuk membuat voucher baru.",
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                        recoveryExpired = true,
+                    )
+                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher berhasil dibuat ketika Admin Settings tidak terbuka. Kode tidak disimpan di memori; kembali ke Admin Settings dan tekan Pulihkan dengan kunci yang sama dalam 15 menit.",
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                        canRetry = true,
+                        isPending = true,
+                    )
+                } else {
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher berhasil dibuat. Salin dan simpan kode ini sekarang; kode hanya ditampilkan sementara di memori aplikasi.",
+                        voucherCode = response.voucherCode,
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                    )
+                }
+            } catch (http: retrofit2.HttpException) {
+                if (pendingAdminVoucherRequest != pending) return@launch
+                val body = runCatching { http.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
+                val errorJson = runCatching { JSONObject(body) }.getOrNull()
+                val errorCode = errorJson?.optString("error").orEmpty()
+                val errorVoucherId = errorJson?.optString("voucher_id")?.takeIf { it.isNotBlank() }
+                val errorHint = errorJson?.optString("voucher_hint")?.takeIf { it.isNotBlank() }
+                when {
+                    http.code() == 401 -> {
+                        _adminProofToken.value = null
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = "Otorisasi Admin Server kedaluwarsa. Verifikasi ulang, lalu Coba Lagi. Kunci permintaan tidak berubah.",
+                            isError = true, canRetry = true, isPending = true,
+                        )
+                    }
+                    errorCode == "recovery_unavailable" -> {
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = "Server mengonfirmasi voucher sudah dibuat, tetapi kode tidak dapat dipulihkan. Jangan membuat ulang otomatis.",
+                            isError = true, voucherId = errorVoucherId, voucherHint = errorHint,
+                            canRetry = false, isPending = true,
+                        )
+                    }
+                    errorCode == "recovery_key_misconfigured" -> {
+                        pendingAdminVoucherRequest = null
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = "Secret VOUCHER_RECOVERY_KEY di Cloudflare belum benar. Tidak ada voucher yang dibuat oleh permintaan ini. Perbaiki secret lalu coba Generate kembali.",
+                            isError = true,
+                        )
+                    }
+                    http.code() >= 500 -> {
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = "Status permintaan belum pasti (HTTP " + http.code() + "). Coba Lagi akan memakai kunci yang sama agar tidak membuat voucher ganda.",
+                            isError = true, canRetry = true, isPending = true,
+                        )
+                    }
+                    else -> {
+                        pendingAdminVoucherRequest = null
+                        val message = when (errorCode) {
+                            "package_changed" -> "Durasi paket berubah di server. Sinkronkan ulang katalog, lalu buat permintaan baru."
+                            "package_inactive" -> "Paket sudah tidak aktif di server."
+                            "package_not_found" -> "Paket belum tersedia di server. Sinkronkan katalog paket terlebih dahulu."
+                            "idempotency_key_conflict" -> "Konflik kunci idempotensi. Jangan mengulang otomatis; periksa log server."
+                            else -> "Server menolak permintaan voucher (HTTP " + http.code() + ")."
+                        }
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = message, isError = true, voucherId = errorVoucherId, voucherHint = errorHint,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: java.io.IOException) {
+                if (pendingAdminVoucherRequest != pending) return@launch
+                _adminVoucherCreationState.value = AdminVoucherCreationState(
+                    message = "Koneksi terputus atau timeout. Status belum pasti; Coba Lagi memakai kunci permintaan yang sama.",
+                    isError = true, canRetry = true, isPending = true,
+                )
+            } catch (t: Throwable) {
+                if (pendingAdminVoucherRequest != pending) return@launch
+                _adminVoucherCreationState.value = AdminVoucherCreationState(
+                    message = SecretRedactor.redact(t.message ?: "Permintaan voucher gagal."),
+                    isError = true, canRetry = true, isPending = true,
+                )
+            }
+        }
     }
 
     fun dismissLockoutToLocalWorkspace() {
@@ -751,6 +976,13 @@ class ChatViewModel(
             isCompactRecommended = true,
         ),
     )
+
+    override fun onCleared() {
+        pendingAdminVoucherRequest = null
+        _adminVoucherCreationState.value = AdminVoucherCreationState()
+        _adminProofToken.value = null
+        super.onCleared()
+    }
 
     companion object {
         const val STREAM_THROTTLE_MS = 60L

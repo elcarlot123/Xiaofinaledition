@@ -12,3 +12,6 @@ FALLBACK_MODEL = "gpt-4o-mini"
 binding = "DB"
 database_name = "xiaoapipro"
 database_id = "ee57f483-c436-42a6-8535-6df5287908ef"
+
+[triggers]
+crons = ["*/5 * * * *"]

@@ -139,7 +139,7 @@ class VoucherPackageRepository(
 
     companion object {
         private val FORBIDDEN_SECRET_REGEX = Regex(
-            "(?i)(AIza[0-9A-Za-z\\-_]{20,}|sk-[A-Za-z0-9\\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})",
+            "(?i)(AIza[0-9A-Za-z\\-_]{20,}|sk-[A-Za-z0-9\\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}(?:-[A-Z0-9]{4})?)",
         )
 
         fun formatPrice(price: Long, currency: String): String {
