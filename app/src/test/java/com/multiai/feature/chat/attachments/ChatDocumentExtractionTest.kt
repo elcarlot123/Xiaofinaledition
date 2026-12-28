@@ -2,8 +2,15 @@ package com.multiai.feature.chat.attachments
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Test
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import java.io.ByteArrayOutputStream
+import org.junit.Test
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -24,6 +31,27 @@ class ChatDocumentExtractionTest {
         assertTrue(extracted.contains("Baris pertama"))
         assertTrue(extracted.contains("kolom kedua"))
         assertTrue(extracted.contains("\n"))
+    }
+
+    @Test
+    fun `PDF selectable text is extracted from its pages`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        PDFBoxResourceLoader.init(context)
+        val output = ByteArrayOutputStream()
+        PDDocument().use { pdf ->
+            val page = PDPage()
+            pdf.addPage(page)
+            PDPageContentStream(pdf, page).use { stream ->
+                stream.beginText()
+                stream.setFont(PDType1Font.HELVETICA, 12f)
+                stream.newLineAtOffset(50f, 700f)
+                stream.showText("Xiao PDF extraction test")
+                stream.endText()
+            }
+            pdf.save(output)
+        }
+        val extracted = ChatAttachmentReader.extractPdfText(context, output.toByteArray())
+        assertTrue(extracted.contains("Xiao PDF extraction test"))
     }
 
     @Test
