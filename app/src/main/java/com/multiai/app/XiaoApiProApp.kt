@@ -128,7 +128,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     onSelectThread = vm::selectThread,
                     onNewThread = vm::startNewThread,
                     onDeleteThread = vm::deleteThread,
-                    onSendMessage = vm::sendMessage,
+                    onSendMessage = { vm.sendMessage() },
                     onSendMessageWithAttachments = { parts -> vm.sendMessage(parts) }
                     onCancelStream = vm::cancelActiveStream,
                     onSelectModel = vm::selectModel,
