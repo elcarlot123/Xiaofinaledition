@@ -5,25 +5,15 @@ import org.junit.Test
 
 class MarkdownMathSyntaxTest {
     @Test
-    fun convertsSingleDollarInlineMath() {
+    fun convertsParenthesisDelimiterToInlineMathWithoutChangingItsDisplayMode() {
         assertEquals(
-            "Nilai \$\$x^2 + 1\$\$",
-            MarkdownMathSyntax.normalizeInlineLatex("Nilai \$x^2 + 1\$"),
-        )
-    }
-
-    @Test
-    fun preservesDisplayMathEscapedDollarsAndInlineCode() {
-        val input = "Blok \$\$\n\\frac{1}{2}\n\$\$, kode `\$x\$`, dan harga \\$5"
-        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
-    }
-
-    @Test
-    fun convertsParenthesisAndBracketLatexDelimiters() {
-        assertEquals(
-            "Hasil \$\$x+1\$\$\n",
+            "Hasil \$x+1\$\n",
             MarkdownMathSyntax.normalizeInlineLatex("Hasil \\(x+1\\)\n"),
         )
+    }
+
+    @Test
+    fun convertsBracketDelimiterToDisplayMath() {
         assertEquals(
             "\n\$\$\n\\frac{1}{2}\n\$\$\n",
             MarkdownMathSyntax.normalizeInlineLatex("\\[\n\\frac{1}{2}\n\\]"),
@@ -31,7 +21,38 @@ class MarkdownMathSyntaxTest {
     }
 
     @Test
-    fun leavesUnclosedInlineMathAsPlainText() {
-        assertEquals("Belum selesai \$x", MarkdownMathSyntax.normalizeInlineLatex("Belum selesai \$x"))
+    fun keepsExistingSingleDollarMathInline() {
+        val input = "Nilai \$x^2 + 1\$ dan \$2x+1\$"
+        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
+    }
+
+    @Test
+    fun escapesCurrencyRangesInsteadOfTreatingThemAsMath() {
+        assertEquals(
+            "Harga \\\$100 dan \\\$200",
+            MarkdownMathSyntax.normalizeInlineLatex("Harga \$100 dan \$200"),
+        )
+        assertEquals(
+            "Rentang \\\$100 - \\\$200",
+            MarkdownMathSyntax.normalizeInlineLatex("Rentang \$100 - \$200"),
+        )
+    }
+
+    @Test
+    fun keepsCompactNumericMathAndExistingDisplayMath() {
+        val input = "Rumus \$2x+1\$ dan blok \$\$\n\\frac{1}{2}\n\$\$"
+        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
+    }
+
+    @Test
+    fun preservesInlineCodeEscapedDollarsAndUnclosedMath() {
+        val input = "Kode `\$x\$`, harga \\$5, belum selesai \$x"
+        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
+    }
+
+    @Test
+    fun leavesUnclosedParenthesisDelimiterUntouched() {
+        val input = "Belum selesai \\(x+1"
+        assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
     }
 }
