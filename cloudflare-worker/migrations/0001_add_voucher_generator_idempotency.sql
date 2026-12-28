@@ -18,3 +18,14 @@ CREATE TABLE IF NOT EXISTS voucher_idempotency (
 
 CREATE INDEX IF NOT EXISTS index_voucher_idempotency_expiry
     ON voucher_idempotency (ciphertext_expires_at_utc_ms);
+
+-- Atomic activation attempt counters use irreversible hashed user/IP keys only.
+CREATE TABLE IF NOT EXISTS activation_rate_limits (
+    key_hash TEXT PRIMARY KEY,
+    window_started_at_utc_ms INTEGER NOT NULL,
+    failure_count INTEGER NOT NULL,
+    updated_at_utc_ms INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS index_activation_rate_limits_updated
+    ON activation_rate_limits (updated_at_utc_ms);
