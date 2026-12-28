@@ -19,14 +19,38 @@ class MarkdownMathSyntaxTest {
 
     @Test
     fun protectsCodeSpansAndFences() {
-        val source = "Inline `$x^2$`\n\u0060\u0060\u0060tex\n$\\frac{1}{2}$\n\u0060\u0060\u0060"
+        val source = "Inline `\\$x^2\\package com.multiai.feature.chat.ui
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MarkdownMathSyntaxTest {
+    @Test
+    fun preservesNativeInlineAndDisplayDelimiters() {
+        assertEquals("$"+"$a^2+b^2=c^2$"+"$", MarkdownMathSyntax.normalize("$"+"$a^2+b^2=c^2$"+"$"))
+        assertEquals("E = $"+"mc^2$", MarkdownMathSyntax.normalize("E = $"+"mc^2$"))
+    }
+
+    @Test
+    fun convertsAlternativeDelimitersWithoutChangingLatexBody() {
+        assertEquals("$"+"$\\frac{a+b}{c}$"+"$", MarkdownMathSyntax.normalize("\\[\\frac{a+b}{c}\\]"))
+        assertEquals("$"+"x^2 + \\sqrt{y}$", MarkdownMathSyntax.normalize("\\(x^2 + \\sqrt{y}\\)"))
+    }
+
+    @Test
+    fun protectsCodeSpansAndFences() {
+        \n\u0060\u0060\u0060tex\n$\\frac{1}{2}$\n\u0060\u0060\u0060"
         assertEquals(source, MarkdownMathSyntax.normalize(source))
     }
 
     @Test
     fun preservesCurrencyAndNaturalLanguageRanges() {
         listOf("Harga produk adalah $100.", "Harga $100 dan $200 untuk produk.", "USD $1,200.00 saja")
-            .forEach { assertEquals(it, MarkdownMathSyntax.normalize(it)) }
+            .forEach {
+                assertEquals(it, MarkdownMathSyntax.normalize(it))
+                assertEquals(it, MarkdownMathSyntax.normalize(it, isStreaming = true))
+            }
     }
 
     @Test
