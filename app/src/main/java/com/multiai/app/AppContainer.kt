@@ -24,7 +24,7 @@ class AppContainer(context: Context) {
 
     val sessionStore = EncryptedSessionStore(context)
     val deviceIdProvider = DeviceIdProvider(context)
-    val adminGateVerifier = AdminGateVerifier(sessionStore)
+    val adminGateVerifier = AdminGateVerifier()
     val hardLockoutInterceptor = HardLockoutInterceptor(sessionStore)
 
     private val moshi: Moshi = Moshi.Builder().build()
