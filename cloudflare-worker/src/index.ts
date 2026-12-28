@@ -655,7 +655,7 @@ export default {
           recovery_expires_at_utc_ms: ciphertextExpiresAt, recovery_expired: false,
         };
         const aad = idempotencyKey + ":" + requestHash;
-        const encryptedResponse = await encryptRecoveryPayload(JSON.stringify(payload), env.VOUCHER_RECOVERY_KEY, aad);
+        const encryptedResponse = await encryptRecoveryPayload(JSON.stringify(payload), recoveryKey, aad);
         try {
           await env.DB.batch([
             env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms, ciphertext_purged_at_utc_ms) VALUES (?1, ?2, 'completed', ?3, ?4, ?5, 201, ?6, ?7, ?8, NULL)")
