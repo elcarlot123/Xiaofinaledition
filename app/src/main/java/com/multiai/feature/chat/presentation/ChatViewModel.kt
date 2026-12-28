@@ -180,6 +180,7 @@ class ChatViewModel(
                     }
                     return@launch
                 } catch (cancelled: CancellationException) {
+                if (pendingAdminVoucherRequest != pending) throw cancelled
                     throw cancelled
                 } catch (_: Throwable) {
                     if (attempt < MAX_VOUCHER_REFRESH_ATTEMPTS - 1) {
@@ -283,7 +284,9 @@ class ChatViewModel(
         if (current.voucherCode != null) {
             _adminVoucherCreationState.value = current.copy(
                 voucherCode = null,
-                message = "Kode voucher dibersihkan dari memori saat meninggalkan Admin Settings.",
+                message = "Kode voucher dibersihkan dari memori. Kembali ke Admin Settings dan gunakan Pulihkan dengan kunci yang sama dalam 15 menit jika belum disalin.",
+                canRetry = pendingAdminVoucherRequest != null,
+                isPending = pendingAdminVoucherRequest != null,
             )
         }
     }
@@ -555,13 +558,22 @@ class ChatViewModel(
                     idempotencyKey = pending.idempotencyKey,
                     request = CreateAdminVoucherRequest(username = pending.username, packageId = pending.packageId),
                 )
-                pendingAdminVoucherRequest = null
+                if (pendingAdminVoucherRequest != pending) return@launch
                 if (response.recoveryExpired || response.voucherCode.isNullOrBlank()) {
+                    pendingAdminVoucherRequest = null
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher sudah dibuat, tetapi jendela pemulihan kode 15 menit telah berakhir. Jangan ulangi permintaan lama untuk membuat voucher baru.",
                         voucherId = response.voucherId,
                         voucherHint = response.voucherHint,
                         recoveryExpired = true,
+                    )
+                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher berhasil dibuat ketika Admin Settings tidak terbuka. Kode tidak disimpan di memori; kembali ke Admin Settings dan tekan Pulihkan dengan kunci yang sama dalam 15 menit.",
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                        canRetry = true,
+                        isPending = true,
                     )
                 } else {
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
@@ -572,6 +584,7 @@ class ChatViewModel(
                     )
                 }
             } catch (http: retrofit2.HttpException) {
+                if (pendingAdminVoucherRequest != pending) return@launch
                 val body = runCatching { http.response()?.errorBody()?.string().orEmpty() }.getOrDefault("")
                 val errorJson = runCatching { JSONObject(body) }.getOrNull()
                 val errorCode = errorJson?.optString("error").orEmpty()
@@ -622,11 +635,13 @@ class ChatViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: java.io.IOException) {
+                if (pendingAdminVoucherRequest != pending) return@launch
                 _adminVoucherCreationState.value = AdminVoucherCreationState(
                     message = "Koneksi terputus atau timeout. Status belum pasti; Coba Lagi memakai kunci permintaan yang sama.",
                     isError = true, canRetry = true, isPending = true,
                 )
             } catch (t: Throwable) {
+                if (pendingAdminVoucherRequest != pending) return@launch
                 _adminVoucherCreationState.value = AdminVoucherCreationState(
                     message = SecretRedactor.redact(t.message ?: "Permintaan voucher gagal."),
                     isError = true, canRetry = true, isPending = true,
