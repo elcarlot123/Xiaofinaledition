@@ -592,6 +592,13 @@ class ChatViewModel(
                             canRetry = false, isPending = true,
                         )
                     }
+                    errorCode == "recovery_key_misconfigured" -> {
+                        pendingAdminVoucherRequest = null
+                        _adminVoucherCreationState.value = AdminVoucherCreationState(
+                            message = "Secret VOUCHER_RECOVERY_KEY di Cloudflare belum benar. Tidak ada voucher yang dibuat oleh permintaan ini. Perbaiki secret lalu coba Generate kembali.",
+                            isError = true,
+                        )
+                    }
                     http.code() >= 500 -> {
                         _adminVoucherCreationState.value = AdminVoucherCreationState(
                             message = "Status permintaan belum pasti (HTTP " + http.code() + "). Coba Lagi akan memakai kunci yang sama agar tidak membuat voucher ganda.",
