@@ -33,7 +33,7 @@ object SecretRedactor {
         pattern = "\\b[0-9a-fA-F]{64}\\b",
     )
     private val voucherCodeRegex = Regex(
-        pattern = "\\bXIAO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}\\b",
+        pattern = "\\bXIAO-[A-Z0-9]{4}-[A-Z0-9]{4}(?:-[A-Z0-9]{4})?\\b",
     )
 
     fun redact(
