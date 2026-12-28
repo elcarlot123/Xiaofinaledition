@@ -457,6 +457,13 @@ class XiaoRobolectricIntegrationTest {
                 request: com.multiai.core.network.model.SaveVoucherPackagesRequest,
             ) = error("unused")
 
+            override suspend fun createAdminVoucher(
+                endpointUrl: String,
+                adminProofToken: String,
+                idempotencyKey: String,
+                request: com.multiai.core.network.model.CreateAdminVoucherRequest,
+            ) = error("unused")
+
             override suspend fun requestAdminChallenge(endpointUrl: String) = error("unused")
 
             override suspend fun verifyAdminGate(
