@@ -1,4 +1,6 @@
 import {
+  decryptRecoveryPayload,
+  encryptRecoveryPayload,
   hmacSha256Hex,
   pepperedHash,
   randomHex,
@@ -16,6 +18,7 @@ export interface Env {
   ADMIN_HMAC_SECRET: string;
   VOUCHER_PEPPER: string;
   SESSION_SIGNING_SECRET: string;
+  VOUCHER_RECOVERY_KEY?: string;
   MAX_ADMIN_LOGINS: string;
   DEFAULT_MODEL: string;
   FALLBACK_MODEL: string;
@@ -26,7 +29,7 @@ const NONCE_TTL_MS = 5 * 60 * 1000;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 60 * 60 * 1000;
 const ALLOWED_CURRENCIES = new Set(["IDR", "USD"]);
-const FORBIDDEN_SECRET_PATTERN = /(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})/i;
+const FORBIDDEN_SECRET_PATTERN = /(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}(?:-[A-Z0-9]{4})?)/i;
 
 function corsHeaders(req: Request, env: Env): Record<string, string> {
   const origin = req.headers.get("Origin") ?? "";
@@ -35,7 +38,7 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
     return {
       "Access-Control-Allow-Origin": allowed,
       "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App",
+      "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App, Idempotency-Key",
       Vary: "Origin",
     };
   }
@@ -133,6 +136,49 @@ async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
   return row.revoked === 0 && now < row.expires_at_utc_ms;
 }
 
+const VOUCHER_RECOVERY_TTL_MS = 15 * 60 * 1000;
+const VOUCHER_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+interface VoucherIdempotencyRow {
+  idempotency_key: string;
+  request_hash: string;
+  status: string;
+  voucher_id: string;
+  voucher_hint: string;
+  package_id: string;
+  response_status: number;
+  encrypted_response: string | null;
+  created_at_utc_ms: number;
+  ciphertext_expires_at_utc_ms: number;
+}
+
+function generateVoucherCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const chars = Array.from(bytes, (value) => VOUCHER_ALPHABET[value % VOUCHER_ALPHABET.length]);
+  return "XIAO-" + chars.slice(0, 4).join("") + "-" + chars.slice(4, 8).join("");
+}
+
+async function findVoucherIdempotency(env: Env, key: string): Promise<VoucherIdempotencyRow | null> {
+  return env.DB.prepare("SELECT idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms FROM voucher_idempotency WHERE idempotency_key = ?1").bind(key).first<VoucherIdempotencyRow>();
+}
+
+async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: string, env: Env, now: number, cors: Record<string, string>): Promise<Response> {
+  if (row.request_hash !== requestHash) return json({ error: "idempotency_key_conflict" }, 409, cors);
+  if (now >= row.ciphertext_expires_at_utc_ms) {
+    return json({ voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: true }, 200, cors);
+  }
+  if (!row.encrypted_response || !env.VOUCHER_RECOVERY_KEY) {
+    return json({ error: "recovery_unavailable", voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: false }, 500, cors);
+  }
+  try {
+    const aad = row.idempotency_key + ":" + row.request_hash;
+    const plaintext = await decryptRecoveryPayload(row.encrypted_response, env.VOUCHER_RECOVERY_KEY, aad);
+    const payload = JSON.parse(plaintext) as Record<string, unknown>;
+    return json({ ...payload, idempotent_replay: true, recovery_expired: false }, 200, cors);
+  } catch {
+    return json({ error: "recovery_unavailable", voucher_id: row.voucher_id, voucher_hint: row.voucher_hint, package_id: row.package_id, voucher_code: null, idempotent_replay: true, recovery_expired: false }, 500, cors);
+  }
+}
 async function callUpstreamStream(
   model: string,
   messages: Array<{ role: string; content: string }>,
