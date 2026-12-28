@@ -54,10 +54,11 @@ fun CapsuleComposer(
     onOpenPresets: () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
+    hasAttachments: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
-    val canSend = value.isNotBlank() && chatEnabled && !isStreaming
+    val canSend = (value.isNotBlank() || hasAttachments) && chatEnabled && !isStreaming
 
     val actionBg by animateColorAsState(
         targetValue = when {

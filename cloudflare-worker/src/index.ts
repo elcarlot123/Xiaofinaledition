@@ -702,6 +702,8 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/chat/stream") {
       const session = await verifyVoucherSession(req, env);
       if (!session) return json({ error: "Unauthorized or device mismatch" }, 401, cors);
+      const contentLength = Number(req.headers.get("Content-Length") || "0");
+      if (contentLength > 9 * 1024 * 1024) return json({ error: "Request payload too large (9 MB limit)" }, 413, cors);
 
       const body = await parseJsonSafe<{
         model?: string;
@@ -711,6 +713,35 @@ export default {
       }>(req);
       if (!body?.messages || !Array.isArray(body.messages) || body.messages.length === 0) {
         return json({ error: "Messages array required" }, 400, cors);
+      }
+
+      // Bound multimodal payloads before forwarding; attachment bytes are never logged or stored.
+      let imageCount = 0;
+      let textBytes = 0;
+      for (const message of body.messages) {
+        if (typeof message.content === "string") {
+          textBytes += new TextEncoder().encode(message.content).length;
+          continue;
+        }
+        if (!Array.isArray(message.content)) return json({ error: "Invalid message content" }, 400, cors);
+        for (const part of message.content) {
+          if (!part || typeof part !== "object") return json({ error: "Invalid content part" }, 400, cors);
+          const item = part as Record<string, unknown>;
+          if (item.type === "text" && typeof item.text === "string") {
+            textBytes += new TextEncoder().encode(item.text).length;
+          } else if (item.type === "image_url" && item.image_url && typeof item.image_url === "object") {
+            imageCount++;
+            const imageUrl = (item.image_url as Record<string, unknown>).url;
+            if (typeof imageUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUrl) || imageUrl.length > 7 * 1024 * 1024) {
+              return json({ error: "Invalid or oversized image attachment" }, 413, cors);
+            }
+          } else {
+            return json({ error: "Unsupported content part" }, 400, cors);
+          }
+        }
+      }
+      if (imageCount > 4 || textBytes > 1024 * 1024) {
+        return json({ error: "Attachment limits exceeded" }, 413, cors);
       }
 
       if (!env.ZEPHROUTER_API_KEY) {

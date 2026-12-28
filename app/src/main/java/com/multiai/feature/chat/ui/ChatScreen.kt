@@ -80,6 +80,8 @@ import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
 import com.multiai.core.designsystem.components.CapsuleComposer
+import com.multiai.feature.chat.attachments.ChatAttachment
+import com.multiai.feature.chat.attachments.ChatAttachmentControls
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
 import com.multiai.core.designsystem.theme.ThemePresetLoader
@@ -110,6 +112,7 @@ fun ChatScreen(
     onNewThread: () -> Unit,
     onDeleteThread: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onSendMessageWithAttachments: (List<Map<String, Any>>) -> Unit,
     onCancelStream: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleCompactMode: () -> Unit,
@@ -127,6 +130,8 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
+    var attachmentClearSignal by remember { mutableStateOf(0) }
 
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -540,16 +545,28 @@ fun ChatScreen(
                     )
                 },
                 bottomBar = {
+                    Column {
+                    ChatAttachmentControls(
+                        enabled = session.chatEnabled && streamingMessageId == null,
+                        clearSignal = attachmentClearSignal,
+                        onAttachmentsChanged = { pendingAttachments = it },
+                        onError = { scope.launch { snackbarHostState.showSnackbar(it) } },
+                    )
                     VoucherGatedComposer(
                         session = session,
                         value = composerText,
                         onValueChange = onComposerChange,
                         isStreaming = streamingMessageId != null,
+                        hasAttachments = pendingAttachments.isNotEmpty(),
                         onToggleCompactMode = onToggleCompactMode,
                         onOpenPresets = { showPresetsSheet = true },
-                        onSend = onSendMessage,
+                        onSend = {
+                            if (pendingAttachments.isEmpty()) onSendMessage()
+                            else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList(); attachmentClearSignal++ }
+                        },
                         onCancelStream = onCancelStream,
                     )
+                    }
                 },
             ) { innerPadding ->
                 Column(
@@ -749,6 +766,7 @@ private fun VoucherGatedComposer(
     onOpenPresets: () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
+    hasAttachments: Boolean,
 ) {
     var countdownTick by remember(session.sessionToken, session.expiresAtUtcMs) {
         mutableStateOf(0L)
@@ -773,6 +791,7 @@ private fun VoucherGatedComposer(
         onValueChange = onValueChange,
         isStreaming = isStreaming,
         chatEnabled = session.chatEnabled && voucherAccessValid,
+        hasAttachments = hasAttachments,
         compactMode = session.compactMode,
         onToggleCompactMode = onToggleCompactMode,
         onOpenPresets = onOpenPresets,

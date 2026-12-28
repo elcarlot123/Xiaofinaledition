@@ -831,10 +831,14 @@ class ChatViewModel(
         _streamingMessageId.value = null
     }
 
-    fun sendMessage() {
+    fun sendMessage(attachmentParts: List<Map<String, Any>> = emptyList()) {
         val text = _composerText.value.trim()
         val snap = sessionStore.sessionState.value
-        if (text.isEmpty() || !snap.chatEnabled || _streamingMessageId.value != null) return
+        if ((text.isEmpty() && attachmentParts.isEmpty()) || !snap.chatEnabled || _streamingMessageId.value != null) return
+        if (attachmentParts.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(snap.relayBaseUrl)) {
+            _toastMessage.value = "Lampiran memerlukan koneksi relay HTTPS yang aktif."
+            return
+        }
 
         // Fail closed until this process has synchronized with the server clock.
         // This avoids trusting a device wall clock after an app/process restart.
@@ -859,7 +863,7 @@ class ChatViewModel(
         activeStreamJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
             val threadId = _activeThreadId.value ?: UUID.randomUUID().toString().also { newId ->
-                val autoTitle = text.lineSequence().first().take(38).ifBlank { "New Conversation" }
+                val autoTitle = text.lineSequence().firstOrNull()?.take(38).orEmpty().ifBlank { "Lampiran" }
                 chatDao.upsertThread(
                     ThreadEntity(
                         id = newId,
@@ -876,7 +880,7 @@ class ChatViewModel(
                 id = UUID.randomUUID().toString(),
                 threadId = threadId,
                 role = "user",
-                content = text,
+                content = text.ifBlank { "[Lampiran terlampir]" },
                 modelId = snap.selectedModelId,
                 createdAt = now,
             )
@@ -908,8 +912,13 @@ class ChatViewModel(
             }
 
             // Prepare streaming assistant message with 60ms throttled UI flush
-            val history = chatDao.getMessagesSnapshot(threadId).map {
-                RelayChatMessageDto(role = it.role, content = it.content)
+            val history = chatDao.getMessagesSnapshot(threadId).map { message ->
+                if (message.id == userMsg.id && attachmentParts.isNotEmpty()) {
+                    val parts = mutableListOf<Map<String, Any>>()
+                    if (text.isNotBlank()) parts.add(mapOf("type" to "text", "text" to text))
+                    parts.addAll(attachmentParts)
+                    RelayChatMessageDto(role = message.role, content = parts)
+                } else RelayChatMessageDto(role = message.role, content = message.content)
             }
             val assistantId = UUID.randomUUID().toString()
             _streamingMessageId.value = assistantId
