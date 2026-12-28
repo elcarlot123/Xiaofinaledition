@@ -4,7 +4,6 @@ import {
   hmacSha256Hex,
   pepperedHash,
   randomHex,
-  sha256Hex,
   shortFingerprint,
   timingSafeEqualHex,
 } from "./crypto";
