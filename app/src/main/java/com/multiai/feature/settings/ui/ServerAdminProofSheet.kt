@@ -170,9 +170,12 @@ fun ServerAdminProofSheet(
                                 onClick = {
                                     val clipboard = context.getSystemService(ClipboardManager::class.java)
                                     clipboard?.setPrimaryClip(
-                                        ClipData.newPlainText("Challenge Server 64B", env.challenge64ByteHex),
+                                        ClipData.newPlainText(
+                                            "Admin HMAC Challenge",
+                                            "challenge_hex=${env.challenge64ByteHex}\nnonce=${env.issuedNonce}",
+                                        ),
                                     )
-                                    Toast.makeText(context, "Challenge server disalin.", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Challenge + nonce disalin.", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.testTag("server_proof_copy_button"),
                             ) {
