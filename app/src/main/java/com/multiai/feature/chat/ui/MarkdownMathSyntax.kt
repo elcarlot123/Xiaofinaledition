@@ -3,7 +3,7 @@ package com.multiai.feature.chat.ui
 /**
  * Normalizes common LaTeX delimiters for Markwon's JLatexMath extension.
  *
- * Inline delimiters stay inline (`$...$`); display delimiters stay display
+ * Inline delimiters use Markwon inline syntax (`$...$`); display delimiters stay display
  * (`$$...$$`). Markdown code spans and existing display math are preserved.
  */
 internal object MarkdownMathSyntax {
@@ -31,9 +31,9 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\(", index)) {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
-                        output.append("$")
+                        output.append("$$")
                             .append(source, index + 2, closing)
-                            .append("$")
+                            .append("$$")
                         index = closing + 2
                         continue
                     }
@@ -69,7 +69,7 @@ internal object MarkdownMathSyntax {
                         } else {
                             // Markwon's JLatexMath inline syntax uses $...$
                             // on one line. Newlines are reserved for display blocks.
-                            output.append("$").append(expression).append("$")
+                            output.append("$$").append(expression).append("$$")
                         }
                         index = closing + 1
                         continue
