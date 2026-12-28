@@ -150,7 +150,54 @@ class ChatViewModel(
             if (chatDao.countPresets() == 0) {
                 chatDao.upsertPresets(defaultPresets())
             }
+            restoreAdminSession()
             refreshUtcIfActive()
+        }
+    }
+
+    private suspend fun restoreAdminSession() {
+        val snapshot = sessionStore.sessionState.value
+        val token = snapshot.adminProofToken?.takeIf { it.isNotBlank() } ?: return
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay) || snapshot.adminProofRelayBaseUrl != relay) {
+            sessionStore.clearAdminProofSession()
+            return
+        }
+
+        // Restore the UI from the encrypted session immediately. The Worker remains
+        // authoritative and is checked before treating the proof as valid for mutations.
+        _adminProofToken.value = token
+        _isAdminUnlocked.value = true
+        _destination.value = AppDestination.ADMIN_SETTINGS
+
+        try {
+            val status = voucherApiService.validateAdminSession(
+                endpointUrl = "$relay/v1/admin/session",
+                adminProofToken = token,
+            )
+            ServerClock.syncWithServerUtc(status.serverUtcMs)
+            val expiry = status.expiresAtUtcMs
+            if (!status.valid || expiry == null || expiry <= status.serverUtcMs ||
+                !sessionStore.saveAdminProofSession(token, expiry, relay)
+            ) {
+                sessionStore.clearAdminProofSession()
+                _adminProofToken.value = null
+                _isAdminUnlocked.value = false
+                _destination.value = AppDestination.CHAT
+                _toastMessage.value = "Sesi Admin sudah kedaluwarsa atau dicabut oleh server."
+            }
+        } catch (http: retrofit2.HttpException) {
+            if (http.code() == 401 || http.code() == 403) {
+                sessionStore.clearAdminProofSession()
+                _adminProofToken.value = null
+                _isAdminUnlocked.value = false
+                _destination.value = AppDestination.CHAT
+                _toastMessage.value = "Sesi Admin sudah kedaluwarsa atau dicabut oleh server."
+            } else {
+                _toastMessage.value = "Sesi Admin dipulihkan secara lokal; koneksi server belum tersedia untuk validasi."
+            }
+        } catch (_: Throwable) {
+            _toastMessage.value = "Sesi Admin dipulihkan secara lokal; validasi server akan dicoba saat terhubung."
         }
     }
 
@@ -202,10 +249,7 @@ class ChatViewModel(
         verifier: AdminGateVerifier,
     ): AdminGateVerifier.PasswordVerifyResult {
         val result = verifier.verifyPassword(rawPassword)
-        if (result is AdminGateVerifier.PasswordVerifyResult.Unlocked) {
-            if (!_isAdminUnlocked.value) {
-                sessionStore.incrementCachedAdminLoginOptimistic()
-            }
+        if (result == AdminGateVerifier.PasswordVerifyResult.Unlocked) {
             _isAdminUnlocked.value = true
             _destination.value = AppDestination.ADMIN_SETTINGS
         }
@@ -219,7 +263,7 @@ class ChatViewModel(
         }
         return try {
             val res = voucherApiService.requestAdminChallenge("$relay/v1/admin/challenge")
-            sessionStore.updateCachedAdminLoginsUsed(res.loginsUsed)
+            ServerClock.syncWithServerUtc(res.serverUtcMs)
             AppResult.Success(res)
         } catch (http: retrofit2.HttpException) {
             AppResult.Error(
@@ -253,10 +297,17 @@ class ChatViewModel(
                     nonce = envelope.issuedNonce,
                 ),
             )
-            sessionStore.updateCachedAdminLoginsUsed(res.loginsUsed)
-            if (res.verified && !res.adminProofToken.isNullOrBlank()) {
-                _adminProofToken.value = res.adminProofToken
-                _toastMessage.value = "Otorisasi server (X-Admin-Proof) aktif."
+            ServerClock.syncWithServerUtc(res.serverUtcMs)
+            val proofToken = res.adminProofToken
+            val proofExpiry = res.expiresAtUtcMs
+            if (res.verified && !proofToken.isNullOrBlank() &&
+                proofExpiry != null && proofExpiry > res.serverUtcMs &&
+                sessionStore.saveAdminProofSession(proofToken, proofExpiry, relay)
+            ) {
+                _adminProofToken.value = proofToken
+                _isAdminUnlocked.value = true
+                _destination.value = AppDestination.ADMIN_SETTINGS
+                _toastMessage.value = "Otorisasi server aktif hingga 30 hari sejak diterbitkan."
                 AppResult.Success(Unit)
             } else {
                 AppResult.Error("Server menolak tanda tangan HMAC.", httpCode = 403)
@@ -341,8 +392,13 @@ class ChatViewModel(
     }
 
     fun saveRelayBaseUrl(rawUrl: String): Boolean {
+        val previousRelay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        val nextRelay = rawUrl.trim().trimEnd('/')
         val ok = sessionStore.saveRelayBaseUrl(rawUrl)
         if (ok) {
+            if (previousRelay != nextRelay) {
+                _adminProofToken.value = null
+            }
             _toastMessage.value = if (rawUrl.isBlank()) "Relay cleared" else "Relay endpoint saved"
         }
         return ok
@@ -376,12 +432,35 @@ class ChatViewModel(
     }
 
     fun onAdminLogout() {
-        _isAdminUnlocked.value = false
-        _adminProofToken.value = null
-        pendingAdminVoucherRequest = null
-        _adminVoucherCreationState.value = AdminVoucherCreationState()
-        _destination.value = AppDestination.CHAT
-        _toastMessage.value = "Admin signed out — consumed login quota is not refunded."
+        val snapshot = sessionStore.sessionState.value
+        val proof = _adminProofToken.value ?: snapshot.adminProofToken
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        viewModelScope.launch {
+            var serverRevoked = proof.isNullOrBlank()
+            try {
+                if (!proof.isNullOrBlank() && SecretRedactor.isSafeRelayBaseUrl(relay)) {
+                    val response = voucherApiService.revokeAdminSession(
+                        endpointUrl = "$relay/v1/admin/logout",
+                        adminProofToken = proof,
+                    )
+                    serverRevoked = response.revoked
+                }
+            } catch (_: Throwable) {
+                serverRevoked = false
+            } finally {
+                sessionStore.clearAdminProofSession()
+                _isAdminUnlocked.value = false
+                _adminProofToken.value = null
+                pendingAdminVoucherRequest = null
+                _adminVoucherCreationState.value = AdminVoucherCreationState()
+                _destination.value = AppDestination.CHAT
+                _toastMessage.value = if (serverRevoked) {
+                    "Sesi Admin berhasil dicabut dan dihapus dari perangkat."
+                } else {
+                    "Sesi Admin dihapus dari perangkat, tetapi pencabutan server belum terkonfirmasi. Sesi server akan kedaluwarsa otomatis dalam 30 hari."
+                }
+            }
+        }
     }
 
     fun selectPackageAndContinueToActivation(packageId: String, packageLabel: String) {
@@ -458,8 +537,9 @@ class ChatViewModel(
         } else if (result is AppResult.Error) {
             _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
             if (result.httpCode == 401 || result.httpCode == 403) {
+                sessionStore.clearAdminProofSession()
                 _adminProofToken.value = null
-                _toastMessage.value = "Otorisasi Admin Server kedaluwarsa. Verifikasi ulang gerbang HMAC."
+                _toastMessage.value = "Sesi Admin Server kedaluwarsa atau dicabut. Verifikasi ulang untuk membuat sesi baru."
             }
         }
         return result
@@ -590,7 +670,8 @@ class ChatViewModel(
                 val errorVoucherId = errorJson?.optString("voucher_id")?.takeIf { it.isNotBlank() }
                 val errorHint = errorJson?.optString("voucher_hint")?.takeIf { it.isNotBlank() }
                 when {
-                    http.code() == 401 -> {
+                    http.code() == 401 || http.code() == 403 -> {
+                        sessionStore.clearAdminProofSession()
                         _adminProofToken.value = null
                         _adminVoucherCreationState.value = AdminVoucherCreationState(
                             message = "Otorisasi Admin Server kedaluwarsa. Verifikasi ulang, lalu Coba Lagi. Kunci permintaan tidak berubah.",
