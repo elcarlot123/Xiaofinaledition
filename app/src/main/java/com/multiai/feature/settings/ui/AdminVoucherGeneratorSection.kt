@@ -251,6 +251,7 @@ fun AdminVoucherGeneratorSection(
             if (state.isPending || state.voucherCode != null || state.message != null) {
                 OutlinedButton(
                     onClick = { confirmReset = true },
+                    enabled = !state.isSubmitting,
                     modifier = Modifier.fillMaxWidth().testTag("admin_voucher_reset_button"),
                 ) {
                     Text("Batalkan & Reset / Bersihkan Hasil")
