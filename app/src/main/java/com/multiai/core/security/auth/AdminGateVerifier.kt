@@ -2,7 +2,6 @@ package com.multiai.core.security.auth
 
 import com.example.BuildConfig
 import com.multiai.core.common.time.ServerClock
-import com.multiai.core.security.storage.EncryptedSessionStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -13,12 +12,10 @@ import java.security.SecureRandom
  * - No admin password or master HMAC secret is ever hardcoded in Kotlin source.
  * - Local Settings unlock verifies user input via SHA-256 + constant-time [MessageDigest.isEqual]
  *   against [BuildConfig.ADMIN_UNLOCK_PASSWORD_SHA256] (injected at build time).
- * - Cached 50-login quota tracking is maintained for UX discipline and logout hard warnings.
  * - Sensitive Cloudflare Worker mutations (e.g. `PUT /v1/admin/voucher-packages`) remain gated
  *   by a separate server-issued `X-Admin-Proof` session token — NEVER unlocked by the local password.
  */
 class AdminGateVerifier(
-    private val sessionStore: EncryptedSessionStore,
     private val expectedPasswordSha256Provider: () -> String = { BuildConfig.ADMIN_UNLOCK_PASSWORD_SHA256 },
 ) {
     data class ChallengeEnvelope(
@@ -28,19 +25,13 @@ class AdminGateVerifier(
     )
 
     sealed interface PasswordVerifyResult {
-        data class Unlocked(
-            val remainingQuotaCached: Int,
-        ) : PasswordVerifyResult
+        data object Unlocked : PasswordVerifyResult
 
         data class Denied(val reason: String) : PasswordVerifyResult
     }
 
     sealed interface GateValidationResult {
-        data class LocalFormatValid(
-            val envelope: ChallengeEnvelope,
-            val remainingQuotaCached: Int,
-            val serverProofRequired: Boolean = true,
-        ) : GateValidationResult
+        data object LocalFormatValid : GateValidationResult
 
         data class Denied(val reason: String) : GateValidationResult
     }
@@ -57,14 +48,6 @@ class AdminGateVerifier(
      * Never logs, exposes, or echoes either the entered password or expected digest.
      */
     fun verifyPassword(rawPassword: String): PasswordVerifyResult {
-        val cachedUsed = sessionStore.sessionState.value.cachedAdminLoginsUsed
-        if (cachedUsed >= MAX_SUCCESSFUL_ADMIN_LOGINS) {
-            return PasswordVerifyResult.Denied(
-                "Kuota akses admin sudah habis ($MAX_SUCCESSFUL_ADMIN_LOGINS/$MAX_SUCCESSFUL_ADMIN_LOGINS). " +
-                    "Kuota yang terpakai tidak dapat dikembalikan.",
-            )
-        }
-
         val expectedHex = expectedPasswordSha256Provider().trim().lowercase()
         if (expectedHex.isEmpty()) {
             return PasswordVerifyResult.Denied(
@@ -90,8 +73,7 @@ class AdminGateVerifier(
             return PasswordVerifyResult.Denied("Password admin salah.")
         }
 
-        val remainingAfterNext = (MAX_SUCCESSFUL_ADMIN_LOGINS - (cachedUsed + 1)).coerceAtLeast(0)
-        return PasswordVerifyResult.Unlocked(remainingQuotaCached = remainingAfterNext)
+        return PasswordVerifyResult.Unlocked
     }
 
     /**
@@ -117,14 +99,6 @@ class AdminGateVerifier(
         hmacTagHex: String,
         expiresAtUtcMs: Long,
     ): GateValidationResult {
-        val cachedUsed = sessionStore.sessionState.value.cachedAdminLoginsUsed
-        if (cachedUsed >= MAX_SUCCESSFUL_ADMIN_LOGINS) {
-            return GateValidationResult.Denied(
-                "Admin login quota exhausted ($MAX_SUCCESSFUL_ADMIN_LOGINS/$MAX_SUCCESSFUL_ADMIN_LOGINS). " +
-                    "Server enforces this cap permanently.",
-            )
-        }
-
         val cleanChallenge = challengeHex.trim()
         if (cleanChallenge.length != CHALLENGE_HEX_LENGTH || !HEX_REGEX.matches(cleanChallenge)) {
             return GateValidationResult.Denied(
@@ -143,30 +117,14 @@ class AdminGateVerifier(
             )
         }
 
-        val remaining = (MAX_SUCCESSFUL_ADMIN_LOGINS - cachedUsed).coerceAtLeast(0)
-        return GateValidationResult.LocalFormatValid(
-            envelope = ChallengeEnvelope(
-                challenge64ByteHex = cleanChallenge,
-                expiresAtUtcMs = expiresAtUtcMs,
-                issuedNonce = cleanChallenge.take(16),
-            ),
-            remainingQuotaCached = remaining,
-            serverProofRequired = true,
-        )
+        return GateValidationResult.LocalFormatValid
     }
-
-    fun remainingQuotaCached(): Int =
-        (MAX_SUCCESSFUL_ADMIN_LOGINS - sessionStore.sessionState.value.cachedAdminLoginsUsed)
-            .coerceAtLeast(0)
-
-    fun usedQuotaCached(): Int = sessionStore.sessionState.value.cachedAdminLoginsUsed
 
     companion object {
         const val CHALLENGE_BYTES = 64
         const val CHALLENGE_HEX_LENGTH = 128
         const val HMAC_SHA256_HEX_LENGTH = 64
         const val SHA256_BYTES = 32
-        const val MAX_SUCCESSFUL_ADMIN_LOGINS = 50
         const val CHALLENGE_TTL_MS = 5L * 60L * 1000L
         private val HEX_REGEX = Regex("^[0-9a-fA-F]+$")
 
