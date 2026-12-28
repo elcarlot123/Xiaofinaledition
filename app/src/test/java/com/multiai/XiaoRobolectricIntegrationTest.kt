@@ -91,41 +91,30 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
-    fun `AdminGateVerifier verifies fixed build password via SHA-256 constant time and enforces quota`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val store = EncryptedSessionStore(context)
-        store.updateCachedAdminLoginsUsed(0)
-
+    fun `AdminGateVerifier verifies fixed build password without login quota`() {
         val testPassword = "Xiao-Test-Password-2026!"
         val testHash = AdminGateVerifier.sha256Hex(testPassword)
-        val verifier = AdminGateVerifier(store) { testHash }
+        val verifier = AdminGateVerifier { testHash }
 
-        // Valid configured password unlocks and reports decremented remaining quota
+        // A valid configured password unlocks without any local login-count restriction.
         assertTrue(verifier.isPasswordConfigured())
-        val unlocked = verifier.verifyPassword(testPassword)
-        assertTrue(unlocked is AdminGateVerifier.PasswordVerifyResult.Unlocked)
-        assertEquals(49, (unlocked as AdminGateVerifier.PasswordVerifyResult.Unlocked).remainingQuotaCached)
+        assertTrue(verifier.verifyPassword(testPassword) is AdminGateVerifier.PasswordVerifyResult.Unlocked)
 
-        // Wrong, case-altered, and blank passwords are all denied
+        // Wrong, case-altered, and blank passwords are all denied.
         assertTrue(verifier.verifyPassword("wrong-password") is AdminGateVerifier.PasswordVerifyResult.Denied)
         assertTrue(verifier.verifyPassword(testPassword.lowercase()) is AdminGateVerifier.PasswordVerifyResult.Denied)
         assertTrue(verifier.verifyPassword("") is AdminGateVerifier.PasswordVerifyResult.Denied)
 
-        // Unconfigured or malformed build-time hash fails closed
-        val unconfigured = AdminGateVerifier(store) { "" }
+        // Unconfigured or malformed build-time hash fails closed.
+        val unconfigured = AdminGateVerifier { "" }
         assertFalse(unconfigured.isPasswordConfigured())
         assertTrue(unconfigured.verifyPassword(testPassword) is AdminGateVerifier.PasswordVerifyResult.Denied)
 
-        val malformed = AdminGateVerifier(store) { "not-a-valid-sha256" }
+        val malformed = AdminGateVerifier { "not-a-valid-sha256" }
         assertFalse(malformed.isPasswordConfigured())
         assertTrue(malformed.verifyPassword(testPassword) is AdminGateVerifier.PasswordVerifyResult.Denied)
 
-        // Quota exhaustion blocks even the correct password
-        store.updateCachedAdminLoginsUsed(50)
-        assertTrue(verifier.verifyPassword(testPassword) is AdminGateVerifier.PasswordVerifyResult.Denied)
-
-        // Separate server X-Admin-Proof challenge helper still enforces 64B hex, expiry, and 64-hex HMAC tag
-        store.updateCachedAdminLoginsUsed(0)
+        // Separate server X-Admin-Proof challenge helper still enforces 64B hex, expiry, and 64-hex HMAC tag.
         val ch = verifier.generateLocalPreviewChallenge()
         assertEquals(128, ch.challenge64ByteHex.length)
         assertTrue(verifier.validateChallengeAndTagFormat("abcd", "f".repeat(64), ch.expiresAtUtcMs) is AdminGateVerifier.GateValidationResult.Denied)
@@ -768,7 +757,6 @@ class XiaoRobolectricIntegrationTest {
             .allowMainThreadQueries()
             .build()
         val store = EncryptedSessionStore(context)
-        store.updateCachedAdminLoginsUsed(0)
         val deviceIdProvider = com.multiai.core.security.device.DeviceIdProvider(context)
         val retrofit = retrofit2.Retrofit.Builder()
             .baseUrl("https://relay.invalid/")
@@ -791,20 +779,18 @@ class XiaoRobolectricIntegrationTest {
             voucherApiService = dummyApi,
             voucherPackageRepository = repo,
         )
-        val verifier = AdminGateVerifier(store) { AdminGateVerifier.sha256Hex("BuildTimeSecret#99") }
+        val verifier = AdminGateVerifier { AdminGateVerifier.sha256Hex("BuildTimeSecret#99") }
         try {
-            // Wrong password keeps destination on CHAT, does not increment quota, does not issue proof
+            // Wrong password keeps destination on CHAT and does not issue an admin proof.
             val denied = vm.unlockAdminWithPassword("wrong-pass", verifier)
             assertTrue(denied is AdminGateVerifier.PasswordVerifyResult.Denied)
             assertEquals(com.multiai.feature.chat.presentation.AppDestination.CHAT, vm.destination.value)
-            assertEquals(0, store.sessionState.value.cachedAdminLoginsUsed)
             assertNull(vm.adminProofToken.value)
 
-            // Correct password unlocks Settings and records quota, while X-Admin-Proof remains null until server verifies
+            // Correct password unlocks Settings; X-Admin-Proof remains null until the server verifies it.
             val ok = vm.unlockAdminWithPassword("BuildTimeSecret#99", verifier)
             assertTrue(ok is AdminGateVerifier.PasswordVerifyResult.Unlocked)
             assertEquals(com.multiai.feature.chat.presentation.AppDestination.ADMIN_SETTINGS, vm.destination.value)
-            assertEquals(1, store.sessionState.value.cachedAdminLoginsUsed)
             assertNull(vm.adminProofToken.value)
         } finally {
             db.close()
