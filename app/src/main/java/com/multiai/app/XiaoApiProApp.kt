@@ -78,11 +78,28 @@ fun XiaoApiProApp(container: AppContainer) {
 
     val shortFingerprint = remember(container) { container.deviceIdProvider.shortFingerprint() }
     var showAdminGateSheet by remember { mutableStateOf(false) }
+    var pendingVoucherActivation by remember { mutableStateOf(false) }
 
-    // Listen for global HTTP 401/403 hard lockout events
+    // Listen for authenticated buyer-session rejection events
     LaunchedEffect(container.hardLockoutInterceptor) {
         container.hardLockoutInterceptor.lockoutEvents.collect {
-            vm.navigateTo(AppDestination.VOUCHER_ACTIVATION)
+            if (vm.destination.value == AppDestination.ADMIN_SETTINGS) {
+                // Preserve the independent admin screen and any open HMAC challenge sheet.
+                pendingVoucherActivation = true
+            } else {
+                vm.navigateTo(AppDestination.VOUCHER_ACTIVATION)
+            }
+        }
+    }
+
+    // Defer buyer activation navigation until Admin Settings is left. The buyer session
+    // has already been invalidated; admin server-proof authorization remains independent.
+    LaunchedEffect(destination, pendingVoucherActivation) {
+        if (pendingVoucherActivation && destination != AppDestination.ADMIN_SETTINGS) {
+            pendingVoucherActivation = false
+            if (destination != AppDestination.VOUCHER_ACTIVATION) {
+                vm.navigateTo(AppDestination.VOUCHER_ACTIVATION)
+            }
         }
     }
 
