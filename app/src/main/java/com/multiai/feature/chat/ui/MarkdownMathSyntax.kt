@@ -14,9 +14,9 @@ internal object MarkdownMathSyntax {
         while (index < source.length) {
             val char = source[index]
 
-            if (char == '`') {
+            if (char == '\`') {
                 var end = index
-                while (end < source.length && source[end] == '`') end++
+                while (end < source.length && source[end] == '\`') end++
                 val delimiterLength = end - index
                 if (codeDelimiterLength == 0) {
                     codeDelimiterLength = delimiterLength
@@ -42,9 +42,9 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\[", index)) {
                     val closing = findUnescaped(source, "\\]", index + 2, allowNewline = true)
                     if (closing > index + 2) {
-                        output.append('\\n').append('$').append('$').append('\\n')
-                            .append(source.substring(index + 2, closing).trim('\\n'))
-                            .append('\\n').append('$').append('$').append('\\n')
+                        output.append('\n').append('$').append('$').append('\n')
+                            .append(source.substring(index + 2, closing).trim('\n'))
+                            .append('\n').append('$').append('$').append('\n')
                         index = closing + 2
                         continue
                     }
@@ -77,7 +77,7 @@ internal object MarkdownMathSyntax {
 
     private fun findClosingSingleDollar(source: String, start: Int): Int {
         var index = start
-        while (index < source.length && source[index] != '\\n') {
+        while (index < source.length && source[index] != '\n') {
             if (source[index] == '$' && !isEscaped(source, index)) {
                 val isDouble = source.getOrNull(index - 1) == '$' ||
                     source.getOrNull(index + 1) == '$'
@@ -96,7 +96,7 @@ internal object MarkdownMathSyntax {
     ): Int {
         var index = start
         while (index <= source.length - delimiter.length) {
-            if (!allowNewline && source[index] == '\\n') return -1
+            if (!allowNewline && source[index] == '\n') return -1
             if (source.startsWith(delimiter, index) && !isEscaped(source, index)) return index
             index++
         }
@@ -106,7 +106,7 @@ internal object MarkdownMathSyntax {
     private fun isEscaped(source: String, index: Int): Boolean {
         var slashes = 0
         var cursor = index - 1
-        while (cursor >= 0 && source[cursor] == '\\\\') {
+        while (cursor >= 0 && source[cursor] == '\\') {
             slashes++
             cursor--
         }
