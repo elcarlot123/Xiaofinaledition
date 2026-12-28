@@ -835,6 +835,10 @@ class ChatViewModel(
         val text = _composerText.value.trim()
         val snap = sessionStore.sessionState.value
         if ((text.isEmpty() && attachmentParts.isEmpty()) || !snap.chatEnabled || _streamingMessageId.value != null) return
+        if (attachmentParts.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(snap.relayBaseUrl)) {
+            _toastMessage.value = "Lampiran memerlukan koneksi relay HTTPS yang aktif."
+            return
+        }
 
         // Fail closed until this process has synchronized with the server clock.
         // This avoids trusting a device wall clock after an app/process restart.
