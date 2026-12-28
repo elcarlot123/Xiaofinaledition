@@ -19,7 +19,7 @@
     <string name="relay_active_badge">Relay Live</string>
     <string name="hard_lockout_title">Session Locked</string>
     <string name="hard_lockout_subtitle">Your relay returned HTTP 401/403. Local session credentials were cleared for safety.</string>
-    <string name="logout_hard_warning_title">Permanent Quota Notice</string>
-    <string name="logout_hard_warning_body">Signing out of Admin Settings does NOT refund your consumed login quota (50 successful logins max, enforced by the server). Proceed anyway?</string>
+    <string name="logout_hard_warning_title">Konfirmasi Keluar Admin</string>
+    <string name="logout_hard_warning_body">Keluar akan mencabut sesi Admin Server pada perangkat ini. Untuk menggunakan kembali fitur Admin, kamu perlu melakukan verifikasi admin lagi. Lanjutkan?</string>
     <string name="error_invalid_relay_url">Relay URL must start with https:// and exclude API keys or query secrets.</string>
 </resources>
