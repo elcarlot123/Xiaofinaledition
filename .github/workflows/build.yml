@@ -2,7 +2,7 @@ name: Xiao Api Pro Android CI
 
 on:
   push:
-    branches: ["main", "develop"]
+    branches: ["main", "develop", "fix/admin-lockout-session"]
   pull_request:
     branches: ["main", "develop"]
   workflow_dispatch:
