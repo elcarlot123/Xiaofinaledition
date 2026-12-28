@@ -140,7 +140,7 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
-    fun `HardLockoutInterceptor clears session on HTTP 401 and 403`() {
+    fun `HardLockoutInterceptor clears session only on HTTP 401 for authenticated chat route`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = EncryptedSessionStore(context)
         val lockout = HardLockoutInterceptor(store)
@@ -164,9 +164,15 @@ class XiaoRobolectricIntegrationTest {
             val req = Request.Builder().url("https://relay.example.workers.dev/v1/chat/stream").build()
             client.newCall(req).execute().close()
 
-            assertNull(store.sessionTokenOrNull())
-            assertFalse(store.sessionState.value.chatEnabled)
-            assertTrue(store.sessionState.value.adminGateLockedOut)
+            if (statusCode == 401) {
+                assertNull(store.sessionTokenOrNull())
+                assertFalse(store.sessionState.value.chatEnabled)
+                assertTrue(store.sessionState.value.adminGateLockedOut)
+            } else {
+                assertEquals("tok_403", store.sessionTokenOrNull())
+                assertTrue(store.sessionState.value.chatEnabled)
+                assertFalse(store.sessionState.value.adminGateLockedOut)
+            }
         }
     }
 
