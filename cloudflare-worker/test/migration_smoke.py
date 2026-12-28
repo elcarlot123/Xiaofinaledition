@@ -159,7 +159,109 @@ def test_fresh_bootstrap_schema() -> None:
     db.close()
 
 
+
+def test_admin_challenge_consumption_is_atomic_and_single_use() -> None:
+    """Mirror the Worker's ordered D1 batch against SQLite transaction semantics."""
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.executescript(
+        """
+        CREATE TABLE admin_challenges (
+            challenge_hex TEXT PRIMARY KEY,
+            nonce TEXT NOT NULL,
+            expires_at_utc_ms INTEGER NOT NULL,
+            consumed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE admin_quota (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            successful_logins_used INTEGER NOT NULL DEFAULT 0,
+            max_logins INTEGER NOT NULL DEFAULT 50,
+            updated_at_utc_ms INTEGER NOT NULL
+        );
+        INSERT INTO admin_quota VALUES (1, 0, 50, 0);
+        """
+    )
+
+    def consume_and_reserve(challenge: str, nonce: str, now: int) -> tuple[int, int]:
+        db.execute("BEGIN")
+        try:
+            first = db.execute(
+                """UPDATE admin_challenges
+                   SET consumed = 1
+                   WHERE challenge_hex = ?
+                     AND nonce = ?
+                     AND consumed = 0
+                     AND expires_at_utc_ms > ?
+                     AND EXISTS (
+                       SELECT 1 FROM admin_quota
+                       WHERE id = 1 AND successful_logins_used < max_logins
+                     )""",
+                (challenge, nonce, now),
+            ).rowcount
+            second = db.execute(
+                """UPDATE admin_quota
+                   SET successful_logins_used = successful_logins_used + 1,
+                       updated_at_utc_ms = ?
+                   WHERE id = 1
+                     AND successful_logins_used < max_logins
+                     AND changes() = 1""",
+                (now,),
+            ).rowcount
+            db.execute("COMMIT")
+            return first, second
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+
+    now = 1_800_000_000_000
+    db.execute(
+        "INSERT INTO admin_challenges VALUES (?, ?, ?, 0)",
+        ("challenge-once", "nonce-once", now + 300_000),
+    )
+
+    # First verification consumes the challenge and reserves exactly one slot.
+    assert consume_and_reserve("challenge-once", "nonce-once", now) == (1, 1)
+    assert db.execute(
+        "SELECT consumed FROM admin_challenges WHERE challenge_hex='challenge-once'"
+    ).fetchone()[0] == 1
+    assert db.execute(
+        "SELECT successful_logins_used FROM admin_quota WHERE id=1"
+    ).fetchone()[0] == 1
+
+    # Replaying the same challenge cannot increment the quota again.
+    assert consume_and_reserve("challenge-once", "nonce-once", now) == (0, 0)
+    assert db.execute(
+        "SELECT successful_logins_used FROM admin_quota WHERE id=1"
+    ).fetchone()[0] == 1
+
+    # Expired challenges and nonce mismatches must not consume a challenge or quota.
+    db.execute(
+        "INSERT INTO admin_challenges VALUES (?, ?, ?, 0)",
+        ("challenge-expired", "nonce-expired", now),
+    )
+    assert consume_and_reserve("challenge-expired", "nonce-expired", now) == (0, 0)
+    db.execute(
+        "INSERT INTO admin_challenges VALUES (?, ?, ?, 0)",
+        ("challenge-nonce", "expected-nonce", now + 300_000),
+    )
+    assert consume_and_reserve("challenge-nonce", "wrong-nonce", now) == (0, 0)
+
+    # A full quota prevents consumption, preserving the challenge state.
+    db.execute(
+        "UPDATE admin_quota SET successful_logins_used=max_logins WHERE id=1"
+    )
+    db.execute(
+        "INSERT INTO admin_challenges VALUES (?, ?, ?, 0)",
+        ("challenge-quota", "nonce-quota", now + 300_000),
+    )
+    assert consume_and_reserve("challenge-quota", "nonce-quota", now) == (0, 0)
+    assert db.execute(
+        "SELECT consumed FROM admin_challenges WHERE challenge_hex='challenge-quota'"
+    ).fetchone()[0] == 0
+    db.close()
+
+
 if __name__ == "__main__":
     test_existing_database_migration()
     test_fresh_bootstrap_schema()
-    print("D1 migration smoke tests passed.")
+    test_admin_challenge_consumption_is_atomic_and_single_use()
+    print("D1 migration and admin challenge smoke tests passed.")
