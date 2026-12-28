@@ -25,6 +25,8 @@ class EncryptedSessionStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var jvmFallbackKey: SecretKey? = null
 
+    data class PendingAdminRevocation(val token: String, val relayBaseUrl: String)
+
     data class SessionSnapshot(
         val sessionToken: String? = null,
         val username: String? = null,
@@ -186,6 +188,36 @@ class EncryptedSessionStore(context: Context) {
         return true
     }
 
+    /**
+     * Keeps a logout revocation credential separately from the active admin session.
+     * This allows a later retry after offline logout without restoring admin access.
+     */
+    fun savePendingAdminRevocation(token: String, relayBaseUrl: String): Boolean {
+        val cleanToken = token.trim()
+        val cleanRelay = relayBaseUrl.trim().trimEnd('/')
+        if (cleanToken.length < 32 || !SecretRedactor.isSafeRelayBaseUrl(cleanRelay)) return false
+        prefs.edit()
+            .putString(K_PENDING_ADMIN_REVOCATION_TOKEN, encrypt(cleanToken))
+            .putString(K_PENDING_ADMIN_REVOCATION_RELAY, encrypt(cleanRelay))
+            .apply()
+        return true
+    }
+
+    fun pendingAdminRevocationOrNull(): PendingAdminRevocation? {
+        val token = decrypt(prefs.getString(K_PENDING_ADMIN_REVOCATION_TOKEN, null))
+            ?.takeIf { it.length >= 32 } ?: return null
+        val relay = decrypt(prefs.getString(K_PENDING_ADMIN_REVOCATION_RELAY, null))
+            ?.takeIf { SecretRedactor.isSafeRelayBaseUrl(it) } ?: return null
+        return PendingAdminRevocation(token, relay)
+    }
+
+    fun clearPendingAdminRevocation() {
+        prefs.edit()
+            .remove(K_PENDING_ADMIN_REVOCATION_TOKEN)
+            .remove(K_PENDING_ADMIN_REVOCATION_RELAY)
+            .apply()
+    }
+
     fun clearAdminProofSession() {
         prefs.edit()
             .remove(K_ADMIN_PROOF_TOKEN)
@@ -267,6 +299,8 @@ class EncryptedSessionStore(context: Context) {
         private const val K_ADMIN_PROOF_TOKEN = "enc_admin_proof_token"
         private const val K_ADMIN_PROOF_EXPIRES_UTC = "admin_proof_expires_utc_ms"
         private const val K_ADMIN_PROOF_RELAY_URL = "enc_admin_proof_relay_url"
+        private const val K_PENDING_ADMIN_REVOCATION_TOKEN = "enc_pending_admin_revocation_token"
+        private const val K_PENDING_ADMIN_REVOCATION_RELAY = "enc_pending_admin_revocation_relay"
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
