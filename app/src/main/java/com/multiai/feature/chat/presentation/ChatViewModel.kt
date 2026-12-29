@@ -710,7 +710,8 @@ class ChatViewModel(
             val current = sessionStore.sessionState.value.selectedModelId
             if (current.isBlank() || current !in available) {
                 val defaultId = config.defaultModel?.takeIf { it in available }
-                if (defaultId != null) sessionStore.setSelectedModel(defaultId)
+                // Clear stale global/legacy IDs when the tenant has no selected default.
+                sessionStore.setSelectedModel(defaultId.orEmpty())
             }
         } catch (t: Throwable) {
             _tenantBuyerConfig.value = null
@@ -1404,7 +1405,7 @@ class ChatViewModel(
             run {
                 val buffer = StringBuilder()
                 var lastFlushMs = 0L
-                var currentModel = snap.selectedModelId
+                var currentModel = activeModel
                 var fallbackBadge: String? = null
 
                 val tenantSession = !snap.tenantId.isNullOrBlank()
