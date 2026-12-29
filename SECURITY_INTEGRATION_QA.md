@@ -42,7 +42,7 @@ Status vocabulary:
 | Tenant | Wrong-tenant buyer config/chat denied | Staging HTTP | PASS-HISTORICAL | Rerun with current provider/model migration |
 | Voucher | Concurrent activation race | Staging D1 real concurrency | PASS-HISTORICAL | Exactly one conditional update/activation succeeds |
 | Voucher | Single Device ID binding; second device rejected | Staging HTTP | PASS-HISTORICAL (activation path) | Current request/response trace |
-| Voucher | Create/activate/migrate/recovery/refresh lifecycle | Staging HTTP | BLOCKED / NOT RUN | Tenant Admin voucher create and buyer renewal contracts are incomplete |
+| Voucher | Create/activate/migrate/recovery/refresh lifecycle | Staging HTTP | BLOCKED / NOT RUN | Worker v2 create/list/migration-code/refresh routes exist; Android still uses legacy v1 Admin voucher creation/package sync and has not completed tenant-scoped integration or live E2E. Refresh validates the session and returns unchanged expiry; it does not extend TTL. |
 | Voucher | TTL starts at creation time | Staging HTTP + DB | NOT RUN current combined candidate | Created/expires timestamps and elapsed-time assertion |
 | Admin | HMAC timestamp, nonce, replay and revocation | Staging HTTP | NOT RUN current combined candidate | Replayed nonce denied; revoked session denied |
 | Admin | 30-day session, no Device ID coupling | Staging HTTP | NOT RUN current combined candidate | Session works across device IDs; expires/revokes by server |
@@ -64,8 +64,8 @@ Status vocabulary:
 
 ## Known contract gaps that block acceptance
 
-1. Tenant buyer refresh/renewal: current Worker v2 does not expose a verified voucher session refresh endpoint. Android checks the buyer session through `GET /v2/client/config`; that verifies session use but does not extend the TTL.
-2. Tenant Admin voucher management: Android voucher creation/history still needs complete tenant-scoped API contract and implementation; no legacy global voucher endpoint should be used for tenant Admin.
+1. Buyer refresh: Worker v2 exposes `POST /v2/vouchers/refresh`; it validates the current buyer session/device binding and returns server time plus the unchanged voucher expiry. It does not extend voucher TTL. Android's tenant refresh path currently calls `refreshTenantBuyerConfig()` rather than this endpoint, so the v2 route still needs Android integration and HTTP E2E.
+2. Tenant Admin voucher management: Worker v2 already exposes tenant-scoped voucher list/create and migration-code routes. Android currently sends voucher creation to legacy `/v1/admin/vouchers` and package management to `/v1/voucher/packages` plus `/v1/admin/voucher-packages`; these must migrate to the v2 tenant-scoped package/voucher endpoints. The local Room voucher history entity/DAO is also not tenant-scoped and must be isolated by `tenant_id` before multi-tenant Admin use.
 3. Provider real-world verification: requires a real credential configured by an authorized Admin; no secret may be invented, checked in, or embedded in the APK.
 4. Android attachment persistence and voice-to-text remain incomplete.
 5. Production D1 schema drift prevents production release readiness. No production schema/deploy action may be taken without a separate explicit approval.
