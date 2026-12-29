@@ -3,7 +3,6 @@ package com.multiai.core.database.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
-import androidx.room.PrimaryKey
 
 /**
  * Commercial metadata catalog for voucher packages.
@@ -19,7 +18,6 @@ import androidx.room.PrimaryKey
     ],
 )
 data class VoucherPackageEntity(
-    @PrimaryKey
     val id: String,
     @ColumnInfo(name = "name")
     val name: String,
