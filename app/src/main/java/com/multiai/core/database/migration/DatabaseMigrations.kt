@@ -133,7 +133,7 @@ object DatabaseMigrations {
                 SELECT
                     `voucher_id`, `username`, `package_id`, `package_name`,
                     `duration_days`, `voucher_hint`, `encrypted_voucher_code`,
-                    `created_at_utc_ms`, `expires_at_utc_ms`, `tenant_id`
+                    `created_at_utc_ms`, `expires_at_utc_ms`, 'seller_001'
                 FROM `admin_voucher_history`
                 """.trimIndent(),
             )
