@@ -67,25 +67,34 @@ jobs:
           npx wrangler d1 execute xiaoapipro --remote --json \
             --command "SELECT name FROM d1_migrations ORDER BY name;" \
             > "$RUNNER_TEMP/production-d1-migrations.json"
+          npx wrangler d1 execute xiaoapipro --remote --json \
+            --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tenants','tenant_admins','tenant_providers','tenant_models','buyer_accounts','voucher_renewals') ORDER BY name;" \
+            > "$RUNNER_TEMP/production-d1-tables.json"
 
           node --input-type=commonjs <<'NODE'
           const fs = require("node:fs");
-          const file = process.env.RUNNER_TEMP + "/production-d1-migrations.json";
-          const payload = JSON.parse(fs.readFileSync(file, "utf8"));
-          const found = new Set();
+          const path = require("node:path");
+          const temp = process.env.RUNNER_TEMP;
 
-          function collect(value) {
-            if (Array.isArray(value)) {
-              for (const item of value) collect(item);
-              return;
+          function collectNames(file) {
+            const payload = JSON.parse(fs.readFileSync(path.join(temp, file), "utf8"));
+            const found = new Set();
+            function visit(value) {
+              if (Array.isArray(value)) {
+                for (const item of value) visit(item);
+                return;
+              }
+              if (!value || typeof value !== "object") return;
+              if (typeof value.name === "string") found.add(value.name);
+              for (const child of Object.values(value)) visit(child);
             }
-            if (!value || typeof value !== "object") return;
-            if (typeof value.name === "string") found.add(value.name);
-            for (const child of Object.values(value)) collect(child);
+            visit(payload);
+            return found;
           }
 
-          collect(payload);
-          const required = [
+          const migrations = collectNames("production-d1-migrations.json");
+          const tables = collectNames("production-d1-tables.json");
+          const requiredMigrations = [
             "0001_add_voucher_generator_idempotency.sql",
             "0003_multi_tenant.sql",
             "0004_tenant_buyers.sql",
@@ -95,13 +104,29 @@ jobs:
             "0008_tenant_model_fallback.sql",
             "0009_voucher_renewal_receipts.sql",
           ];
-          const missing = required.filter(name => !found.has(name));
-          if (missing.length) {
-            console.error("::error::Production D1 schema preflight blocked deployment. Missing applied migrations:");
-            for (const name of missing) console.error(" - " + name);
+          const requiredTables = [
+            "tenants",
+            "tenant_admins",
+            "tenant_providers",
+            "tenant_models",
+            "buyer_accounts",
+            "voucher_renewals",
+          ];
+          const missingMigrations = requiredMigrations.filter(name => !migrations.has(name));
+          const missingTables = requiredTables.filter(name => !tables.has(name));
+          if (missingMigrations.length || missingTables.length) {
+            console.error("::error::Production D1 schema preflight blocked deployment.");
+            if (missingMigrations.length) {
+              console.error("Missing applied migrations:");
+              for (const name of missingMigrations) console.error(" - " + name);
+            }
+            if (missingTables.length) {
+              console.error("Missing required tenant tables:");
+              for (const name of missingTables) console.error(" - " + name);
+            }
             process.exit(1);
           }
-          console.log("Production D1 migration preflight passed for all required tenant migrations.");
+          console.log("Production D1 migration ledger and tenant table preflight passed.");
           NODE
 
       - name: Deploy Worker via Wrangler
