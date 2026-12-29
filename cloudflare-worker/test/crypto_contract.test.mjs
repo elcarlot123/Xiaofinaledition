@@ -1,45 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { webcrypto } from "node:crypto";
+import {
+  encryptTenantSecret,
+  decryptTenantSecret,
+  encryptAdminCredential,
+  decryptAdminCredential,
+  encryptRecoveryPayload,
+  decryptRecoveryPayload,
+} from "../src/crypto.ts";
 
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-const cryptoApi = webcrypto;
+const root = "11".repeat(32);
+const adminKey = "22".repeat(32);
+const recoveryKey = "33".repeat(32);
 
-function hexBytes(hex) {
-  return Uint8Array.from(hex.match(/.{2}/g), (part) => Number.parseInt(part, 16));
-}
-async function derive(rootHex, tenantId, providerId) {
-  const root = await cryptoApi.subtle.importKey("raw", hexBytes(rootHex), "HKDF", false, ["deriveKey"]);
-  return cryptoApi.subtle.deriveKey(
-    {name:"HKDF",hash:"SHA-256",salt:encoder.encode("xiao-provider-salt:v1:"+tenantId),info:encoder.encode("xiao/provider-api-token/v1/"+tenantId+"/"+providerId)},
-    root,{name:"AES-GCM",length:256},false,["encrypt","decrypt"]
-  );
-}
-async function seal(plain, root, tenant, provider, version=1) {
-  const key=await derive(root,tenant,provider), nonce=cryptoApi.getRandomValues(new Uint8Array(12));
-  const aad=encoder.encode("xiao-provider-token:v1:"+tenant+":"+provider+":"+version);
-  const sealed=new Uint8Array(await cryptoApi.subtle.encrypt({name:"AES-GCM",iv:nonce,additionalData:aad,tagLength:128},key,encoder.encode(plain)));
-  return {ciphertext:sealed.slice(0,-16),nonce,tag:sealed.slice(-16),version};
-}
-async function open(envelope, root, tenant, provider) {
-  const key=await derive(root,tenant,provider);
-  const aad=encoder.encode("xiao-provider-token:v1:"+tenant+":"+provider+":"+envelope.version);
-  const data=new Uint8Array([...envelope.ciphertext,...envelope.tag]);
-  return decoder.decode(await cryptoApi.subtle.decrypt({name:"AES-GCM",iv:envelope.nonce,additionalData:aad,tagLength:128},key,data));
-}
-
-test("AES-256-GCM provider token round-trip", async () => {
-  const root="11".repeat(32), envelope=await seal("provider-secret-value",root,"seller_001","provider-a");
-  assert.equal(await open(envelope,root,"seller_001","provider-a"),"provider-secret-value");
+test("provider token AES-256-GCM round-trip uses production implementation", async () => {
+  const envelope = await encryptTenantSecret("provider-secret-value", root, "seller_001", "provider-a");
+  assert.equal(await decryptTenantSecret(envelope, root, "seller_001", "provider-a"), "provider-secret-value");
+  assert.equal(envelope.nonce.length > 0, true);
+  assert.equal(envelope.tag.length > 0, true);
 });
-test("tenant/provider AAD prevents cross-tenant decryption", async () => {
-  const root="22".repeat(32), envelope=await seal("provider-secret-value",root,"seller_001","provider-a");
-  await assert.rejects(open(envelope,root,"seller_002","provider-a"));
-  await assert.rejects(open(envelope,root,"seller_001","provider-b"));
+
+test("provider token AAD prevents cross-tenant and cross-provider decryption", async () => {
+  const envelope = await encryptTenantSecret("provider-secret-value", root, "seller_001", "provider-a");
+  await assert.rejects(decryptTenantSecret(envelope, root, "seller_002", "provider-a"));
+  await assert.rejects(decryptTenantSecret(envelope, root, "seller_001", "provider-b"));
 });
-test("AES-GCM authentication rejects ciphertext tampering", async () => {
-  const root="33".repeat(32), envelope=await seal("provider-secret-value",root,"seller_001","provider-a");
-  envelope.ciphertext[0]^=1;
-  await assert.rejects(open(envelope,root,"seller_001","provider-a"));
+
+test("provider ciphertext tampering is rejected", async () => {
+  const envelope = await encryptTenantSecret("provider-secret-value", root, "seller_001", "provider-a");
+  const bytes = Uint8Array.from(atob(envelope.ciphertext), c => c.charCodeAt(0));
+  bytes[0] ^= 1;
+  const tampered = {...envelope, ciphertext:btoa(String.fromCharCode(...bytes))};
+  await assert.rejects(decryptTenantSecret(tampered, root, "seller_001", "provider-a"));
+});
+
+test("Seller Admin credential uses separate-key AES-GCM and admin-bound AAD", async () => {
+  const envelope = await encryptAdminCredential("seller-admin-hmac", adminKey, "seller_001", "admin-1");
+  assert.equal(await decryptAdminCredential(envelope, adminKey, "seller_001", "admin-1"), "seller-admin-hmac");
+  await assert.rejects(decryptAdminCredential(envelope, adminKey, "seller_002", "admin-1"));
+  await assert.rejects(decryptAdminCredential(envelope, adminKey, "seller_001", "admin-2"));
+});
+
+test("voucher recovery encryption authenticates its idempotency AAD", async () => {
+  const envelope = await encryptRecoveryPayload("voucher-recovery-payload", recoveryKey, "idem-1:request-hash");
+  assert.equal(await decryptRecoveryPayload(envelope, recoveryKey, "idem-1:request-hash"), "voucher-recovery-payload");
+  await assert.rejects(decryptRecoveryPayload(envelope, recoveryKey, "idem-2:request-hash"));
 });

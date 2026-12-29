@@ -29,7 +29,7 @@ jobs:
           node-version: "22"
 
       - name: Install temporary TypeScript checker and Cloudflare Worker types
-        run: npm install --no-save --no-package-lock typescript @cloudflare/workers-types
+        run: npm install --no-save --no-package-lock typescript @cloudflare/workers-types tsx
         working-directory: cloudflare-worker
 
       - name: Type-check Worker source
@@ -43,4 +43,4 @@ jobs:
         run: python3 cloudflare-worker/test/multitenant_smoke.py
 
       - name: Run provider encryption contract tests
-        run: node --test cloudflare-worker/test/crypto_contract.test.mjs
+        run: npx tsx --test cloudflare-worker/test/crypto_contract.test.mjs
