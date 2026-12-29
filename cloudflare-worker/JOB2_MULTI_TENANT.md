@@ -25,11 +25,13 @@ Provider Base URLs must use HTTPS and their hostname must exactly match an entry
 - Packages, vouchers and buyers: tenant-scoped package sync, voucher issue/list, buyer list, and one-time migration-code issue at `POST /v2/admin/tenants/:tenantId/vouchers/:voucherId/migration-code`.
 - Buyer routes: `POST /v2/vouchers/activate`, `POST /v2/vouchers/refresh`, `POST /v2/vouchers/migrate`, `GET /v2/client/config`, `GET /v2/models`, and `POST /v2/chat/completions`.
 - Migration codes are one-time and expire after 15 minutes. Issuing a new code invalidates earlier unused codes for that voucher. Migrating a device rebinds the voucher and revokes prior sessions.
+- Package synchronization deactivates omitted legacy packages instead of deleting them. Referenced package rows cannot be deleted or moved to another tenant.
 ## D1 migrations
 Apply in order to a backed-up staging database:
 1. Existing baseline schema from `schema.sql`.
 2. `migrations/0003_multi_tenant.sql`.
 3. `migrations/0004_tenant_buyers.sql`.
+4. `migrations/0005_tenant_immutability_and_package_safety.sql`.
 
 Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
 

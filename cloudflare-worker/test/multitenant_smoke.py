@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "schema.sql"
 MIGRATION = ROOT / "migrations" / "0003_multi_tenant.sql"
 BUYER_MIGRATION = ROOT / "migrations" / "0004_tenant_buyers.sql"
+HARDENING_MIGRATION = ROOT / "migrations" / "0005_tenant_immutability_and_package_safety.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -41,6 +42,7 @@ def run() -> None:
     )
     db.executescript(MIGRATION.read_text(encoding="utf-8"))
     db.executescript(BUYER_MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(HARDENING_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
@@ -49,6 +51,15 @@ def run() -> None:
     assert db.execute("SELECT buyer_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "legacy-user"
     assert db.execute("SELECT username FROM buyer_accounts WHERE tenant_id='seller_001' AND buyer_id='legacy-user'").fetchone()[0] == "legacy-user"
     assert db.execute("SELECT expires_at_utc_ms FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == now + 30 * 86_400_000
+
+    # Tenant ownership cannot be rewritten after the initial migration backfill.
+    expect_integrity_error(db, "UPDATE vouchers SET tenant_id='seller_002' WHERE id='legacy-voucher'", ())
+    expect_integrity_error(db, "UPDATE sessions SET tenant_id='seller_002' WHERE session_hash='legacy-session'", ())
+    expect_integrity_error(db, "UPDATE voucher_packages SET tenant_id='seller_002' WHERE id='legacy-pkg'", ())
+    # Historical package rows remain protected while referenced; deactivation is safe.
+    expect_integrity_error(db, "DELETE FROM voucher_packages WHERE id='legacy-pkg'", ())
+    db.execute("UPDATE voucher_packages SET is_active=0 WHERE tenant_id='seller_001' AND id='legacy-pkg'")
+    assert db.execute("SELECT is_active FROM voucher_packages WHERE id='legacy-pkg'").fetchone()[0] == 0
 
     db.execute(
         "INSERT INTO tenants(tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms) VALUES('seller_002','seller-two','Seller Two','active',?,?)",
