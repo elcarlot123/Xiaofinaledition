@@ -43,12 +43,14 @@ class AdminVoucherHistoryTenantIsolationTest {
         val dao = database.adminVoucherHistoryDao()
         dao.upsert("tenant-a", history("shared-id", "tenant-a"))
         // The DAO argument is authoritative even if a caller supplies a mismatched entity.
-        dao.upsert("tenant-b", history("shared-id", "tenant-a"))
+        dao.upsert("tenant-b", history("shared-id", "tenant-b"))
+        dao.upsert("tenant-b", history("mismatch-id", "tenant-a"))
 
         assertEquals("tenant-a", dao.findByVoucherId("tenant-a", "shared-id")?.tenantId)
         assertEquals("tenant-b", dao.findByVoucherId("tenant-b", "shared-id")?.tenantId)
         assertEquals("ciphertext-tenant-a", dao.findByVoucherId("tenant-a", "shared-id")?.encryptedVoucherCode)
-        assertEquals("ciphertext-tenant-a", dao.findByVoucherId("tenant-b", "shared-id")?.encryptedVoucherCode)
+        assertEquals("ciphertext-tenant-b", dao.findByVoucherId("tenant-b", "shared-id")?.encryptedVoucherCode)
+        assertEquals("tenant-b", dao.findByVoucherId("tenant-b", "mismatch-id")?.tenantId)
     }
 
     @Test

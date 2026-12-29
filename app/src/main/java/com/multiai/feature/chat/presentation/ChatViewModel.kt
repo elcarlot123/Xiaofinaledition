@@ -160,6 +160,7 @@ class ChatViewModel(
         .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
         .distinctUntilChanged()
         .onEach { clearAdminVoucherCodeFromMemory() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LEGACY_ADMIN_TENANT_ID)
 
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
         currentAdminTenantId
