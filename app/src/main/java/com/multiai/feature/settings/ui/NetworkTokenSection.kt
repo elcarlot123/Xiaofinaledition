@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.common.security.SecretRedactor
+import com.multiai.core.database.entity.AdminVoucherHistoryEntity
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
@@ -101,6 +102,11 @@ fun NetworkTokenSection(
     onCreateAdminVoucher: (username: String, packageId: String) -> Unit = { _, _ -> },
     onRetryAdminVoucher: () -> Unit = {},
     onResetAdminVoucher: () -> Unit = {},
+    adminVoucherHistory: List<AdminVoucherHistoryEntity> = emptyList(),
+    revealedVoucherCodes: Map<String, String> = emptyMap(),
+    onRevealVoucherCode: (String) -> Unit = {},
+    onHideVoucherCode: (String) -> Unit = {},
+    onDeleteVoucherHistoryEntry: (String) -> Unit = {},
 ) {
     BackHandler { onBack() }
 
@@ -370,6 +376,15 @@ fun NetworkTokenSection(
                     onCreateVoucher = onCreateAdminVoucher,
                     onRetry = onRetryAdminVoucher,
                     onReset = onResetAdminVoucher,
+                )
+
+                AdminVoucherHistorySection(
+                    entries = adminVoucherHistory,
+                    revealedCodes = revealedVoucherCodes,
+                    hasAdminProof = hasAdminProof,
+                    onRevealCode = onRevealVoucherCode,
+                    onHideCode = onHideVoucherCode,
+                    onDeleteEntry = onDeleteVoucherHistoryEntry,
                 )
 
                 // Security posture summary
