@@ -352,7 +352,12 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     const b = await bodyJson<{packages?:Array<any>}>(req);
     if (!b?.packages || !Array.isArray(b.packages) || b.packages.length>50) return reply({error:"invalid_packages"},400,cors);
-    const statements: D1PreparedStatement[]=[];
+    // PUT is a full tenant-local sync: omitted packages are deactivated, never deleted.
+    // Keep the operation atomic with the incoming upserts so a failed sync cannot hide packages.
+    const statements: D1PreparedStatement[]=[
+      env.DB.prepare("UPDATE voucher_packages SET is_active=0,updated_at_utc_ms=?1 WHERE tenant_id=?2")
+        .bind(now,tenantId),
+    ];
     for (const p of b.packages) {
       const id=typeof p.id==="string"?p.id.trim():"", name=typeof p.name==="string"?p.name.trim():"";
       const days=Number(p.duration_days), price=Number(p.price_idr), currency=String(p.currency??"IDR").toUpperCase();
