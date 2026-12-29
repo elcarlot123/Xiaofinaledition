@@ -57,8 +57,11 @@ import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
 import com.multiai.core.network.model.AdminChallengeResponse
+import com.multiai.core.network.model.TenantAdminChallengeResponse
 import com.multiai.core.security.auth.AdminGateVerifier
 import com.multiai.feature.chat.presentation.AdminVoucherCreationState
+import com.multiai.feature.chat.presentation.TenantProviderAdminUiState
+import com.multiai.core.network.model.TenantDiscoveredModelDto
 
 /**
  * Admin Settings screen — Relay Endpoint Override, Voucher Package Catalog & Logout Control.
@@ -107,6 +110,18 @@ fun NetworkTokenSection(
     onRevealVoucherCode: (String) -> Unit = {},
     onHideVoucherCode: (String) -> Unit = {},
     onDeleteVoucherHistoryEntry: (String) -> Unit = {},
+    tenantAdminTenantId: String? = null,
+    tenantAdminProofToken: String? = null,
+    tenantProviderAdminState: TenantProviderAdminUiState = TenantProviderAdminUiState(),
+    onRequestTenantAdminChallenge: (suspend (String, String) -> AppResult<TenantAdminChallengeResponse>)? = null,
+    onVerifyTenantAdminChallenge: (suspend (String, TenantAdminChallengeResponse, String) -> AppResult<Unit>)? = null,
+    onRefreshTenantProviderSettings: () -> Unit = {},
+    onCreateTenantProvider: (String, String, String) -> Unit = { _, _, _ -> },
+    onUpdateTenantProvider: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onDeleteTenantProvider: (String) -> Unit = {},
+    onTestTenantProvider: (String) -> Unit = {},
+    onDiscoverTenantModels: (String) -> Unit = {},
+    onSaveTenantModel: (String, String, TenantDiscoveredModelDto, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     BackHandler { onBack() }
 
@@ -386,6 +401,23 @@ fun NetworkTokenSection(
                     onHideCode = onHideVoucherCode,
                     onDeleteEntry = onDeleteVoucherHistoryEntry,
                 )
+
+                if (onRequestTenantAdminChallenge != null && onVerifyTenantAdminChallenge != null) {
+                    TenantProviderSettingsSection(
+                        adminTenantId = tenantAdminTenantId,
+                        adminProofToken = tenantAdminProofToken,
+                        state = tenantProviderAdminState,
+                        onRequestChallenge = onRequestTenantAdminChallenge,
+                        onVerifyChallenge = onVerifyTenantAdminChallenge,
+                        onRefresh = onRefreshTenantProviderSettings,
+                        onCreateProvider = onCreateTenantProvider,
+                        onUpdateProvider = onUpdateTenantProvider,
+                        onDeleteProvider = onDeleteTenantProvider,
+                        onTestProvider = onTestTenantProvider,
+                        onDiscoverModels = onDiscoverTenantModels,
+                        onSaveModel = onSaveTenantModel,
+                    )
+                }
 
                 // Security posture summary
                 Surface(
