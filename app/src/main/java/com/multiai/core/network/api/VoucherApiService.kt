@@ -37,6 +37,8 @@ import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
 import com.multiai.core.network.model.TenantVoucherPackagesMutationResponse
 import com.multiai.core.network.model.TenantVouchersResponse
 import com.multiai.core.network.model.TenantVoucherRefreshResponse
+import com.multiai.core.network.model.TenantVoucherRenewRequest
+import com.multiai.core.network.model.TenantVoucherRenewResponse
 
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -181,6 +183,12 @@ interface VoucherApiService {
         @Header("Idempotency-Key") idempotencyKey: String,
         @Body request: CreateAdminVoucherRequest,
     ): CreateAdminVoucherResponse
+
+    @POST
+    suspend fun renewTenantVoucher(
+        @Url endpointUrl: String,
+        @Body request: TenantVoucherRenewRequest,
+    ): TenantVoucherRenewResponse
 
     @POST
     suspend fun refreshTenantVoucherSession(
