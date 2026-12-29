@@ -85,7 +85,7 @@ async function audit(
 ): Promise<void> {
   await db
     .prepare(
-      "INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+      "INSERT INTO audit_logs (id, tenant_id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'seller_001', ?2, ?3, ?4, ?5)",
     )
     .bind(crypto.randomUUID(), eventType, shortFingerprint(deviceHash), detail, nowMs)
     .run();
