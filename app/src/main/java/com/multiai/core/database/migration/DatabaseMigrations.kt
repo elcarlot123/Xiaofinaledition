@@ -113,5 +113,53 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    /**
+     * Migrates schema v5 -> v6:
+     * - Rebuilds the local package catalog with tenant-local composite identity.
+     * - Preserves every existing row under the legacy seller_001 tenant.
+     */
+    val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `voucher_packages_tenant_scoped` (
+                    `tenant_id` TEXT NOT NULL DEFAULT 'seller_001',
+                    `id` TEXT NOT NULL,
+                    `name` TEXT NOT NULL,
+                    `duration_days` INTEGER NOT NULL,
+                    `price_idr` INTEGER NOT NULL,
+                    `currency` TEXT NOT NULL DEFAULT 'IDR',
+                    `quota_note` TEXT NOT NULL,
+                    `is_active` INTEGER NOT NULL DEFAULT 1,
+                    `sort_order` INTEGER NOT NULL DEFAULT 0,
+                    `updated_at_utc_ms` INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(`tenant_id`, `id`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO `voucher_packages_tenant_scoped`
+                    (`tenant_id`, `id`, `name`, `duration_days`, `price_idr`,
+                     `currency`, `quota_note`, `is_active`, `sort_order`, `updated_at_utc_ms`)
+                SELECT 'seller_001', `id`, `name`, `duration_days`, `price_idr`,
+                       `currency`, `quota_note`, `is_active`, `sort_order`, `updated_at_utc_ms`
+                FROM `voucher_packages`
+                """.trimIndent(),
+            )
+            db.execSQL("DROP TABLE `voucher_packages`")
+            db.execSQL("ALTER TABLE `voucher_packages_tenant_scoped` RENAME TO `voucher_packages`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_voucher_packages_tenant_id_is_active_sort_order` ON `voucher_packages` (`tenant_id`, `is_active`, `sort_order`)",
+            )
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(
+        MIGRATION_1_2,
+        MIGRATION_2_3,
+        MIGRATION_3_4,
+        MIGRATION_4_5,
+        MIGRATION_5_6,
+    )
 }
