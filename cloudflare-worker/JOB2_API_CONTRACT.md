@@ -134,7 +134,7 @@ Package PUT request:
   }]
 }
 ```
-Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Legacy package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
+Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Package IDs are unique within a tenant, not globally; different sellers may both use IDs such as `basic` and `premium`. Package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
 
 Voucher generation:
 - Header: `Idempotency-Key` (16–64 characters: letters, digits, dot, underscore, hyphen).
@@ -194,7 +194,7 @@ The response is a streaming `text/event-stream`. The public model ID is resolved
 | `tenant_providers` | `tenant_id, provider_id` PK | Encrypted provider token and provider URL |
 | `tenant_models` | `tenant_id, public_model_id` PK | Model mapping; composite FK to same-tenant provider |
 | `buyer_accounts` | `tenant_id, buyer_id` PK | Tenant-local buyer identity |
-| `voucher_packages` | `tenant_id` indexed with package ID | Tenant-local packages |
+| `voucher_packages` | `tenant_id, id` composite PK | Tenant-local packages; package IDs may repeat across sellers |
 | `vouchers` | `tenant_id` | Voucher ownership, buyer, package and one-device binding |
 | `sessions` | `tenant_id` | Buyer session linked to same-tenant voucher |
 | `voucher_idempotency` | `tenant_id` | Tenant-scoped voucher generation replay protection |
