@@ -46,7 +46,7 @@ From the repository root:
 - `npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types cloudflare-worker/src/index.ts cloudflare-worker/src/tenant.ts cloudflare-worker/src/crypto.ts`
 - `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-check --config cloudflare-worker/wrangler.toml`
 
-The dry-run bundles the Worker only; it is not a deployment. CI runs the type-check, dry-run bundle, D1-compatible migration/isolation test, and cryptographic contract tests.
+The dry-run bundles the Worker only; it is not a deployment. Use `wrangler.staging.toml` for the isolated staging D1 database; it is separate from the production `wrangler.toml`. The staging config intentionally contains no production secrets or provider host allowlist. Configure independent staging secrets and an approved provider hostname before any staging deployment. CI dry-runs both production and staging configs without deploying, then runs the type-check, D1-compatible migration/isolation test, cryptographic contract tests and tenant route contract tests.
 
 ## Safety boundary
 The JOB 2 feature branch is not deployed. Production D1 is not migrated. The Android APK and UI are unchanged. No merge to `main` is performed by this work.
