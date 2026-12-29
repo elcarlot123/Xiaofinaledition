@@ -261,6 +261,15 @@ export default {
     const now = Date.now();
     const deviceHash = req.headers.get("X-Device-ID") ?? "";
 
+    if (req.method === "GET" && url.pathname === "/healthz") {
+      try {
+        await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+        return json({ ok: true, d1: "ok" }, 200, { ...cors, "Cache-Control": "no-store" });
+      } catch {
+        return json({ ok: false, d1: "unavailable" }, 503, { ...cors, "Cache-Control": "no-store" });
+      }
+    }
+
     const tenantResponse = await handleTenantRoutes(req, env, cors, now);
     if (tenantResponse) return tenantResponse;
 

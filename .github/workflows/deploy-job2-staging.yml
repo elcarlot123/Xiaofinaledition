@@ -1,0 +1,42 @@
+name: Deploy JOB2 staging Worker
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-job2-staging-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify isolated staging configuration
+        shell: bash
+        run: |
+          test -f cloudflare-worker/wrangler.staging.toml
+          grep -q 'name = "xiao-api-pro-relay-job2-staging"' cloudflare-worker/wrangler.staging.toml
+          grep -q 'database_name = "xiaoapipro-job2-staging"' cloudflare-worker/wrangler.staging.toml
+          grep -q 'database_id = "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"' cloudflare-worker/wrangler.staging.toml
+          ! grep -q 'ee57f483-c436-42a6-8535-6df5287908ef' cloudflare-worker/wrangler.staging.toml
+          ! grep -q 'xiaoapipro"' cloudflare-worker/wrangler.staging.toml
+
+      - name: Deploy isolated staging Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: cloudflare-worker
+          command: deploy --config wrangler.staging.toml
+
+      - name: Verify staging Worker and D1 binding
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
