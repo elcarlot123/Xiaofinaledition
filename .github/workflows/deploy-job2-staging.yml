@@ -1,15 +1,14 @@
 name: Deploy JOB2 staging Worker
 
 on:
-  push:
-    branches:
-      - feature/job2-multi-tenant-implementation
-    paths:
-      - "cloudflare-worker/src/**"
-      - "cloudflare-worker/wrangler.staging.toml"
-      - "cloudflare-worker/test/d1_concurrent_activation_live.mjs"
-      - ".github/workflows/deploy-job2-staging.yml"
   workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "JOB2 source branch (fixed to the reviewed implementation branch)"
+        required: true
+        type: choice
+        options:
+          - feature/job2-multi-tenant-implementation
 
 permissions:
   contents: read
@@ -22,36 +21,103 @@ jobs:
   deploy-staging:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout workflow definition
         uses: actions/checkout@v4
 
-      - name: Verify isolated staging configuration
+      - name: Checkout JOB2 source separately
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_branch }}
+          path: job2-source
+
+      - name: Verify source branch and isolated staging configuration
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
         shell: bash
         run: |
-          test -f cloudflare-worker/wrangler.staging.toml
-          grep -q 'name = "xiao-api-pro-relay-job2-staging"' cloudflare-worker/wrangler.staging.toml
-          grep -q 'database_name = "xiaoapipro-job2-staging"' cloudflare-worker/wrangler.staging.toml
-          grep -q 'database_id = "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"' cloudflare-worker/wrangler.staging.toml
-          ! grep -q 'ee57f483-c436-42a6-8535-6df5287908ef' cloudflare-worker/wrangler.staging.toml
-          ! grep -q 'xiaoapipro"' cloudflare-worker/wrangler.staging.toml
+          set -euo pipefail
+          test "$SOURCE_BRANCH" = "feature/job2-multi-tenant-implementation"
+          test -f job2-source/cloudflare-worker/src/index.ts
+          test -f job2-source/cloudflare-worker/test/d1_concurrent_activation_live.mjs
+          python3 - <<'PY'
+          import pathlib
+          import tomllib
 
-      - name: Deploy isolated staging Worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: cloudflare-worker
-          command: deploy --config wrangler.staging.toml
+          path = pathlib.Path("job2-source/cloudflare-worker/wrangler.staging.toml")
+          config = tomllib.loads(path.read_text())
+          assert config.get("name") == "xiao-api-pro-relay-job2-staging"
+          databases = config.get("d1_databases", [])
+          assert len(databases) == 1, "staging must bind exactly one D1 database"
+          assert databases[0].get("binding") == "DB"
+          assert databases[0].get("database_name") == "xiaoapipro-job2-staging"
+          assert databases[0].get("database_id") == "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"
+          assert databases[0].get("database_id") != "ee57f483-c436-42a6-8535-6df5287908ef"
+          assert config.get("name") != "xiao-api-pro-relay"
+          variables = config.get("vars", {})
+          assert variables.get("PROVIDER_HOST_ALLOWLIST") == "api.zephrouter.com"
+          assert "triggers" not in config, "staging must not inherit production cron triggers"
+          print("PASS: staging Worker/D1 identity, provider allowlist, and no production cron")
+          PY
 
-      - name: Verify staging Worker and D1 binding
+      - name: Verify existing staging health endpoint
         shell: bash
         run: |
           curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
       - name: Run concurrent activation against real staging D1
+        working-directory: job2-source
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
         run: node cloudflare-worker/test/d1_concurrent_activation_live.mjs
+
+      - name: Verify required staging-only Worker secrets exist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          response="$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
+          jq -e '.success == true' <<< "$response" >/dev/null
+          required=(
+            ADMIN_HMAC_SECRET
+            SESSION_SIGNING_SECRET
+            VOUCHER_PEPPER
+            VOUCHER_RECOVERY_KEY
+            PROVIDER_ENCRYPTION_ROOT
+            ADMIN_CREDENTIAL_ENCRYPTION_KEY
+            ZEPHROUTER_API_KEY
+          )
+          missing=()
+          for name in "${required[@]}"; do
+            if ! jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
+              missing+=("$name")
+            fi
+          done
+          if (("${#missing[@]}" > 0)); then
+            printf 'BLOCKED: missing staging Worker secret names: %s\n' "${missing[*]}"
+            echo "No deployment was attempted. Add independent staging values; do not copy production secret values."
+            exit 1
+          fi
+          echo "PASS: all required staging Worker secret names are present (values were not read)."
+
+      - name: Deploy isolated staging Worker only
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: job2-source/cloudflare-worker
+          command: deploy --config wrangler.staging.toml
+
+      - name: Verify deployed staging Worker and D1 binding
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
