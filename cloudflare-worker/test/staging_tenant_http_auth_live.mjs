@@ -57,8 +57,10 @@ for (let attempt = 0; attempt < 12; attempt++) {
 }
 
 const fixtures = [];
-async function seedTenant(tenantId) {
+async function seedTenant() {
   const suffix = randomUUID();
+  const tenantId = `job2-http-tenant-${suffix}`;
+  const slug = tenantId;
   const buyerId = `job2-http-${suffix}`;
   const voucherId = `job2-http-voucher-${suffix}`;
   const deviceHash = randomBytes(32).toString("hex");
@@ -66,7 +68,13 @@ async function seedTenant(tenantId) {
   const sessionHash = hash(`${signingSecret}:${token}`);
   const now = Date.now();
   const expiry = now + 60 * 60 * 1000;
+  const fixture = { tenantId, slug, buyerId, voucherId, deviceHash, token };
+  fixtures.push(fixture);
 
+  await query(
+    "INSERT INTO tenants (tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,'active',?4,?4)",
+    [tenantId, slug, "JOB2 HTTP authorization test", now],
+  );
   await query(
     "INSERT INTO buyer_accounts (tenant_id,buyer_id,username,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?2,?3,?3)",
     [tenantId, buyerId, now],
@@ -79,8 +87,6 @@ async function seedTenant(tenantId) {
     "INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) VALUES (?1,?2,?3,?4,?5,0,?6)",
     [sessionHash, tenantId, voucherId, deviceHash, expiry, now],
   );
-  const fixture = { tenantId, buyerId, voucherId, deviceHash, token };
-  fixtures.push(fixture);
   return fixture;
 }
 
@@ -95,25 +101,25 @@ async function clientConfig(fixture, requestedTenant) {
 }
 
 try {
-  const tenantA = await seedTenant("job2-tenant-a");
-  const tenantB = await seedTenant("job2-tenant-b");
+  const tenantA = await seedTenant();
+  const tenantB = await seedTenant();
 
-  const responseA = await clientConfig(tenantA, "job2-tenant-a");
+  const responseA = await clientConfig(tenantA, tenantA.tenantId);
   const bodyA = await responseA.json();
   assert.equal(responseA.status, 200, "Tenant A should access its own client config");
-  assert.equal(bodyA.tenant?.slug, "job2-tenant-a");
+  assert.equal(bodyA.tenant?.slug, tenantA.slug);
 
-  const responseB = await clientConfig(tenantB, "job2-tenant-b");
+  const responseB = await clientConfig(tenantB, tenantB.tenantId);
   const bodyB = await responseB.json();
   assert.equal(responseB.status, 200, "Tenant B should access its own client config");
-  assert.equal(bodyB.tenant?.slug, "job2-tenant-b");
+  assert.equal(bodyB.tenant?.slug, tenantB.slug);
 
-  const crossTenant = await clientConfig(tenantA, "job2-tenant-b");
+  const crossTenant = await clientConfig(tenantA, tenantB.tenantId);
   const crossBody = await crossTenant.json();
   assert.equal(crossTenant.status, 200, "Tenant A's authenticated request remains scoped to Tenant A");
   assert.equal(crossBody.tenant?.slug, "job2-tenant-a", "Tenant A token must not switch context to Tenant B");
 
-  const wrongDevice = await fetch(`${workerUrl}/v2/client/config?tenant_id=job2-tenant-a`, {
+  const wrongDevice = await fetch(`${workerUrl}/v2/client/config?tenant_id=${encodeURIComponent(tenantA.tenantId)}`, {
     headers: {
       Authorization: `Bearer ${tenantA.token}`,
       "X-Device-ID": tenantB.deviceHash,
@@ -122,7 +128,7 @@ try {
   });
   assert.equal(wrongDevice.status, 401, "A session must not be usable with another device");
 
-  const unauthenticated = await fetch(`${workerUrl}/v2/client/config?tenant_id=job2-tenant-a`, { cache: "no-store" });
+  const unauthenticated = await fetch(`${workerUrl}/v2/client/config?tenant_id=${encodeURIComponent(tenantA.tenantId)}`, { cache: "no-store" });
   assert.equal(unauthenticated.status, 401, "Unauthenticated requests must be rejected");
 
   console.log(JSON.stringify({
@@ -141,6 +147,10 @@ try {
     await query(
       "DELETE FROM buyer_accounts WHERE tenant_id=?1 AND buyer_id=?2 AND NOT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id=?1 AND buyer_id=?2)",
       [fixture.tenantId, fixture.buyerId],
+    ).catch(() => {});
+    await query(
+      "DELETE FROM tenants WHERE tenant_id=?1 AND NOT EXISTS (SELECT 1 FROM buyer_accounts WHERE tenant_id=?1) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id=?1)",
+      [fixture.tenantId],
     ).catch(() => {});
   }
 }
