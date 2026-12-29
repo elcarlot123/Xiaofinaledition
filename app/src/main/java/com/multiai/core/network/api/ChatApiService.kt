@@ -7,6 +7,7 @@ import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.Streaming
 import retrofit2.http.Url
+import retrofit2.Response
 
 /**
  * Relay-first streaming chat API contract (Option 2B).
@@ -28,4 +29,11 @@ interface ChatApiService {
         @Header("X-Requested-Model") requestedModel: String,
         @Body request: RelayChatRequest,
     ): ResponseBody
+
+    @Streaming
+    @POST
+    suspend fun streamTenantChatCompletion(
+        @Url tenantChatEndpointUrl: String,
+        @Body request: RelayChatRequest,
+    ): Response<ResponseBody>
 }

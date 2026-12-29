@@ -87,6 +87,7 @@ import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
 import com.multiai.core.designsystem.theme.ThemePresetLoader
 import com.multiai.core.security.storage.EncryptedSessionStore
+import com.multiai.core.network.model.TenantPublicModelDto
 import com.multiai.feature.settings.ui.PeanutAdminTrigger
 import com.multiai.feature.voucher.ui.VoucherUtcWarningBanner
 import kotlinx.coroutines.delay
@@ -123,6 +124,7 @@ fun ChatScreen(
     onOpenPackageCatalog: () -> Unit,
     onOpenVoucher: () -> Unit,
     onOpenAdminGate: () -> Unit,
+    tenantModels: List<TenantPublicModelDto> = emptyList(),
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -521,7 +523,8 @@ fun ChatScreen(
                                         )
                                     }
                                     Text(
-                                        text = AvailableRelayModels.firstOrNull { it.id == session.selectedModelId }?.label ?: session.selectedModelId,
+                                        text = tenantModels.firstOrNull { it.publicModelId == session.selectedModelId }?.displayName
+                                            ?: session.selectedModelId.ifBlank { "Provider belum dikonfigurasi" },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -683,6 +686,7 @@ fun ChatScreen(
     if (showModelSheet) {
         ModelSelectorSheet(
             selectedModelId = session.selectedModelId,
+            models = tenantModels,
             onSelectModel = onSelectModel,
             onDismiss = { showModelSheet = false },
         )
