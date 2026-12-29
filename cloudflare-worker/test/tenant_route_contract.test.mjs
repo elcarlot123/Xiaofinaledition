@@ -134,6 +134,8 @@ test("Tenant package PUT deactivates omitted packages within a tenant-scoped bat
     body:JSON.stringify({packages:[]}),
   }),env(db),cors,now);
   assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.saved,0);
   assert.equal(batchCalls.length,1);
   assert.match(batchCalls[0][0].sql,/UPDATE voucher_packages SET is_active=0,updated_at_utc_ms=\?1 WHERE tenant_id=\?2/);
   assert.deepEqual(batchCalls[0][0].args,[now,"seller_001"]);
