@@ -472,6 +472,88 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 adminProofToken: String,
             ) = error("unused")
+
+            override suspend fun requestTenantAdminChallenge(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantAdminChallengeRequest,
+            ) = error("unused")
+
+            override suspend fun verifyTenantAdmin(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantAdminVerifyRequest,
+            ) = error("unused")
+
+            override suspend fun validateTenantAdminSession(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun revokeTenantAdminSession(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun getTenantProviders(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun createTenantProvider(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantProviderMutationRequest,
+            ) = error("unused")
+
+            override suspend fun updateTenantProvider(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantProviderMutationRequest,
+            ) = error("unused")
+
+            override suspend fun deleteTenantProvider(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun testTenantProvider(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun discoverTenantProviderModels(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun getTenantModels(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun saveTenantModels(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantModelsMutationRequest,
+            ) = error("unused")
+
+            override suspend fun getTenantBuyerConfig(
+                endpointUrl: String,
+            ) = error("unused")
+
+            override suspend fun validateTenantAdminSessionV2(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun activateVoucherV2(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantActivateVoucherRequest,
+            ) = error("unused")
+
+            override suspend fun migrateDeviceV2(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantMigrateVoucherRequest,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
