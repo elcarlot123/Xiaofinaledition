@@ -107,3 +107,20 @@ Live D1 checks:
 - All JOB 2 code changes are on `feature/job2-multi-tenant-implementation`.
 - `main` remains unchanged; branch is ahead of `main` and not behind.
 - No merge, production migration, production deployment, production secret change, or Android modification was performed.
+
+
+## Follow-up verification — 2026-12-29
+
+The earlier CI failure caused by Worker default-export interop in `test/legacy_migration_contract.test.mjs` was corrected by importing the module namespace and resolving its `default` export explicitly. This keeps the test compatible with the TSX module shape used by the CI runner.
+
+- Fix commit: `1f6ead45c9edd486cc92414f05351b6f85d3ccb3`
+- Legacy migration contract: 2/2 passed.
+- Tenant route contract: 8/8 passed.
+- Provider URL contract: 6/6 passed.
+- Multi-tenant migration/isolation smoke test: passed.
+- TypeScript check: passed.
+- Production-config Wrangler dry-run: passed; no deployment.
+- Staging-config Wrangler dry-run: passed; no deployment.
+- Successful CI runs on the fix commit: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52463073887 and https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52463081748.
+
+The failed runs on the preceding commit are historical and are superseded by the successful runs above. The PR remains open and unmerged. This follow-up does not claim live HTTP staging integration or live ZephRouter connectivity; those remain pending the separately approved staging Worker/secrets setup described under Remaining pre-release requirements.
