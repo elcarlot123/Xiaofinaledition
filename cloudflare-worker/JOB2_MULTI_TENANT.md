@@ -36,6 +36,7 @@ Apply in order to a backed-up staging database:
 4. `migrations/0005_tenant_immutability_and_package_safety.sql`.
 5. `migrations/0006_tenant_scoped_package_ids.sql` (rebuilds `voucher_packages` with `PRIMARY KEY (tenant_id,id)`).
 6. `migrations/0007_tenant_integrity_and_idempotency.sql` (makes idempotency keys tenant-local and closes missing tenant-reference integrity gaps).
+7. `migrations/0008_tenant_model_fallback.sql` (adds optional tenant-scoped fallback model selection and DB constraints).
 
 Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
 
@@ -46,6 +47,7 @@ From the repository root:
 - `npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/provider_discovery_contract.test.mjs`
+- `npx tsx --test cloudflare-worker/test/tenant_model_selection_contract.test.mjs`
 - `npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types cloudflare-worker/src/index.ts cloudflare-worker/src/tenant.ts cloudflare-worker/src/crypto.ts`
 - `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-check --config cloudflare-worker/wrangler.toml`
 
