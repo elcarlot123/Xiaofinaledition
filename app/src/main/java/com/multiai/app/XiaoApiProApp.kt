@@ -38,6 +38,7 @@ fun XiaoApiProApp(container: AppContainer) {
                         relaySseClient = container.relaySseClient,
                         voucherApiService = container.voucherApiService,
                         voucherPackageRepository = container.voucherPackageRepository,
+                        adminVoucherHistoryDao = container.database.adminVoucherHistoryDao(),
                     ) as T
                     modelClass.isAssignableFrom(VoucherPackageCatalogViewModel::class.java) ->
                         VoucherPackageCatalogViewModel(container.voucherPackageRepository) as T
@@ -68,6 +69,8 @@ fun XiaoApiProApp(container: AppContainer) {
     val selectedPackageLabel by vm.selectedPackageLabel.collectAsStateWithLifecycle()
     val lastPackageSyncLabel by vm.lastPackageSyncLabel.collectAsStateWithLifecycle()
     val adminVoucherCreationState by vm.adminVoucherCreationState.collectAsStateWithLifecycle()
+    val adminVoucherHistory by vm.adminVoucherHistory.collectAsStateWithLifecycle()
+    val revealedVoucherCodes by vm.revealedVoucherCodes.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
@@ -204,6 +207,11 @@ fun XiaoApiProApp(container: AppContainer) {
                     onCreateAdminVoucher = vm::createAdminVoucher,
                     onRetryAdminVoucher = vm::retryAdminVoucherCreation,
                     onResetAdminVoucher = vm::resetPendingAdminVoucherCreation,
+                    adminVoucherHistory = adminVoucherHistory,
+                    revealedVoucherCodes = revealedVoucherCodes,
+                    onRevealVoucherCode = vm::revealAdminVoucherCode,
+                    onHideVoucherCode = vm::hideAdminVoucherCode,
+                    onDeleteVoucherHistoryEntry = vm::deleteAdminVoucherHistoryEntry,
                 )
             }
         }
