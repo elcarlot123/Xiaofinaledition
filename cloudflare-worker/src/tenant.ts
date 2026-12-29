@@ -465,7 +465,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const ctx = await tenantAdmin(req,env,tenantId);
     if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
     if (req.method === "GET") {
-      const rows = await env.DB.prepare("SELECT public_model_id,provider_id,display_name,is_default,is_fallback,is_active,sort_order FROM tenant_models WHERE tenant_id=?1 ORDER BY sort_order")
+      const rows = await env.DB.prepare("SELECT public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order FROM tenant_models WHERE tenant_id=?1 ORDER BY sort_order")
         .bind(tenantId).all();
       return reply({models:rows.results ?? []},200,cors);
     }
