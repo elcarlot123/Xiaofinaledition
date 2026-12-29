@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -158,6 +159,7 @@ class ChatViewModel(
     private val currentAdminTenantId = sessionStore.sessionState
         .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
         .distinctUntilChanged()
+        .onEach { clearAdminVoucherCodeFromMemory() }
 
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
         currentAdminTenantId
@@ -1289,7 +1291,8 @@ class ChatViewModel(
         val voucherId = response.voucherId.takeIf { it.isNotBlank() } ?: return false
         val encryptedCode = sessionStore.encryptAdminVoucherCode(voucherId, code) ?: return false
         adminVoucherHistoryDao.upsert(
-            AdminVoucherHistoryEntity(
+            tenantId = pending.tenantId ?: LEGACY_ADMIN_TENANT_ID,
+            entry = AdminVoucherHistoryEntity(
                 voucherId = voucherId,
                 username = response.username?.takeIf { it.isNotBlank() } ?: pending.username,
                 packageId = response.packageId?.takeIf { it.isNotBlank() } ?: pending.packageId,
