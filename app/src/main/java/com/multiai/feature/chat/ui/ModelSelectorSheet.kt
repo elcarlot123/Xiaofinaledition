@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.multiai.core.network.model.TenantPublicModelDto
 
 data class RelayModelOption(
     val id: String,
@@ -28,28 +29,12 @@ data class RelayModelOption(
     val subtitle: String,
 )
 
-val AvailableRelayModels = listOf(
-    RelayModelOption(
-        "zr/qwen3-coder-30b",
-        "Qwen3 Coder 30B",
-        "Penalaran rendah • Cepat dan efisien",
-    ),
-    RelayModelOption(
-        "zr/glm-5.3-flash",
-        "GLM 5.3 Flash",
-        "Penalaran menengah • Kedalaman seimbang",
-    ),
-    RelayModelOption(
-        "zr/deepseek-v4.1-flash",
-        "DeepSeek V4.1 Flash",
-        "Penalaran tinggi • Sangat menyeluruh",
-    ),
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelSelectorSheet(
     selectedModelId: String,
+    models: List<TenantPublicModelDto>,
     onSelectModel: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -70,15 +55,23 @@ fun ModelSelectorSheet(
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = "Pilih model sesuai kebutuhan kecepatan dan kedalaman jawaban.",
+                text = "Model ini disediakan oleh provider yang dikonfigurasi Admin untuk tenant Anda.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            AvailableRelayModels.forEach { option ->
-                val isSelected = option.id == selectedModelId
+            if (models.isEmpty()) {
+                Text(
+                    text = "Provider belum dikonfigurasi oleh Admin.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                )
+            }
+            models.forEach { option ->
+                val isSelected = option.publicModelId == selectedModelId
                 Surface(
                     onClick = {
-                        onSelectModel(option.id)
+                        onSelectModel(option.publicModelId)
                         onDismiss()
                     },
                     shape = RoundedCornerShape(14.dp),
@@ -89,7 +82,7 @@ fun ModelSelectorSheet(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("model_option_${option.id}"),
+                        .testTag("model_option_${option.publicModelId}"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
@@ -104,12 +97,12 @@ fun ModelSelectorSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = option.label,
+                                text = option.displayName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = option.subtitle,
+                                text = buildString { if (option.isDefault == 1) append("Default · "); if (option.isFallback == 1) append("Fallback · "); append(option.publicModelId) },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

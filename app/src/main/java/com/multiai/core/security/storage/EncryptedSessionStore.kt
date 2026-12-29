@@ -25,11 +25,12 @@ class EncryptedSessionStore(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var jvmFallbackKey: SecretKey? = null
 
-    data class PendingAdminRevocation(val token: String, val relayBaseUrl: String)
+    data class PendingAdminRevocation(val token: String, val relayBaseUrl: String, val tenantId: String? = null)
 
     data class SessionSnapshot(
         val sessionToken: String? = null,
         val username: String? = null,
+        val tenantId: String? = null,
         val voucherHint: String? = null,
         val expiresAtUtcMs: Long? = null,
         val relayBaseUrl: String = "",
@@ -38,6 +39,7 @@ class EncryptedSessionStore(context: Context) {
         val adminProofToken: String? = null,
         val adminProofExpiresAtUtcMs: Long? = null,
         val adminProofRelayBaseUrl: String = "",
+        val adminTenantId: String? = null,
         val adminGateLockedOut: Boolean = false,
         val compactMode: Boolean = false,
         val selectedModelId: String = DEFAULT_MODEL_ID,
@@ -143,6 +145,7 @@ class EncryptedSessionStore(context: Context) {
         return SessionSnapshot(
             sessionToken = decrypt(prefs.getString(K_SESSION_TOKEN, null)),
             username = decrypt(prefs.getString(K_USERNAME, null)),
+            tenantId = decrypt(prefs.getString(K_TENANT_ID, null)),
             voucherHint = decrypt(prefs.getString(K_VOUCHER_HINT, null)),
             expiresAtUtcMs = if (expRaw > 0L) expRaw else null,
             relayBaseUrl = decrypt(prefs.getString(K_RELAY_URL, null)).orEmpty(),
@@ -151,17 +154,14 @@ class EncryptedSessionStore(context: Context) {
             adminProofToken = decrypt(prefs.getString(K_ADMIN_PROOF_TOKEN, null)),
             adminProofExpiresAtUtcMs = prefs.getLong(K_ADMIN_PROOF_EXPIRES_UTC, -1L).takeIf { it > 0L },
             adminProofRelayBaseUrl = decrypt(prefs.getString(K_ADMIN_PROOF_RELAY_URL, null)).orEmpty(),
+            adminTenantId = decrypt(prefs.getString(K_ADMIN_TENANT_ID, null)),
             adminGateLockedOut = prefs.getBoolean(K_LOCKED_OUT, false),
             compactMode = prefs.getBoolean(K_COMPACT_MODE, false),
-            selectedModelId = when (prefs.getString(K_MODEL_ID, null)) {
-                null,
-                "",
-                "gemini-2.5-flash",
-                "gemini-2.5-pro",
-                "gpt-4o-mini",
-                "claude-3.7-sonnet" -> DEFAULT_MODEL_ID
-                else -> prefs.getString(K_MODEL_ID, DEFAULT_MODEL_ID) ?: DEFAULT_MODEL_ID
-            },
+            // Model availability is tenant-scoped and fetched from the backend.
+            // Legacy hardcoded/global model IDs are intentionally not treated as defaults.
+            selectedModelId = prefs.getString(K_MODEL_ID, null)
+                ?.takeIf { it.isNotBlank() && !it.startsWith("zr/") }
+                .orEmpty(),
             sellerWhatsAppNumber = decrypt(prefs.getString(K_SELLER_WA_NUMBER, null)).orEmpty(),
             sellerStoreLabel = decrypt(prefs.getString(K_SELLER_STORE_LABEL, null)).orEmpty(),
         )
@@ -176,10 +176,12 @@ class EncryptedSessionStore(context: Context) {
         username: String,
         voucherHint: String,
         expiresAtUtcMs: Long,
+        tenantId: String? = null,
     ) {
         prefs.edit()
             .putString(K_SESSION_TOKEN, encrypt(sessionToken))
             .putString(K_USERNAME, encrypt(username))
+            .putString(K_TENANT_ID, tenantId?.takeIf { it.isNotBlank() }?.let(::encrypt))
             .putString(K_VOUCHER_HINT, encrypt(voucherHint))
             .putLong(K_EXPIRES_UTC, expiresAtUtcMs)
             .putBoolean(K_CHAT_ENABLED, true)
@@ -210,7 +212,7 @@ class EncryptedSessionStore(context: Context) {
      * Persists only the server-issued bearer proof, encrypted with the Android Keystore AES-GCM key.
      * The relay binding prevents accidentally presenting a token to a different endpoint.
      */
-    fun saveAdminProofSession(token: String, expiresAtUtcMs: Long, relayBaseUrl: String): Boolean {
+    fun saveAdminProofSession(token: String, expiresAtUtcMs: Long, relayBaseUrl: String, tenantId: String? = null): Boolean {
         val cleanToken = token.trim()
         val cleanRelay = relayBaseUrl.trim().trimEnd('/')
         if (cleanToken.length < 32 || expiresAtUtcMs <= 0L ||
@@ -223,6 +225,7 @@ class EncryptedSessionStore(context: Context) {
             .putString(K_ADMIN_PROOF_TOKEN, encrypt(cleanToken))
             .putLong(K_ADMIN_PROOF_EXPIRES_UTC, expiresAtUtcMs)
             .putString(K_ADMIN_PROOF_RELAY_URL, encrypt(cleanRelay))
+            .putString(K_ADMIN_TENANT_ID, tenantId?.takeIf { it.isNotBlank() }?.let(::encrypt))
             .apply()
         refresh()
         return true
@@ -232,13 +235,14 @@ class EncryptedSessionStore(context: Context) {
      * Keeps a logout revocation credential separately from the active admin session.
      * This allows a later retry after offline logout without restoring admin access.
      */
-    fun savePendingAdminRevocation(token: String, relayBaseUrl: String): Boolean {
+    fun savePendingAdminRevocation(token: String, relayBaseUrl: String, tenantId: String? = null): Boolean {
         val cleanToken = token.trim()
         val cleanRelay = relayBaseUrl.trim().trimEnd('/')
         if (cleanToken.length < 32 || !SecretRedactor.isSafeRelayBaseUrl(cleanRelay)) return false
         prefs.edit()
             .putString(K_PENDING_ADMIN_REVOCATION_TOKEN, encrypt(cleanToken))
             .putString(K_PENDING_ADMIN_REVOCATION_RELAY, encrypt(cleanRelay))
+            .putString(K_PENDING_ADMIN_REVOCATION_TENANT, tenantId?.takeIf { it.isNotBlank() }?.let(::encrypt))
             .apply()
         return true
     }
@@ -248,13 +252,14 @@ class EncryptedSessionStore(context: Context) {
             ?.takeIf { it.length >= 32 } ?: return null
         val relay = decrypt(prefs.getString(K_PENDING_ADMIN_REVOCATION_RELAY, null))
             ?.takeIf { SecretRedactor.isSafeRelayBaseUrl(it) } ?: return null
-        return PendingAdminRevocation(token, relay)
+        return PendingAdminRevocation(token, relay, decrypt(prefs.getString(K_PENDING_ADMIN_REVOCATION_TENANT, null)))
     }
 
     fun clearPendingAdminRevocation() {
         prefs.edit()
             .remove(K_PENDING_ADMIN_REVOCATION_TOKEN)
             .remove(K_PENDING_ADMIN_REVOCATION_RELAY)
+            .remove(K_PENDING_ADMIN_REVOCATION_TENANT)
             .apply()
     }
 
@@ -263,6 +268,7 @@ class EncryptedSessionStore(context: Context) {
             .remove(K_ADMIN_PROOF_TOKEN)
             .remove(K_ADMIN_PROOF_EXPIRES_UTC)
             .remove(K_ADMIN_PROOF_RELAY_URL)
+            .remove(K_ADMIN_TENANT_ID)
             .apply()
         refresh()
     }
@@ -308,6 +314,7 @@ class EncryptedSessionStore(context: Context) {
         prefs.edit()
             .remove(K_SESSION_TOKEN)
             .remove(K_USERNAME)
+            .remove(K_TENANT_ID)
             .remove(K_VOUCHER_HINT)
             .remove(K_EXPIRES_UTC)
             .putBoolean(K_CHAT_ENABLED, false)
@@ -331,6 +338,7 @@ class EncryptedSessionStore(context: Context) {
 
         private const val K_SESSION_TOKEN = "enc_session_token"
         private const val K_USERNAME = "enc_username"
+        private const val K_TENANT_ID = "enc_tenant_id"
         private const val K_VOUCHER_HINT = "enc_voucher_hint"
         private const val K_EXPIRES_UTC = "expires_utc_ms"
         private const val K_RELAY_URL = "enc_relay_url"
@@ -339,12 +347,14 @@ class EncryptedSessionStore(context: Context) {
         private const val K_ADMIN_PROOF_TOKEN = "enc_admin_proof_token"
         private const val K_ADMIN_PROOF_EXPIRES_UTC = "admin_proof_expires_utc_ms"
         private const val K_ADMIN_PROOF_RELAY_URL = "enc_admin_proof_relay_url"
+        private const val K_ADMIN_TENANT_ID = "enc_admin_tenant_id"
         private const val K_PENDING_ADMIN_REVOCATION_TOKEN = "enc_pending_admin_revocation_token"
         private const val K_PENDING_ADMIN_REVOCATION_RELAY = "enc_pending_admin_revocation_relay"
+        private const val K_PENDING_ADMIN_REVOCATION_TENANT = "enc_pending_admin_revocation_tenant"
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
-        private const val DEFAULT_MODEL_ID = "zr/qwen3-coder-30b"
+        private const val DEFAULT_MODEL_ID = ""
         private const val K_SELLER_WA_NUMBER = "enc_seller_wa_number"
         private const val K_SELLER_STORE_LABEL = "enc_seller_store_label"
         private val SELLER_WA_REGEX = Regex("^[1-9][0-9]{7,14}$")
