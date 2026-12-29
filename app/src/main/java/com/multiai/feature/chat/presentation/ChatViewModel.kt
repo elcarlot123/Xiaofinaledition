@@ -1750,10 +1750,13 @@ class ChatViewModel(
                 ) {
                     throw IllegalStateException("Server tidak mengonfirmasi perpanjangan voucher.")
                 }
-                sessionStore.updateVoucherExpiryIfSameSession(
+                val sessionUpdated = sessionStore.updateVoucherExpiryIfSameSession(
                     sessionToken = sessionToken,
                     expiresAtUtcMs = response.expiresAtUtcMs,
                 )
+                if (!sessionUpdated) {
+                    throw IllegalStateException("Sesi voucher berubah; hasil perpanjangan tidak diterapkan ke sesi yang berbeda.")
+                }
                 refreshTenantBuyerConfig()
                 _voucherFeedback.value = if (response.replayed) {
                     "Perpanjangan sebelumnya sudah berhasil. Masa aktif terbaru berhasil dipulihkan."
