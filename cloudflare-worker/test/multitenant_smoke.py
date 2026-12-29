@@ -11,6 +11,7 @@ HARDENING_MIGRATION = ROOT / "migrations" / "0005_tenant_immutability_and_packag
 PACKAGE_KEY_MIGRATION = ROOT / "migrations" / "0006_tenant_scoped_package_ids.sql"
 INTEGRITY_MIGRATION = ROOT / "migrations" / "0007_tenant_integrity_and_idempotency.sql"
 MODEL_FALLBACK_MIGRATION = ROOT / "migrations" / "0008_tenant_model_fallback.sql"
+RENEWAL_MIGRATION = ROOT / "migrations" / "0009_voucher_renewal_receipts.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -55,6 +56,7 @@ def run() -> None:
     db.executescript(PACKAGE_KEY_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(INTEGRITY_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(MODEL_FALLBACK_MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(RENEWAL_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
@@ -322,7 +324,43 @@ def run() -> None:
     db.execute("UPDATE tenants SET status='disabled' WHERE tenant_id='seller_002'")
     assert db.execute("SELECT status FROM tenants WHERE tenant_id='seller_002'").fetchone()[0] == "disabled"
 
-    print("PASS: legacy mapping, tenant-local package IDs, tenant/package/buyer/session isolation, provider/model isolation, tenant default/fallback constraints, admin credential scoping.")
+    # Renewal receipts are unique per consumed voucher and tenant-scoped to both vouchers.
+    db.execute(
+        """INSERT INTO vouchers(id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('renewal-code','seller_001','legacy-user','renewal-code-hash',?,0,?,'basic')""",
+        (now + 30 * 86_400_000, now),
+    )
+    db.execute(
+        """INSERT INTO voucher_renewals
+           (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+           VALUES('seller_001','renewal-code','legacy-voucher',?, ?, ?, ?)""",
+        ("c" * 64, 30 * 86_400_000, now + 60 * 86_400_000, now),
+    )
+    assert db.execute(
+        "SELECT active_voucher_id FROM voucher_renewals WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'"
+    ).fetchone()[0] == "legacy-voucher"
+    expect_integrity_error(
+        db,
+        """INSERT INTO voucher_renewals
+           (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+           VALUES('seller_001','renewal-code','legacy-voucher',?, ?, ?, ?)""",
+        ("c" * 64, 30 * 86_400_000, now + 90 * 86_400_000, now),
+    )
+    db.execute(
+        """INSERT INTO vouchers(id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('renewal-code-cross','seller_001','legacy-user','renewal-code-cross-hash',?,0,?,'basic')""",
+        (now + 30 * 86_400_000, now),
+    )
+    expect_integrity_error(
+        db,
+        """INSERT INTO voucher_renewals
+           (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+           VALUES('seller_001','renewal-code-cross','seller2-voucher',?, ?, ?, ?)""",
+        ("c" * 64, 30 * 86_400_000, now + 60 * 86_400_000, now),
+    )
+    assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    print("PASS: legacy mapping, tenant-local package IDs, tenant/package/buyer/session isolation, provider/model isolation, tenant default/fallback constraints, admin credential and renewal-receipt scoping.")
     db.close()
 
 
