@@ -209,6 +209,13 @@ def run() -> None:
         db,
         """INSERT INTO tenant_models
         (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms)
+        VALUES('seller_001','model-default-duplicate','provider-1','up-other-default','Other Default',1,0,1,2,?,?)""",
+        (now, now),
+    )
+    expect_integrity_error(
+        db,
+        """INSERT INTO tenant_models
+        (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms)
         VALUES('seller_001','model-both','provider-1','up-both','Invalid Both',1,1,1,3,?,?)""",
         (now, now),
     )
@@ -219,10 +226,23 @@ def run() -> None:
         VALUES('seller_001','model-inactive-fallback','provider-1','up-inactive','Inactive Fallback',0,1,0,4,?,?)""",
         (now, now),
     )
+    expect_integrity_error(
+        db,
+        """INSERT INTO tenant_models
+        (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms)
+        VALUES('seller_001','model-inactive-default','provider-1','up-inactive-default','Inactive Default',1,0,0,5,?,?)""",
+        (now, now),
+    )
     db.execute(
         """INSERT INTO tenant_providers
         (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms)
         VALUES('provider-2','seller_002','Other Provider','https://provider-two.example.net/v1','cipher','nonce','tag',1,'{}','active',?,?)""",
+        (now, now),
+    )
+    db.execute(
+        """INSERT INTO tenant_models
+        (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms)
+        VALUES('seller_002','model-default','provider-2','up-default','Seller Two Default',1,0,1,0,?,?)""",
         (now, now),
     )
     db.execute(
