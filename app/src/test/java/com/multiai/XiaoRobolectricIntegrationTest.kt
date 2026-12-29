@@ -581,6 +581,11 @@ class XiaoRobolectricIntegrationTest {
             override suspend fun refreshTenantVoucherSession(
                 endpointUrl: String,
             ) = error("unused")
+
+            override suspend fun renewTenantVoucher(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantVoucherRenewRequest,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
