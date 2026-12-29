@@ -22,6 +22,130 @@ def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> Non
     raise AssertionError("Expected tenant isolation constraint to reject cross-tenant row")
 
 
+def verify_renewal_batch_atomicity() -> None:
+    """Exercise the renewal SQL guard with real SQLite transaction rollback semantics."""
+    def run_case(fail_stage: str | None = None) -> tuple[bool, tuple, tuple, int]:
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.executescript(
+            """
+            CREATE TABLE vouchers (
+                tenant_id TEXT NOT NULL, id TEXT NOT NULL, username TEXT NOT NULL,
+                voucher_hash TEXT NOT NULL, bound_device_hash TEXT,
+                is_banned INTEGER NOT NULL, expires_at_utc_ms INTEGER NOT NULL,
+                PRIMARY KEY (tenant_id, id)
+            );
+            CREATE TABLE sessions (
+                session_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, voucher_id TEXT NOT NULL,
+                device_hash TEXT NOT NULL, revoked INTEGER NOT NULL, expires_at_utc_ms INTEGER NOT NULL
+            );
+            CREATE TABLE voucher_renewals (
+                tenant_id TEXT NOT NULL, consumed_voucher_id TEXT NOT NULL, active_voucher_id TEXT NOT NULL,
+                device_hash TEXT NOT NULL, extended_by_ms INTEGER NOT NULL,
+                expires_at_utc_ms INTEGER NOT NULL, created_at_utc_ms INTEGER NOT NULL,
+                PRIMARY KEY (tenant_id, consumed_voucher_id)
+            );
+            INSERT INTO vouchers VALUES ('tenant-a','active','buyer','active-hash','device-a',0,5000);
+            INSERT INTO vouchers VALUES ('tenant-a','extra','buyer','extra-hash',NULL,0,9000);
+            INSERT INTO sessions VALUES ('session-a','tenant-a','active','device-a',0,5000);
+            """
+        )
+        if fail_stage == "consume":
+            conn.execute("UPDATE vouchers SET bound_device_hash='other-device' WHERE id='extra'")
+        elif fail_stage == "extend":
+            conn.executescript(
+                """
+                CREATE TRIGGER force_extend_noop AFTER UPDATE OF bound_device_hash ON vouchers
+                WHEN NEW.id='extra'
+                BEGIN
+                    UPDATE vouchers SET is_banned=1 WHERE id='active';
+                END;
+                """
+            )
+        elif fail_stage == "session":
+            conn.executescript(
+                """
+                CREATE TRIGGER force_session_noop AFTER UPDATE OF expires_at_utc_ms ON vouchers
+                WHEN NEW.id='active'
+                BEGIN
+                    UPDATE sessions SET revoked=1 WHERE session_hash='session-a';
+                END;
+                """
+            )
+
+        before_vouchers = tuple(conn.execute(
+            "SELECT id,bound_device_hash,is_banned,expires_at_utc_ms FROM vouchers ORDER BY id"
+        ).fetchall())
+        before_session = tuple(conn.execute(
+            "SELECT session_hash,revoked,expires_at_utc_ms FROM sessions"
+        ).fetchall())
+        rolled_back = False
+        conn.execute("BEGIN")
+        try:
+            conn.execute(
+                """UPDATE vouchers
+                   SET bound_device_hash='device-a'
+                   WHERE tenant_id='tenant-a' AND id='extra' AND username='buyer'
+                     AND bound_device_hash IS NULL AND is_banned=0"""
+            )
+            conn.execute(
+                """UPDATE vouchers SET expires_at_utc_ms=expires_at_utc_ms+3000
+                   WHERE tenant_id='tenant-a' AND id='active' AND username='buyer'
+                     AND bound_device_hash='device-a' AND is_banned=0
+                     AND expires_at_utc_ms>1000 AND changes()=1"""
+            )
+            conn.execute(
+                """UPDATE sessions
+                   SET expires_at_utc_ms=(
+                       SELECT expires_at_utc_ms FROM vouchers
+                       WHERE tenant_id='tenant-a' AND id='active' AND is_banned=0
+                   )
+                   WHERE session_hash='session-a' AND tenant_id='tenant-a'
+                     AND voucher_id='active' AND device_hash='device-a'
+                     AND revoked=0 AND expires_at_utc_ms>1000 AND changes()=1"""
+            )
+            conn.execute(
+                """INSERT INTO voucher_renewals
+                   (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,
+                    extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+                   VALUES (
+                     CASE WHEN changes()=1 THEN 'tenant-a' ELSE NULL END,
+                     'extra','active','device-a',3000,
+                     (SELECT expires_at_utc_ms FROM vouchers
+                      WHERE tenant_id='tenant-a' AND id='active'
+                        AND bound_device_hash='device-a' AND is_banned=0),
+                     1000
+                   )"""
+            )
+            conn.execute("COMMIT")
+        except sqlite3.IntegrityError:
+            conn.execute("ROLLBACK")
+            rolled_back = True
+
+        after_vouchers = tuple(conn.execute(
+            "SELECT id,bound_device_hash,is_banned,expires_at_utc_ms FROM vouchers ORDER BY id"
+        ).fetchall())
+        after_session = tuple(conn.execute(
+            "SELECT session_hash,revoked,expires_at_utc_ms FROM sessions"
+        ).fetchall())
+        receipt_count = conn.execute("SELECT count(*) FROM voucher_renewals").fetchone()[0]
+        conn.close()
+        return rolled_back, before_vouchers, after_vouchers, receipt_count, before_session, after_session
+
+    success = run_case()
+    assert success[0] is False
+    assert success[2][0][3] == 8000
+    assert success[2][1][1] == "device-a"
+    assert success[3] == 1
+    assert success[5][0][2] == 8000
+
+    for fail_stage in ("consume", "extend", "session"):
+        result = run_case(fail_stage)
+        assert result[0] is True, f"expected SQL guard to abort {fail_stage} failure"
+        assert result[1] == result[2], f"voucher rows partially changed after {fail_stage} failure"
+        assert result[3] == 0, f"receipt unexpectedly persisted after {fail_stage} failure"
+        assert result[4] == result[5], f"session row partially changed after {fail_stage} failure"
+
+
 def run() -> None:
     db = sqlite3.connect(":memory:", isolation_level=None)
     db.execute("PRAGMA foreign_keys=ON")
@@ -360,7 +484,8 @@ def run() -> None:
     )
     assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
-    print("PASS: legacy mapping, tenant-local package IDs, tenant/package/buyer/session isolation, provider/model isolation, tenant default/fallback constraints, admin credential and renewal-receipt scoping.")
+    verify_renewal_batch_atomicity()
+    print("PASS: tenant isolation, renewal receipt constraints, and atomic rollback when consume/extend/session updates no-op.")
     db.close()
 
 
