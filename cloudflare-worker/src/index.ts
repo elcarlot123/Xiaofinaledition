@@ -135,7 +135,7 @@ async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId
        FROM sessions s
        JOIN vouchers v ON v.id = s.voucher_id AND v.tenant_id = s.tenant_id
        JOIN tenants t ON t.tenant_id = v.tenant_id
-       WHERE s.session_hash = ?1 AND s.tenant_id = 'seller_001' AND t.status = 'active'`,
+       WHERE s.session_hash = ?1 AND s.tenant_id = 'seller_001' AND t.status = 'active' AND v.bound_device_hash = s.device_hash`,
     )
     .bind(tokenHash)
     .first<{
@@ -305,24 +305,24 @@ export default {
       }
 
       const shortFp = shortFingerprint(deviceHash);
-      if (!voucher.bound_device_hash) {
-        const bound = await env.DB
-          .prepare(
-            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE tenant_id = 'seller_001' AND id = ?4 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')",
-          )
-          .bind(deviceHash, shortFp, now, voucher.id)
-          .run();
-        if ((bound.meta.changes ?? 0) !== 1) return json({ error: "Voucher already activated" }, 409, cors);
-      }
-
       const rawSession = randomHex(32);
       const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
-      await env.DB
-        .prepare(
-          "INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, 'seller_001', ?2, ?3, ?4, 0, ?5)",
-        )
-        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
-        .run();
+      let activationBatch: D1Result[];
+      try {
+        activationBatch = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE tenant_id = 'seller_001' AND id = ?4 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')",
+          ).bind(deviceHash, shortFp, now, voucher.id),
+          env.DB.prepare(
+            "INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) SELECT ?1, 'seller_001', ?2, ?3, ?4, 0, ?5 WHERE changes()=1",
+          ).bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now),
+        ]);
+      } catch {
+        return json({ error: "Voucher activation failed" }, 503, cors);
+      }
+      if ((activationBatch[0]?.meta?.changes ?? 0) !== 1 || (activationBatch[1]?.meta?.changes ?? 0) !== 1) {
+        return json({ error: "Voucher already activated" }, 409, cors);
+      }
 
       await clearActivationRateLimit(env.DB, activationLimit.keys);
       await audit(env.DB, "VOUCHER_ACTIVATE", deviceHash, `Activated for ${voucher.username}`, now);
@@ -367,8 +367,8 @@ export default {
       const voucher = await env.DB
         .prepare("SELECT * FROM vouchers WHERE tenant_id = 'seller_001' AND id = ?1 AND username = ?2")
         .bind(mig.voucher_id, body.username.trim())
-        .first<{ id: string; username: string; expires_at_utc_ms: number; is_banned: number }>();
-      if (!voucher || voucher.is_banned !== 0 || now >= voucher.expires_at_utc_ms) {
+        .first<{ id: string; username: string; expires_at_utc_ms: number; is_banned: number; bound_device_hash: string | null }>();
+      if (!voucher || voucher.is_banned !== 0 || now >= voucher.expires_at_utc_ms || !voucher.bound_device_hash) {
         return json({ error: "Voucher ineligible for migration" }, 403, cors);
       }
 
@@ -380,21 +380,24 @@ export default {
       if (!consumedMigration || consumedMigration.voucher_id !== voucher.id) {
         return json({ error: "Invalid, expired, or already-used migration code" }, 403, cors);
       }
-      await env.DB.batch([
-        env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE tenant_id = 'seller_001' AND voucher_id = ?1").bind(voucher.id),
-        env.DB
-          .prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE tenant_id = 'seller_001' AND id = ?3")
-          .bind(deviceHash, shortFp, voucher.id),
-      ]);
-
       const rawSession = randomHex(32);
       const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
-      await env.DB
-        .prepare(
-          "INSERT INTO sessions (session_hash, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-        )
-        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
-        .run();
+      let migrationBatch: D1Result[];
+      try {
+        migrationBatch = await env.DB.batch([
+          env.DB.prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE tenant_id = 'seller_001' AND id = ?3 AND bound_device_hash IS NOT NULL AND bound_device_hash <> ?1 AND is_banned=0 AND expires_at_utc_ms>?4 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')")
+            .bind(deviceHash, shortFp, voucher.id, now),
+          env.DB.prepare("INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) SELECT ?1, 'seller_001', ?2, ?3, ?4, 0, ?5 WHERE changes()=1")
+            .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now),
+          env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id='seller_001' AND voucher_id=?1 AND session_hash<>?2 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?2 AND revoked=0)")
+            .bind(voucher.id, sessionHash),
+        ]);
+      } catch {
+        return json({ error: "Device migration failed" }, 503, cors);
+      }
+      if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 || (migrationBatch[1]?.meta?.changes ?? 0) !== 1) {
+        return json({ error: "Voucher could not be migrated" }, 409, cors);
+      }
 
       await audit(env.DB, "DEVICE_MIGRATE", deviceHash, `Migrated ${voucher.username}`, now);
       return json({

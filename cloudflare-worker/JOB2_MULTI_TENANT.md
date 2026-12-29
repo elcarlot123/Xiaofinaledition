@@ -18,6 +18,13 @@ Configure these values in the Cloudflare Worker environment. Never commit actual
 
 Provider Base URLs must use HTTPS and their hostname must exactly match an entry in `PROVIDER_HOST_ALLOWLIST`. Private/local IP literals, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected. A hostname not on the Platform Owner allowlist cannot be used for provider CRUD, provider tests, or chat routing. Update the allowlist only after verifying the provider host out of band.
 
+## Implemented /v2 endpoint groups
+- Platform tenant provisioning: `GET/POST /v2/platform/tenants`, Seller Admin provisioning: `POST /v2/platform/tenants/:tenantId/admins`.
+- Seller Admin auth/session: `POST /v2/admin/auth/challenge`, `POST /v2/admin/auth/verify`, `GET /v2/admin/session`, `POST /v2/admin/logout`.
+- Provider and model management: tenant-scoped provider CRUD, provider test, and model catalog management.
+- Packages, vouchers and buyers: tenant-scoped package sync, voucher issue/list, buyer list, and one-time migration-code issue at `POST /v2/admin/tenants/:tenantId/vouchers/:voucherId/migration-code`.
+- Buyer routes: `POST /v2/vouchers/activate`, `POST /v2/vouchers/refresh`, `POST /v2/vouchers/migrate`, `GET /v2/client/config`, `GET /v2/models`, and `POST /v2/chat/completions`.
+- Migration codes are one-time and expire after 15 minutes. Issuing a new code invalidates earlier unused codes for that voucher. Migrating a device rebinds the voucher and revokes prior sessions.
 ## D1 migrations
 Apply in order to a backed-up staging database:
 1. Existing baseline schema from `schema.sql`.

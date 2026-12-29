@@ -27,6 +27,7 @@ export interface TenantEnv {
 
 const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL = 5 * 60 * 1000;
+const MIGRATION_CODE_TTL = 15 * 60 * 1000;
 const LEGACY_TENANT = "seller_001";
 
 function reply(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -91,7 +92,7 @@ async function getBuyer(req: Request, env: TenantEnv): Promise<{tenantId:string;
     `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash
      FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
      JOIN tenants t ON t.tenant_id=v.tenant_id
-     WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2
+     WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
        AND s.revoked=0 AND s.expires_at_utc_ms>?3 AND v.expires_at_utc_ms>?3
        AND v.is_banned=0 AND t.status='active'`,
   ).bind(tokenHash, deviceHash, Date.now()).first<{tenantId:string;voucherId:string;deviceHash:string}>();
@@ -386,6 +387,28 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     return reply({buyers:rows.results ?? []},200,cors);
   }
 
+  const migrationCodeIssue = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers\/([^/]+)\/migration-code$/);
+  if (migrationCodeIssue && req.method === "POST") {
+    const [,tenantId,voucherId] = migrationCodeIssue;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2",
+    ).bind(tenantId,voucherId).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},404,cors);
+    const migrationCode = "XIAO-MIG-" + randomHex(16).toUpperCase();
+    const codeHash = await pepperedHash(migrationCode,env.VOUCHER_PEPPER);
+    const expiresAt = now + MIGRATION_CODE_TTL;
+    await env.DB.batch([
+      env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND voucher_id=?2 AND used=0").bind(tenantId,voucherId),
+      env.DB.prepare("INSERT INTO migration_codes (code_hash,voucher_id,used,expires_at_utc_ms,created_at_utc_ms,tenant_id) VALUES (?1,?2,0,?3,?4,?5)")
+        .bind(codeHash,voucherId,expiresAt,now,tenantId),
+    ]);
+    await auditTenant(env,tenantId,"MIGRATION_CODE_ISSUED","One-time device migration code issued for voucher "+voucherId);
+    return reply({migration_code:migrationCode,expires_at_utc_ms:expiresAt,one_time:true},201,cors);
+  }
+
   const vouchers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers$/);
   if (vouchers && (req.method === "GET" || req.method === "POST")) {
     const tenantId=vouchers[1];
@@ -446,13 +469,80 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       .bind(voucherHash,username).first<any>();
     if(!voucher||voucher.is_banned!==0||now>=voucher.expires_at_utc_ms) return reply({error:"invalid_voucher"},401,cors);
     const short=deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
-    const bound=await env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3 WHERE tenant_id=?4 AND id=?5 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id=?4 AND t.status='active')")
-      .bind(deviceHash,short,now,voucher.tenant_id,voucher.id).run();
-    if((bound.meta.changes??0)!==1) return reply({error:"voucher_already_activated"},409,cors);
     const token=randomHex(32), tokenHash=await pepperedHash(token,env.SESSION_SIGNING_SECRET);
-    await env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) VALUES (?1,?2,?3,?4,?5,0,?6)")
-      .bind(tokenHash,voucher.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now).run();
+    let activationBatch: D1Result[];
+    try {
+      activationBatch = await env.DB.batch([
+        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3 WHERE tenant_id=?4 AND id=?5 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id=?4 AND t.status='active')")
+          .bind(deviceHash,short,now,voucher.tenant_id,voucher.id),
+        env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,?5,0,?6 WHERE changes()=1")
+          .bind(tokenHash,voucher.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now),
+      ]);
+    } catch {
+      return reply({error:"voucher_activation_failed"},503,cors);
+    }
+    if ((activationBatch[0]?.meta?.changes ?? 0) !== 1 || (activationBatch[1]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"voucher_already_activated"},409,cors);
+    }
     return reply({session_token:token,tenant_id:voucher.tenant_id,username,expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now},200,cors);
+  }
+
+  if (path === "/v2/vouchers/refresh" && req.method === "POST") {
+    const buyer = await getBuyer(req,env);
+    if (!buyer) return reply({error:"unauthorized"},401,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT expires_at_utc_ms,is_banned FROM vouchers WHERE tenant_id=?1 AND id=?2",
+    ).bind(buyer.tenantId,buyer.voucherId).first<{expires_at_utc_ms:number;is_banned:number}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now) return reply({error:"voucher_inactive"},401,cors);
+    return reply({server_utc_ms:now,expires_at_utc_ms:voucher.expires_at_utc_ms,is_banned:false},200,cors);
+  }
+
+  if (path === "/v2/vouchers/migrate" && req.method === "POST") {
+    const deviceHash = req.headers.get("X-Device-ID") ?? "";
+    if (!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
+    const b = await bodyJson<{username?:string;migration_code?:string;nonce?:string}>(req);
+    const username = (b?.username ?? "").trim();
+    const migrationCode = (b?.migration_code ?? "").trim();
+    const nonce = (b?.nonce ?? "").trim();
+    if (!username || !migrationCode || nonce.length < 12) return reply({error:"invalid_payload"},400,cors);
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
+    const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
+      .bind(nonce,now+5*60*1000).run();
+    if ((nonceResult.meta.changes ?? 0) !== 1) return reply({error:"nonce_replayed"},409,cors);
+    const codeHash = await pepperedHash(migrationCode,env.VOUCHER_PEPPER);
+    const migration = await env.DB.prepare(
+      "SELECT m.voucher_id,m.tenant_id FROM migration_codes m JOIN tenants t ON t.tenant_id=m.tenant_id AND t.status='active' WHERE m.code_hash=?1 AND m.used=0 AND m.expires_at_utc_ms>?2",
+    ).bind(codeHash,now).first<{voucher_id:string;tenant_id:string}>();
+    if (!migration) return reply({error:"migration_code_invalid"},403,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2 AND username=?3",
+    ).bind(migration.tenant_id,migration.voucher_id,username).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number;bound_device_hash:string|null}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},403,cors);
+    const consumed = await env.DB.prepare(
+      "UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND code_hash=?2 AND voucher_id=?3 AND used=0 AND expires_at_utc_ms>?4 RETURNING voucher_id",
+    ).bind(migration.tenant_id,codeHash,voucher.id,now).first<{voucher_id:string}>();
+    if (!consumed || consumed.voucher_id !== voucher.id) return reply({error:"migration_code_replayed"},409,cors);
+    const shortFingerprint = deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
+    const sessionToken = randomHex(32);
+    const sessionHash = await pepperedHash(sessionToken,env.SESSION_SIGNING_SECRET);
+    let migrationBatch: D1Result[];
+    try {
+      migrationBatch = await env.DB.batch([
+        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2 WHERE tenant_id=?3 AND id=?4 AND bound_device_hash IS NOT NULL AND bound_device_hash<>?1 AND is_banned=0 AND expires_at_utc_ms>?5 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id=?3 AND status='active')")
+          .bind(deviceHash,shortFingerprint,migration.tenant_id,voucher.id,now),
+        env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,?5,0,?6 WHERE changes()=1")
+          .bind(sessionHash,migration.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now),
+        env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1 AND voucher_id=?2 AND session_hash<>?3 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?3 AND revoked=0)")
+          .bind(migration.tenant_id,voucher.id,sessionHash),
+      ]);
+    } catch {
+      return reply({error:"migration_session_issue_failed"},503,cors);
+    }
+    if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 || (migrationBatch[1]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"voucher_rebind_failed"},409,cors);
+    }
+    await auditTenant(env,migration.tenant_id,"DEVICE_MIGRATE","Voucher device binding migrated for "+voucher.id);
+    return reply({session_token:sessionToken,tenant_id:migration.tenant_id,username:voucher.username,voucher_hint:"MIGRATED",expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now,device_fingerprint_short:shortFingerprint},200,cors);
   }
 
   if ((path === "/v2/client/config" || path === "/v2/models") && req.method === "GET") {

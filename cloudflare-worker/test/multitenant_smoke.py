@@ -29,14 +29,14 @@ def run() -> None:
     )
     db.execute(
         """INSERT INTO vouchers
-        (id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
-        VALUES('legacy-voucher','legacy-user','legacy-hash',?,0,?,'legacy-pkg')""",
-        (now + 30 * 86_400_000, now),
+        (id,username,voucher_hash,bound_device_hash,device_fingerprint_short,expires_at_utc_ms,is_banned,created_at_utc_ms,activated_at_utc_ms,package_id)
+        VALUES('legacy-voucher','legacy-user','legacy-hash','old-device','oldfp',?,0,?,?, 'legacy-pkg')""",
+        (now + 30 * 86_400_000, now, now - 1000),
     )
     db.execute(
         """INSERT INTO sessions
         (session_hash,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms)
-        VALUES('legacy-session','legacy-voucher','a'*64,?,0,?)""",
+        VALUES('legacy-session','legacy-voucher','old-device',?,0,?)""",
         (now + 30 * 86_400_000, now),
     )
     db.executescript(MIGRATION.read_text(encoding="utf-8"))
@@ -112,6 +112,39 @@ def run() -> None:
         (now,),
     )
     assert db.execute("SELECT count(*) FROM tenant_admin_credentials WHERE tenant_id='seller_001'").fetchone()[0] == 0
+
+    # Migration codes are tenant-scoped, expire, and can be consumed only once.
+    db.execute(
+        "INSERT INTO migration_codes(code_hash,voucher_id,used,expires_at_utc_ms,created_at_utc_ms,tenant_id) VALUES('move-code','legacy-voucher',0,?, ?, 'seller_001')",
+        (now + 900_000, now),
+    )
+    consumed = db.execute(
+        "UPDATE migration_codes SET used=1 WHERE tenant_id='seller_001' AND code_hash='move-code' AND used=0 AND expires_at_utc_ms>? RETURNING voucher_id",
+        (now,),
+    ).fetchone()
+    assert consumed == ("legacy-voucher",)
+    replay = db.execute(
+        "UPDATE migration_codes SET used=1 WHERE tenant_id='seller_001' AND code_hash='move-code' AND used=0 AND expires_at_utc_ms>? RETURNING voucher_id",
+        (now,),
+    ).fetchone()
+    assert replay is None
+    rebound = db.execute(
+        """UPDATE vouchers SET bound_device_hash='new-device',device_fingerprint_short='newfp'
+           WHERE tenant_id='seller_001' AND id='legacy-voucher'
+             AND bound_device_hash IS NOT NULL AND bound_device_hash<>'new-device'
+             AND is_banned=0 AND expires_at_utc_ms>?""",
+        (now,),
+    )
+    assert rebound.rowcount == 1
+    db.execute("UPDATE sessions SET revoked=1 WHERE tenant_id='seller_001' AND voucher_id='legacy-voucher'")
+    db.execute(
+        """INSERT INTO sessions(session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('migrated-session','seller_001','legacy-voucher','new-device',?,0,?)""",
+        (now + 30 * 86_400_000, now),
+    )
+    assert db.execute("SELECT revoked FROM sessions WHERE session_hash='legacy-session'").fetchone()[0] == 1
+    assert db.execute("SELECT device_hash FROM sessions WHERE session_hash='migrated-session'").fetchone()[0] == "new-device"
+    assert db.execute("SELECT expires_at_utc_ms FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == now + 30 * 86_400_000
 
     # Disabled tenant is represented explicitly and can be denied by the Worker resolver.
     db.execute("UPDATE tenants SET status='disabled' WHERE tenant_id='seller_002'")
