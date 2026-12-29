@@ -789,10 +789,17 @@ class ChatViewModel(
     }
 
     fun selectModel(modelId: String) {
-        sessionStore.setSelectedModel(modelId)
+        val cleanId = modelId.trim()
+        val tenantId = sessionStore.sessionState.value.tenantId
+        val allowed = _tenantBuyerConfig.value?.models.orEmpty().any { it.publicModelId == cleanId }
+        if (tenantId.isNullOrBlank() || !allowed) {
+            _toastMessage.value = "Model tidak tersedia pada konfigurasi tenant aktif."
+            return
+        }
+        sessionStore.setSelectedModel(cleanId)
         val tid = _activeThreadId.value ?: return
         viewModelScope.launch {
-            chatDao.updateThreadModel(tid, modelId, System.currentTimeMillis())
+            chatDao.updateThreadModel(tid, cleanId, System.currentTimeMillis())
         }
     }
 
@@ -1400,12 +1407,32 @@ class ChatViewModel(
                 var currentModel = snap.selectedModelId
                 var fallbackBadge: String? = null
 
-                relaySseClient.streamChat(
-                    relayBaseUrl = snap.relayBaseUrl,
-                    modelId = snap.selectedModelId,
-                    messages = history,
-                    compactMode = snap.compactMode,
-                ).collect { event ->
+                val tenantSession = !snap.tenantId.isNullOrBlank()
+                val activeModel = snap.selectedModelId.takeIf { it.isNotBlank() }
+                    ?: _tenantBuyerConfig.value?.defaultModel.orEmpty()
+                val stream = if (tenantSession) {
+                    if (activeModel.isBlank()) {
+                        kotlinx.coroutines.flow.flow {
+                            emit(RelaySseClient.StreamEvent.Failed("Provider belum dikonfigurasi oleh Admin untuk tenant ini."))
+                        }
+                    } else {
+                        relaySseClient.streamTenantChat(
+                            relayBaseUrl = snap.relayBaseUrl,
+                            modelId = activeModel,
+                            messages = history,
+                            compactMode = snap.compactMode,
+                        )
+                    }
+                } else {
+                    relaySseClient.streamChat(
+                        relayBaseUrl = snap.relayBaseUrl,
+                        modelId = activeModel,
+                        messages = history,
+                        compactMode = snap.compactMode,
+                    )
+                }
+
+                stream.collect { event ->
                     when (event) {
                         is RelaySseClient.StreamEvent.Token -> {
                             buffer.append(event.delta)
