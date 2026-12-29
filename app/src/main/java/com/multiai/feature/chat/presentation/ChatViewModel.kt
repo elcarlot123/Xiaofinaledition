@@ -371,7 +371,11 @@ class ChatViewModel(
         if (current.voucherCode != null) {
             _adminVoucherCreationState.value = current.copy(
                 voucherCode = null,
-                message = "Kode voucher dibersihkan dari memori. Kembali ke Admin Settings dan gunakan Pulihkan dengan kunci yang sama dalam 15 menit jika belum disalin.",
+                message = if (pendingAdminVoucherRequest == null) {
+                    "Kode voucher disembunyikan dari memori. Kode terenkripsi tetap tersedia di Riwayat Voucher Admin."
+                } else {
+                    "Kode voucher disembunyikan dari memori. Permintaan yang belum tersimpan masih dapat dipulihkan dalam jendela server 15 menit."
+                },
                 canRetry = pendingAdminVoucherRequest != null,
                 isPending = pendingAdminVoucherRequest != null,
             )
@@ -762,15 +766,24 @@ class ChatViewModel(
                         voucherHint = response.voucherHint,
                         recoveryExpired = true,
                     )
-                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                } else if (!historySaved) {
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
-                        message = "Voucher berhasil dibuat ketika Admin Settings tidak terbuka. Kode tidak disimpan di memori; kembali ke Admin Settings dan tekan Pulihkan dengan kunci yang sama dalam 15 menit.",
+                        message = "Voucher berhasil dibuat tetapi riwayat terenkripsi gagal disimpan. Salin kode sekarang; jika terputus, pemulihan server hanya tersedia 15 menit.",
+                        voucherCode = response.voucherCode,
                         voucherId = response.voucherId,
                         voucherHint = response.voucherHint,
                         canRetry = true,
                         isPending = true,
                     )
+                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                    pendingAdminVoucherRequest = null
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher berhasil dibuat dan riwayat terenkripsi tersimpan. Buka kembali Admin Settings setelah verifikasi untuk menampilkan kode dari Riwayat Voucher Admin.",
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                    )
                 } else {
+                    pendingAdminVoucherRequest = null
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher berhasil dibuat dan disimpan terenkripsi di Riwayat Voucher Admin. Salin kode sekarang; tampilan kode saat ini hanya sementara.",
                         voucherCode = response.voucherCode,
