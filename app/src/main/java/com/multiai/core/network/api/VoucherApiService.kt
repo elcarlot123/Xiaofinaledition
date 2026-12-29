@@ -150,11 +150,6 @@ interface VoucherApiService {
     ): TenantVoucherSessionResponse
 
     @POST
-    suspend fun refreshVoucherV2(
-        @Url endpointUrl: String,
-    ): RefreshUtcResponse
-
-    @POST
     suspend fun activateVoucher(
         @Url endpointUrl: String,
         @Body request: ActivateVoucherRequest,
