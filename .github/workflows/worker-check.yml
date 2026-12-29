@@ -2,12 +2,12 @@ name: Xiao Api Pro Worker CI
 
 on:
   pull_request:
-    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation", "reconcile/pr39-renewal-atomicity"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation", "reconcile/pr39-renewal-atomicity"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
