@@ -63,6 +63,7 @@ data class TenantVoucherRenewRequest(
 @JsonClass(generateAdapter = true)
 data class TenantVoucherRenewResponse(
     val renewed: Boolean,
+    val replayed: Boolean = false,
     @Json(name = "tenant_id") val tenantId: String,
     @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long,
     @Json(name = "extended_by_ms") val extendedByMs: Long,
