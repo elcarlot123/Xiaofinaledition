@@ -135,3 +135,36 @@ data class TenantPublicModelDto(
     @Json(name = "is_fallback") val isFallback: Boolean,
     @Json(name = "sort_order") val sortOrder: Int,
 )
+
+@JsonClass(generateAdapter = true)
+data class TenantAdminSessionResponse(
+    val valid: Boolean,
+    @Json(name = "tenant_id") val tenantId: String? = null,
+    @Json(name = "admin_id") val adminId: String? = null,
+    val role: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantActivateVoucherRequest(
+    val username: String,
+    @Json(name = "voucher_code") val voucherCode: String,
+    val nonce: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantVoucherSessionResponse(
+    @Json(name = "session_token") val sessionToken: String,
+    @Json(name = "tenant_id") val tenantId: String,
+    val username: String,
+    @Json(name = "voucher_hint") val voucherHint: String? = null,
+    @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
+    @Json(name = "device_fingerprint_short") val deviceFingerprintShort: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantMigrateVoucherRequest(
+    val username: String,
+    @Json(name = "migration_code") val migrationCode: String,
+    val nonce: String,
+)
