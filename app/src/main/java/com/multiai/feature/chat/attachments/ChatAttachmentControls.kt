@@ -3,7 +3,6 @@ package com.multiai.feature.chat.attachments
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
@@ -66,8 +65,15 @@ fun ChatAttachmentControls(enabled: Boolean, clearSignal: Int, onAttachmentsChan
         } catch (error: Throwable) { onError(error.message ?: "Foto gagal diproses.") }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        if (attachments.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (attachments.isNotEmpty()) LazyRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             items(attachments, key = { it.id }) { item ->
                 Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.size(width = 160.dp, height = 64.dp)) {
@@ -84,7 +90,13 @@ fun ChatAttachmentControls(enabled: Boolean, clearSignal: Int, onAttachmentsChan
                 }
             }
         }
-        IconButton(onClick = { showMenu.value = true }, enabled = enabled) { Icon(Icons.Rounded.Add, contentDescription = "Tambah lampiran") }
+        IconButton(
+            onClick = { showMenu.value = true },
+            enabled = enabled,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = "Tambah lampiran")
+        }
     }
 
     if (showMenu.value) AlertDialog(
