@@ -66,14 +66,13 @@ No upstream response body, authorization header, or stored token is forwarded to
 
 ## Buyer model and chat API
 
-- `GET /v2/client/config` — tenant identity and active tenant model catalog for the authenticated buyer.
-- `GET /v2/models` — active model IDs from the buyer's authenticated tenant, not from a caller-supplied tenant ID.
-- `POST /v2/chat/completions` — authenticated tenant chat. The Worker resolves the public model ID through the tenant's own `tenant_models` and `tenant_providers` rows, decrypts the associated credential, and forwards OpenAI-compatible streaming and vision content to that configured provider.
+- `GET /v2/client/config` — tenant identity and active tenant model catalog for the authenticated buyer, including the selected `default_model` and optional `fallback_model`.
+- `GET /v2/models` — active model IDs, default and fallback IDs from the buyer's authenticated tenant, not from a caller-supplied tenant ID.
+- `PUT /v2/admin/tenants/{tenantId}/models` — persists reviewed mappings with at most one default and at most one distinct, active fallback model. The fallback is optional; no fallback is invented when Admin leaves it unconfigured.
+- `POST /v2/chat/completions` — authenticated tenant chat. An omitted model selects only that tenant's configured active default model. If the requested upstream model returns HTTP 429/5xx or the connection fails, the Worker may retry once using only that tenant's configured active fallback mapping. It never uses a global fallback or another tenant's provider. Response headers identify `X-Xiao-Active-Model` and, when failover occurred, `X-Xiao-Fallback-From`.
 
-The Android client must use the authenticated tenant APIs and must not embed provider API tokens. JOB 5 integration is still pending.
+Migration `0008_tenant_model_fallback.sql` adds the explicit fallback field, a tenant-local uniqueness constraint, and database triggers that prevent the fallback from also being the default or being inactive. Existing model rows migrate with `is_fallback=0`, so no tenant gets an implicit fallback.
 
-## Explicit remaining contract work
+The Android client must use the authenticated tenant APIs and must not embed provider API tokens. JOB 5 integration is still pending. The v2 response streams the provider's OpenAI-compatible SSE body; Android must implement that response framing when adopting this route.
 
-The current D1 `tenant_models` schema has `is_default` but does not yet persist a separate per-tenant fallback model. The current discovery endpoint only lists candidates; default/fallback selection and runtime fallback must not be claimed complete until a reviewed migration and chat-route implementation add that contract. A subsequent migration must be applied and verified in staging before Android relies on it.
-
-The legacy `/v1/chat/stream` route still exists for compatibility and remains globally configured. It is not the final multi-provider path. It must be retired only after the Android client has migrated to `/v2/chat/completions` and regression/E2E tests pass. Do not alter production resources as part of this branch.
+The legacy `/v1/chat/stream` route remains as a compatibility-only path. It no longer invents a ZephRouter URL or model ID, nor silently uses a global ZephRouter key when an explicitly imported legacy provider is absent. It must be retired only after Android has migrated to `/v2/chat/completions` and regression/E2E tests pass. Do not alter production resources as part of this branch.
