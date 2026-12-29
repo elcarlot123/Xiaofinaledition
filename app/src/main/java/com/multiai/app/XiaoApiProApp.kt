@@ -156,6 +156,7 @@ fun XiaoApiProApp(container: AppContainer) {
                             showAdminGateSheet = true
                         }
                     },
+                    tenantModels = tenantBuyerConfig?.models.orEmpty(),
                 )
             }
 
