@@ -395,7 +395,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     const voucher = await env.DB.prepare(
       "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2",
-    ).bind(tenantId,voucherId).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number}>();
+    ).bind(tenantId,voucherId).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number;bound_device_hash:string|null}>();
     if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},404,cors);
     const migrationCode = "XIAO-MIG-" + randomHex(16).toUpperCase();
     const codeHash = await pepperedHash(migrationCode,env.VOUCHER_PEPPER);
