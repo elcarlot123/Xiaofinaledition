@@ -189,7 +189,14 @@ test("Device migration consumes its one-time code only after the tenant voucher 
             }
             return null;
           },
-          async run() { return {meta:{changes:1}}; },
+            async run() {
+              if (sql.includes("INSERT OR IGNORE INTO used_nonces")) {
+                const nonce=args[0];
+                if (usedNonces.has(nonce)) return {meta:{changes:0}};
+                usedNonces.add(nonce);
+              }
+              return {meta:{changes:1}};
+            },
           async all() { return {results:[]}; },
         };
       }};
@@ -301,6 +308,7 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
 
 test("Voucher renewal consumes a different unused voucher and extends the current same-device session atomically", async () => {
   const state=renewalDb();
+  const initialExpiry=state.currentExpiry;
   const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
     method:"POST",
     headers:{
@@ -316,7 +324,7 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   const body=await response.json();
   assert.equal(body.renewed,true);
   assert.equal(body.tenant_id,"seller_001");
-  assert.equal(body.expires_at_utc_ms,state.currentExpiry+30*86400000);
+  assert.equal(body.expires_at_utc_ms,initialExpiry+30*86400000);
   assert.equal(body.extended_by_ms,30*86400000);
   assert.equal(body.consumed_voucher_hint,"1234");
 
@@ -326,11 +334,9 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.match(renewalBatch[0].sql,/activated_at_utc_ms=\?3/);
   assert.match(renewalBatch[0].sql,/s\.session_hash=\?8/);
   assert.deepEqual(renewalBatch[0].args.slice(0,4),[deviceHash,deviceHash.slice(0,4)+"…"+deviceHash.slice(-4),now,"seller_001"]);
-    assert.ok(renewalBatch[1].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[1].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[2].sql.includes("changes()=1"));
+  assert.ok(renewalBatch[1].sql.includes("changes()=1"));
+  assert.ok(renewalBatch[2].sql.includes("changes()=1"));
+  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
 });
 
 test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
