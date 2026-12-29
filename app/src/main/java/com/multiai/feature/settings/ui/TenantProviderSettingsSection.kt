@@ -108,7 +108,7 @@ fun TenantProviderSettingsSection(
                             when (val result = onRequestChallenge(tenantInput, username)) {
                                 is AppResult.Success -> {
                                     challenge = result.data
-                                    loginMessage = "Challenge diterima. Gunakan Xiao Generate HMAC untuk menandatangani challenge dan nonce."
+                                    loginMessage = "Challenge diterima. Di Xiao Generate HMAC, gunakan pesan persis: challenge HEX + tanda titik dua + nonce. Tanda tangan harus HMAC-SHA256."
                                 }
                                 is AppResult.Error -> loginMessage = result.message
                             }
@@ -128,7 +128,7 @@ fun TenantProviderSettingsSection(
                     OutlinedButton(
                         onClick = {
                             clipboard.setText(AnnotatedString("challenge_hex=${active.challengeHex}\nnonce=${active.nonce}"))
-                            loginMessage = "Challenge dan nonce disalin."
+                            loginMessage = "Pesan HMAC challenge_hex:nonce disalin."
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("Salin Challenge + Nonce") }
