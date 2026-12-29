@@ -1,13 +1,15 @@
 name: Deploy Cloudflare Worker
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "cloudflare-worker/**"
-      - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
+    inputs:
+      confirm_production_deploy:
+        description: "Type DEPLOY_PRODUCTION to authorize a production Worker deployment"
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-cloudflare-worker
@@ -20,8 +22,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify worker files exist
+      - name: Require explicit production confirmation
+        env:
+          CONFIRM_PRODUCTION_DEPLOY: \${{ inputs.confirm_production_deploy }}
+        shell: bash
         run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_PRODUCTION_DEPLOY" != "DEPLOY_PRODUCTION" ]]; then
+            echo "Refusing production deployment: explicit confirmation string is missing."
+            exit 1
+          fi
+
+      - name: Verify production Worker files exist
+        shell: bash
+        run: |
+          set -euo pipefail
           test -f cloudflare-worker/wrangler.toml
           test -f cloudflare-worker/src/index.ts
           ! grep -q "REPLACE_WITH_D1_DATABASE_ID" cloudflare-worker/wrangler.toml
@@ -29,7 +44,7 @@ jobs:
       - name: Deploy Worker via Wrangler
         uses: cloudflare/wrangler-action@v3
         with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          apiToken: \${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: cloudflare-worker
           command: deploy
