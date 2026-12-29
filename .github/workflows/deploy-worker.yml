@@ -96,21 +96,23 @@ jobs:
           const tables = collectNames("production-d1-tables.json");
           const requiredMigrations = [
             "0001_add_voucher_generator_idempotency.sql",
+            "0002_remove_admin_login_quota.sql",
             "0003_multi_tenant.sql",
             "0004_tenant_buyers.sql",
             "0005_tenant_immutability_and_package_safety.sql",
             "0006_tenant_scoped_package_ids.sql",
             "0007_tenant_integrity_and_idempotency.sql",
             "0008_tenant_model_fallback.sql",
-            "0009_voucher_renewal_receipts.sql",
           ];
           const requiredTables = [
             "tenants",
+            "admin_identities",
             "tenant_admins",
+            "tenant_admin_credentials",
+            "tenant_admin_challenges",
             "tenant_providers",
             "tenant_models",
             "buyer_accounts",
-            "voucher_renewals",
           ];
           const missingMigrations = requiredMigrations.filter(name => !migrations.has(name));
           const missingTables = requiredTables.filter(name => !tables.has(name));
