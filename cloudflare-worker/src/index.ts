@@ -615,10 +615,10 @@ export default {
       }
 
       for (const p of normalized) {
-        const existing = await env.DB.prepare("SELECT tenant_id FROM voucher_packages WHERE id=?1")
-          .bind(p.id).first<{tenant_id:string}>();
-        if (existing && existing.tenant_id !== "seller_001") {
-          return json({error:"package_id_conflict"},409,cors);
+        const existing = await env.DB.prepare("SELECT 1 FROM voucher_packages WHERE tenant_id='seller_001' AND id=?1")
+          .bind(p.id).first();
+        if (existing) {
+          // Existing seller package IDs are tenant-local; the upsert below replaces this seller's row.
         }
       }
       const statements: D1PreparedStatement[] = [
@@ -631,7 +631,7 @@ export default {
               `INSERT INTO voucher_packages
                (id, tenant_id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms)
                VALUES (?1, 'seller_001', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-               ON CONFLICT(id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price_idr=excluded.price_idr,currency=excluded.currency,quota_note=excluded.quota_note,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms
+               ON CONFLICT(tenant_id,id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price_idr=excluded.price_idr,currency=excluded.currency,quota_note=excluded.quota_note,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms
                WHERE voucher_packages.tenant_id='seller_001'`,
             )
             .bind(
