@@ -217,11 +217,11 @@ test("Multi-tenant voucher activation enforces username/IP abuse limits", async 
 });
 
 
-function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChanges = [1,1,1,1]} = {}) {
+function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChanges = [1,1,1,1], activeVoucherExpiry = now + 5 * 86400000} = {}) {
   const batches = [];
   const usedNonces = new Set();
   let renewalBatchRolledBack = false;
-  let currentExpiry = now + 5 * 86400000;
+  let currentExpiry = activeVoucherExpiry;
   let storedVoucher = additionalVoucher ?? {
     id:"additional-voucher",
     created_at_utc_ms:now-1000,
@@ -248,7 +248,13 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
                   username:"buyer",
                 };
               }
-              if (sql.includes("FROM voucher_renewals r")) return storedReceipt;
+              if (sql.includes("FROM voucher_renewals r")) {
+                // Emulate the old joined lookup returning the mutable voucher expiry;
+                // the fixed receipt-only lookup must instead return the stored receipt.
+                return sql.includes("JOIN vouchers v") && storedReceipt
+                  ? {...storedReceipt,expires_at_utc_ms:currentExpiry}
+                  : storedReceipt;
+              }
               if (sql.includes("voucher_hash=?2") && sql.includes("id<>?4")) return storedVoucher;
               if (sql.includes("SELECT expires_at_utc_ms FROM vouchers")) {
                 return {expires_at_utc_ms:currentExpiry};
@@ -382,6 +388,70 @@ test("Voucher renewal retry returns the receipt for the same active voucher/devi
   assert.equal(body.replayed,true);
   assert.equal(body.extended_by_ms,30*86400000);
   assert.equal(body.expires_at_utc_ms,now+35*86400000);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
+});
+
+test("Voucher renewal replay returns the immutable receipt expiry, not a later active-voucher expiry", async () => {
+  const receiptExpiry=now+35*86400000;
+  const state=renewalDb({
+    activeVoucherExpiry:now+90*86400000,
+    additionalVoucher:{
+      id:"additional-voucher",
+      created_at_utc_ms:now-1000,
+      expires_at_utc_ms:now-1,
+      is_banned:0,
+      bound_device_hash:deviceHash,
+      activated_at_utc_ms:now-500,
+    },
+    renewalReceipt:{
+      active_voucher_id:"active-voucher",
+      device_hash:deviceHash,
+      extended_by_ms:30*86400000,
+      expires_at_utc_ms:receiptExpiry,
+    },
+  });
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization:"+"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-receipt-expiry"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.replayed,true);
+  assert.equal(body.expires_at_utc_ms,receiptExpiry);
+  assert.notEqual(body.expires_at_utc_ms,state.currentExpiry);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
+});
+
+test("Voucher renewal replay succeeds after the consumed voucher has expired", async () => {
+  const receiptExpiry=now+35*86400000;
+  const state=renewalDb({
+    additionalVoucher:{
+      id:"additional-voucher",
+      created_at_utc_ms:now-30*86400000,
+      expires_at_utc_ms:now-1,
+      is_banned:0,
+      bound_device_hash:deviceHash,
+      activated_at_utc_ms:now-29*86400000,
+    },
+    renewalReceipt:{
+      active_voucher_id:"active-voucher",
+      device_hash:deviceHash,
+      extended_by_ms:30*86400000,
+      expires_at_utc_ms:receiptExpiry,
+    },
+  });
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-EXPIRED-CODE-1234",nonce:"renewal-nonce-expired-receipt"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.replayed,true);
+  assert.equal(body.expires_at_utc_ms,receiptExpiry);
   assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
 });
 
