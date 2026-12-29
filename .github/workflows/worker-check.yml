@@ -39,6 +39,9 @@ jobs:
       - name: Bundle Cloudflare Worker without deployment
         run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-check --config cloudflare-worker/wrangler.toml
 
+      - name: Bundle isolated staging Worker without deployment
+        run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-staging-check --config cloudflare-worker/wrangler.staging.toml
+
       - name: Run multi-tenant D1 migration and isolation tests
         run: python3 cloudflare-worker/test/multitenant_smoke.py
 
