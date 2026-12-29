@@ -75,7 +75,7 @@ fun ActivationScreen(
     var migrationMode by remember { mutableStateOf(false) }
     val canRenew = !session.sessionToken.isNullOrBlank() &&
         !session.adminGateLockedOut &&
-        session.expiresAtUtcMs > ServerClock.nowUtcMs()
+        session.expiresAtUtcMs?.let { it > ServerClock.nowUtcMs() } == true
 
     SoftSquareBackdrop {
         Scaffold(
