@@ -28,6 +28,14 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install temporary TypeScript checker and Cloudflare Worker types
+        run: npm install --no-save --no-package-lock typescript @cloudflare/workers-types
+        working-directory: cloudflare-worker
+
+      - name: Type-check Worker source
+        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts
+        working-directory: cloudflare-worker
+
       - name: Bundle Cloudflare Worker without deployment
         run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-check --config cloudflare-worker/wrangler.toml
 
