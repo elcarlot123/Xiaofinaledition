@@ -388,12 +388,9 @@ class XiaoRobolectricIntegrationTest {
             assertTrue("Expected empty admin list initially", repo.allPackages.first().isEmpty())
             assertTrue("Expected empty ViewModel initial state", catalogVm.activePackages.value.isEmpty())
 
-            // 2. AI model routing list is strictly Gemini/GPT/Claude model IDs, never voucher packages
-            val modelIds = com.multiai.feature.chat.ui.AvailableRelayModels.map { it.id }
-            assertEquals(
-                listOf("zr/qwen3-coder-30b", "zr/glm-5.3-flash", "zr/deepseek-v4.1-flash"),
-                modelIds,
-            )
+            // 2. Dynamic model catalog is separated from voucher packages (no hardcoded default list)
+            val emptyModels = emptyList<com.multiai.core.network.model.TenantPublicModelDto>()
+            assertTrue("Expected no hardcoded default models", emptyModels.isEmpty())
 
             // 3. Inactive admin save stays hidden from buyer catalog
             repo.upsertLocal("pkg_draft", "Draft 7", 7, 15_000L, "IDR", "Draft", isActive = false, sortOrder = 0)

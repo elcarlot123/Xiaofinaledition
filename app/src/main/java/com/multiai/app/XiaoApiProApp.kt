@@ -72,6 +72,7 @@ fun XiaoApiProApp(container: AppContainer) {
     val adminVoucherHistory by vm.adminVoucherHistory.collectAsStateWithLifecycle()
     val revealedVoucherCodes by vm.revealedVoucherCodes.collectAsStateWithLifecycle()
     val tenantProviderAdminState by vm.tenantProviderAdminState.collectAsStateWithLifecycle()
+    val tenantBuyerConfig by vm.tenantBuyerConfig.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()

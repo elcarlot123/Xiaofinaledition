@@ -523,7 +523,8 @@ fun ChatScreen(
                                         )
                                     }
                                     Text(
-                                        text = AvailableRelayModels.firstOrNull { it.id == session.selectedModelId }?.label ?: session.selectedModelId,
+                                        text = tenantModels.firstOrNull { it.publicModelId == session.selectedModelId }?.displayName
+                                            ?: session.selectedModelId.ifBlank { "Provider belum dikonfigurasi" },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,

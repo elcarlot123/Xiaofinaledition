@@ -1522,7 +1522,8 @@ class ChatViewModel(
                     tenantId = res.tenantId,
                 )
                 refreshTenantBuyerConfig()
-                _voucherFeedback.value = "Voucher berhasil diaktifkan dan terikat pada perangkat ini."                _destination.value = AppDestination.CHAT
+                _voucherFeedback.value = "Voucher berhasil diaktifkan dan terikat pada perangkat ini."
+                _destination.value = AppDestination.CHAT
             }.onFailure { err ->
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Voucher activation failed.")
             }
@@ -1557,7 +1558,8 @@ class ChatViewModel(
                     tenantId = res.tenantId,
                 )
                 refreshTenantBuyerConfig()
-                _voucherFeedback.value = "Voucher berhasil dipindahkan ke perangkat baru."                _destination.value = AppDestination.CHAT
+                _voucherFeedback.value = "Voucher berhasil dipindahkan ke perangkat baru."
+                _destination.value = AppDestination.CHAT
             }.onFailure { err ->
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Device migration failed.")
             }
