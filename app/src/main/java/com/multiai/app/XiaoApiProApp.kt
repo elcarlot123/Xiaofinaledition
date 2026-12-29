@@ -54,7 +54,6 @@ fun XiaoApiProApp(container: AppContainer) {
     val activeThreadId by vm.activeThreadId.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
     val pinnedMessages by vm.pinnedMessages.collectAsStateWithLifecycle()
-    val presets by vm.presets.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val composerText by vm.composerText.collectAsStateWithLifecycle()
     val streamingMessageId by vm.streamingMessageId.collectAsStateWithLifecycle()
@@ -117,7 +116,6 @@ fun XiaoApiProApp(container: AppContainer) {
                     activeThreadId = activeThreadId,
                     messages = messages,
                     pinnedMessages = pinnedMessages,
-                    presets = presets,
                     searchQuery = searchQuery,
                     composerText = composerText,
                     streamingMessageId = streamingMessageId,
