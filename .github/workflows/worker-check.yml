@@ -2,12 +2,12 @@ name: Xiao Api Pro Worker CI
 
 on:
   pull_request:
-    branches: ["main", "feature/admin-session-30-days"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: ["main", "feature/admin-session-30-days"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
@@ -31,5 +31,8 @@ jobs:
       - name: Bundle Cloudflare Worker without deployment
         run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-check --config cloudflare-worker/wrangler.toml
 
-      - name: Run production-shaped D1 migration smoke tests
-        run: python3 cloudflare-worker/test/migration_smoke.py
+      - name: Run multi-tenant D1 migration and isolation tests
+        run: python3 cloudflare-worker/test/multitenant_smoke.py
+
+      - name: Run provider encryption contract tests
+        run: node --test cloudflare-worker/test/crypto_contract.test.mjs
