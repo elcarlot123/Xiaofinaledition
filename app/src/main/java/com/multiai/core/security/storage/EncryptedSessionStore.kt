@@ -303,7 +303,7 @@ class EncryptedSessionStore(context: Context) {
             !Regex("^[A-Za-z0-9._-]{3,40}$").matches(cleanUsername) ||
             !Regex("^[A-Za-z0-9._-]{1,64}$").matches(cleanPackageId) ||
             cleanTenantId.length > 128 ||
-            cleanTenantId.any { it.isISOControl() }
+            cleanTenantId.any { Character.isISOControl(it) }
         ) return false
 
         fun encode(value: String): String = Base64.encodeToString(
@@ -334,7 +334,7 @@ class EncryptedSessionStore(context: Context) {
             !Regex("^[A-Za-z0-9._-]{3,40}$").matches(username) ||
             !Regex("^[A-Za-z0-9._-]{1,64}$").matches(packageId) ||
             tenantId.length > 128 ||
-            tenantId.any { it.isISOControl() }
+            tenantId.any { Character.isISOControl(it) }
         ) return null
         return PendingVoucherCreateRequest(key, username, packageId, tenantId.ifBlank { null })
     }
