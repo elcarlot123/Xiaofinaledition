@@ -217,7 +217,7 @@ test("Multi-tenant voucher activation enforces username/IP abuse limits", async 
 });
 
 
-function renewalDb({additionalVoucher = null, renewalChanges = [1,1,1]} = {}) {
+function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChanges = [1,1,1,1]} = {}) {
   const batches = [];
   const currentExpiry = now + 5 * 86400000;
   const db = {
@@ -237,6 +237,7 @@ function renewalDb({additionalVoucher = null, renewalChanges = [1,1,1]} = {}) {
                   username:"buyer",
                 };
               }
+              if (sql.includes("FROM voucher_renewals r")) return renewalReceipt;
               if (sql.includes("voucher_hash=?2") && sql.includes("id<>?4")) {
                 return additionalVoucher ?? {
                   id:"additional-voucher",
@@ -296,7 +297,7 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.equal(body.consumed_voucher_hint,"1234");
 
   const renewalBatch=state.batches[1];
-  assert.equal(renewalBatch.length,3);
+  assert.equal(renewalBatch.length,4);
   assert.match(renewalBatch[0].sql,/bound_device_hash=\?1/);
   assert.match(renewalBatch[0].sql,/activated_at_utc_ms=\?3/);
   assert.match(renewalBatch[0].sql,/s\.session_hash=\?8/);
@@ -326,11 +327,43 @@ test("Voucher renewal rejects an already activated or device-bound additional co
   }),env(state.db),cors,now);
 
   assert.equal(response.status,403);
-  assert.equal(state.batches.filter(batch=>batch.length===3).length,0);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
+});
+
+test("Voucher renewal retry returns the receipt for the same active voucher/device without extending twice", async () => {
+  const state=renewalDb({
+    additionalVoucher:{
+      id:"additional-voucher",
+      created_at_utc_ms:now-1000,
+      expires_at_utc_ms:now+30*86400000-1000,
+      is_banned:0,
+      bound_device_hash:deviceHash,
+      activated_at_utc_ms:now-500,
+    },
+    renewalReceipt:{
+      active_voucher_id:"active-voucher",
+      device_hash:deviceHash,
+      extended_by_ms:30*86400000,
+      expires_at_utc_ms:now+35*86400000,
+    },
+  });
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-retry-123"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.renewed,true);
+  assert.equal(body.replayed,true);
+  assert.equal(body.extended_by_ms,30*86400000);
+  assert.equal(body.expires_at_utc_ms,now+35*86400000);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
 });
 
 test("Voucher renewal rejects a no-op/racing consume so a second request cannot add duration twice", async () => {
-  const state=renewalDb({renewalChanges:[0,0,0]});
+  const state=renewalDb({renewalChanges:[0,0,0,0]});
   const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
     method:"POST",
     headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
