@@ -116,17 +116,6 @@ def run() -> None:
     )
     expect_integrity_error(
         db,
-        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
-           VALUES('bad-admin-session','seller_001','admin-1',?,0,?)""",
-        (now + 100000, now),
-    )
-    db.execute(
-        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
-           VALUES('valid-admin-session','seller_002','admin-1',?,0,?)""",
-        (now + 100000, now),
-    )
-    expect_integrity_error(
-        db,
         "INSERT INTO audit_logs(id,tenant_id,event_type,actor_fingerprint,detail,created_at_utc_ms) VALUES('bad-audit','unknown-tenant','TEST','admin','x',?)",
         (now,),
     )
@@ -202,6 +191,18 @@ def run() -> None:
         (now,),
     )
     assert db.execute("SELECT count(*) FROM tenant_admin_credentials WHERE tenant_id='seller_001'").fetchone()[0] == 0
+
+    expect_integrity_error(
+        db,
+        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('bad-admin-session','seller_001','admin-1',?,0,?)""",
+        (now + 100000, now),
+    )
+    db.execute(
+        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('valid-admin-session','seller_002','admin-1',?,0,?)""",
+        (now + 100000, now),
+    )
 
     # Migration codes are tenant-scoped, expire, and can be consumed only once.
     db.execute(
