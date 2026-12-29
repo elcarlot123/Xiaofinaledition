@@ -96,6 +96,7 @@ export function validateProviderBaseUrl(value: unknown, _legacyAllowlistRaw?: st
     if (!host || host.length > 253 || !validHostname.test(host) || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
     if (reservedSuffixes.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))) return null;
     if (host === "metadata.google.internal") return null;
+    u.hostname = host;
     u.hash = "";
     u.search = "";
     return u.toString().replace(/\/$/, "");
@@ -437,7 +438,10 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       const rawModels = Array.isArray(record.data) ? record.data : Array.isArray(record.models) ? record.models : null;
       if (!rawModels) return reply({error:"provider_model_catalog_invalid"},502,cors);
       const unique = new Map<string,{upstream_model_id:string;display_name:string}>();
+      let inspected = 0;
       for (const item of rawModels) {
+        if (inspected >= 100) break;
+        inspected += 1;
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         const model = item as Record<string,unknown>;
         const modelId = typeof model.id === "string" ? model.id.trim() : "";
@@ -449,7 +453,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         if (unique.size >= 100) break;
       }
       if (unique.size === 0) return reply({error:"provider_model_catalog_empty"},502,cors);
-      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>100},200,cors);
+      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>inspected},200,cors);
     } catch {
       return reply({error:"provider_model_discovery_failed"},502,cors);
     }
