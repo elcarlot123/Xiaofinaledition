@@ -406,8 +406,9 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       ).bind(id,tenantId,name,days,Math.round(price),currency,note,p.is_active===false?0:1,Number.isInteger(p.sort_order)?p.sort_order:0,now));
     }
     try { if(statements.length) await env.DB.batch(statements); } catch { return reply({error:"package_save_failed"},409,cors); }
-    await auditTenant(env,tenantId,"PACKAGES_SYNC","Saved " + statements.length + " packages");
-    return reply({saved:statements.length},200,cors);
+    const savedCount=b.packages.length;
+    await auditTenant(env,tenantId,"PACKAGES_SYNC","Saved " + savedCount + " packages");
+    return reply({saved:savedCount},200,cors);
   }
 
   const buyers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/buyers$/);
