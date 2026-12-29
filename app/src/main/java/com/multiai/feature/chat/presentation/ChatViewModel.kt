@@ -190,6 +190,22 @@ class ChatViewModel(
     private var voucherRefreshJob: Job? = null
 
     init {
+        pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+            PendingAdminVoucherRequest(
+                idempotencyKey = saved.idempotencyKey,
+                username = saved.username,
+                packageId = saved.packageId,
+                tenantId = saved.tenantId,
+            )
+        }
+        if (pendingAdminVoucherRequest != null) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Ada permintaan voucher sebelumnya yang statusnya belum dipastikan. Verifikasi Admin pada tenant yang sama, lalu gunakan Coba Lagi dengan kunci idempotensi tersimpan.",
+                isError = true,
+                canRetry = true,
+                isPending = true,
+            )
+        }
         viewModelScope.launch {
             if (chatDao.countPresets() == 0) {
                 chatDao.upsertPresets(defaultPresets())
@@ -1058,6 +1074,16 @@ class ChatViewModel(
 
 
     fun createAdminVoucher(usernameInput: String, packageId: String) {
+        if (pendingAdminVoucherRequest == null) {
+            pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        }
         if (pendingAdminVoucherRequest != null) {
             _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
                 message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama atau Batalkan & Reset.",
@@ -1098,11 +1124,34 @@ class ChatViewModel(
             packageId = packageId,
             tenantId = tenantAdminContext()?.tenantId,
         )
+        val persisted = sessionStore.savePendingVoucherCreateRequest(
+            idempotencyKey = pending.idempotencyKey,
+            username = pending.username,
+            packageId = pending.packageId,
+            tenantId = pending.tenantId,
+        )
+        if (!persisted) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Kunci idempotensi permintaan tidak dapat disimpan ke penyimpanan aman. Tidak ada permintaan yang dikirim.",
+                isError = true,
+            )
+            return
+        }
         pendingAdminVoucherRequest = pending
         submitAdminVoucherRequest(pending)
     }
 
     fun retryAdminVoucherCreation() {
+        if (pendingAdminVoucherRequest == null) {
+            pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        }
         val pending = pendingAdminVoucherRequest ?: return
         if (_adminProofToken.value.isNullOrBlank()) {
             _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
@@ -1118,6 +1167,7 @@ class ChatViewModel(
 
     fun resetPendingAdminVoucherCreation() {
         pendingAdminVoucherRequest = null
+        sessionStore.clearPendingVoucherCreateRequest()
         _adminVoucherCreationState.value = AdminVoucherCreationState(
             message = "Permintaan lama dilepas dari memori. Jika server sudah berhasil membuat voucher, voucher tersebut tetap ada dan tidak dibatalkan.",
         )
@@ -1247,6 +1297,7 @@ class ChatViewModel(
                 }
                 if (response.recoveryExpired || response.voucherCode.isNullOrBlank()) {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher sudah dibuat, tetapi jendela pemulihan kode 15 menit telah berakhir. Jangan ulangi permintaan lama untuk membuat voucher baru.",
                         voucherId = response.voucherId,
@@ -1264,6 +1315,7 @@ class ChatViewModel(
                     )
                 } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher berhasil dibuat dan riwayat terenkripsi tersimpan. Buka kembali Admin Settings setelah verifikasi untuk menampilkan kode dari Riwayat Voucher Admin.",
                         voucherId = response.voucherId,
@@ -1271,6 +1323,7 @@ class ChatViewModel(
                     )
                 } else {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher berhasil dibuat dan disimpan terenkripsi di Riwayat Voucher Admin. Salin kode sekarang; tampilan kode saat ini hanya sementara.",
                         voucherCode = response.voucherCode,
@@ -1304,6 +1357,7 @@ class ChatViewModel(
                     errorCode == "recovery_key_misconfigured" ||
                         errorCode == "voucher_recovery_key_missing" -> {
                         pendingAdminVoucherRequest = null
+                        sessionStore.clearPendingVoucherCreateRequest()
                         _adminVoucherCreationState.value = AdminVoucherCreationState(
                             message = "Secret VOUCHER_RECOVERY_KEY di Cloudflare belum benar. Tidak ada voucher yang dibuat oleh permintaan ini. Perbaiki secret lalu coba Generate kembali.",
                             isError = true,
@@ -1317,6 +1371,7 @@ class ChatViewModel(
                     }
                     else -> {
                         pendingAdminVoucherRequest = null
+                        sessionStore.clearPendingVoucherCreateRequest()
                         val message = when (errorCode) {
                             "package_changed" -> "Durasi paket berubah di server. Sinkronkan ulang katalog, lalu buat permintaan baru."
                             "package_inactive" -> "Paket sudah tidak aktif di server."
