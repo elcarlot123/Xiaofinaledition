@@ -737,7 +737,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
           if (!part || typeof part !== "object") return reply({error:"invalid_content_part"},400,cors);
           if (part.type === "text" && typeof part.text === "string") {
             textBytes += new TextEncoder().encode(part.text).length;
-          } else if (part.type === "image_url" && part.image_url && typeof part.image_url === "object') {
+          } else if (part.type === "image_url" && part.image_url && typeof part.image_url === "object") {
             imageCount++;
             const imageUrl = part.image_url.url;
             if (typeof imageUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUrl) || imageUrl.length > 7*1024*1024) return reply({error:"invalid_image_attachment"},413,cors);
