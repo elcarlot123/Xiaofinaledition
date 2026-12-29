@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -41,7 +40,7 @@ import com.example.R
 
 /**
  * Gemini-inspired floating capsule composer with quota-saver compact mode toggle,
- * prompt presets button, spring send/stop action, and 48.dp touch targets.
+ * inline attachment controls, compact mode toggle, and spring send/stop action.
  */
 @Composable
 fun CapsuleComposer(
@@ -51,7 +50,7 @@ fun CapsuleComposer(
     chatEnabled: Boolean,
     compactMode: Boolean,
     onToggleCompactMode: () -> Unit,
-    onOpenPresets: () -> Unit,
+    attachmentControls: @Composable () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
     hasAttachments: Boolean = false,
@@ -133,20 +132,12 @@ fun CapsuleComposer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenPresets()
-                            },
-                            modifier = Modifier.testTag("open_presets_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = stringResource(R.string.cd_prompt_presets),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            attachmentControls()
                         }
 
                         Surface(

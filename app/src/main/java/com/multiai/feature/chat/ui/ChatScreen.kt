@@ -135,7 +135,6 @@ fun ChatScreen(
 
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var showPresetsSheet by remember { mutableStateOf(false) }
     val relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl)
 
     LaunchedEffect(toastMessage) {
@@ -545,13 +544,6 @@ fun ChatScreen(
                     )
                 },
                 bottomBar = {
-                    Column {
-                    ChatAttachmentControls(
-                        enabled = session.chatEnabled && streamingMessageId == null,
-                        clearSignal = attachmentClearSignal,
-                        onAttachmentsChanged = { pendingAttachments = it },
-                        onError = { scope.launch { snackbarHostState.showSnackbar(it) } },
-                    )
                     VoucherGatedComposer(
                         session = session,
                         value = composerText,
@@ -559,14 +551,20 @@ fun ChatScreen(
                         isStreaming = streamingMessageId != null,
                         hasAttachments = pendingAttachments.isNotEmpty(),
                         onToggleCompactMode = onToggleCompactMode,
-                        onOpenPresets = { showPresetsSheet = true },
+                        attachmentControls = {
+                            ChatAttachmentControls(
+                                enabled = session.chatEnabled && streamingMessageId == null,
+                                clearSignal = attachmentClearSignal,
+                                onAttachmentsChanged = { pendingAttachments = it },
+                                onError = { scope.launch { snackbarHostState.showSnackbar(it) } },
+                            )
+                        },
                         onSend = {
                             if (pendingAttachments.isEmpty()) onSendMessage()
                             else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList(); attachmentClearSignal++ }
                         },
                         onCancelStream = onCancelStream,
                     )
-                    }
                 },
             ) { innerPadding ->
                 Column(
@@ -649,13 +647,6 @@ fun ChatScreen(
         )
     }
 
-    if (showPresetsSheet) {
-        PromptPresetsSheet(
-            presets = presets,
-            onApplyPreset = { onComposerChange(it.prompt) },
-            onDismiss = { showPresetsSheet = false },
-        )
-    }
 }
 
 @Composable
@@ -763,7 +754,7 @@ private fun VoucherGatedComposer(
     onValueChange: (String) -> Unit,
     isStreaming: Boolean,
     onToggleCompactMode: () -> Unit,
-    onOpenPresets: () -> Unit,
+    attachmentControls: @Composable () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
     hasAttachments: Boolean,
@@ -794,7 +785,7 @@ private fun VoucherGatedComposer(
         hasAttachments = hasAttachments,
         compactMode = session.compactMode,
         onToggleCompactMode = onToggleCompactMode,
-        onOpenPresets = onOpenPresets,
+        attachmentControls = attachmentControls,
         onSend = onSend,
         onCancelStream = onCancelStream,
     )
