@@ -7,6 +7,7 @@ on:
     paths:
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/wrangler.staging.toml"
+      - "cloudflare-worker/test/d1_concurrent_activation_live.mjs"
       - ".github/workflows/deploy-job2-staging.yml"
   workflow_dispatch:
 
@@ -47,3 +48,10 @@ jobs:
         run: |
           curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
+
+      - name: Run concurrent activation against real staging D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
+        run: node cloudflare-worker/test/d1_concurrent_activation_live.mjs
