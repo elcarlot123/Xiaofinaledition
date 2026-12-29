@@ -443,6 +443,10 @@ class XiaoRobolectricIntegrationTest {
                 return nextBehavior(endpointUrl)
             }
 
+            override suspend fun getTenantBuyerVoucherPackages(
+                endpointUrl: String,
+            ) = error("unused")
+
             override suspend fun saveAdminVoucherPackages(
                 endpointUrl: String,
                 adminProofToken: String,
