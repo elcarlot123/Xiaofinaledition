@@ -14,6 +14,10 @@ on:
         required: true
         default: true
         type: boolean
+      confirm_staging_deploy:
+        description: "Type DEPLOY_STAGING to authorize deployment to the isolated staging Worker"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -28,6 +32,17 @@ jobs:
     steps:
       - name: Checkout workflow definition
         uses: actions/checkout@v4
+
+      - name: Require explicit staging deployment confirmation
+        env:
+          CONFIRM_STAGING_DEPLOY: ${{ inputs.confirm_staging_deploy }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM_STAGING_DEPLOY" != "DEPLOY_STAGING" ]]; then
+            echo "Refusing staging deployment: explicit confirmation string is missing."
+            exit 1
+          fi
 
       - name: Checkout JOB2 source separately
         uses: actions/checkout@v4
@@ -53,6 +68,7 @@ jobs:
           test -f job2-source/cloudflare-worker/test/d1_concurrent_activation_live.mjs
           test -f job2-source/cloudflare-worker/test/staging_tenant_http_auth_live.mjs
           test -f job2-source/cloudflare-worker/test/dns_rebinding_live.mjs
+          test -f job2-source/cloudflare-worker/migrations/0008_tenant_model_fallback.sql
           python3 - <<'PY'
           import pathlib
           import tomllib
@@ -68,16 +84,10 @@ jobs:
           assert databases[0].get("database_id") != "ee57f483-c436-42a6-8535-6df5287908ef"
           assert config.get("name") != "xiao-api-pro-relay"
           variables = config.get("vars", {})
-          assert variables.get("PROVIDER_HOST_ALLOWLIST") == "api.zephrouter.com"
+          assert "PROVIDER_HOST_ALLOWLIST" not in variables, "dynamic providers must not require a global hostname allowlist"
           assert "triggers" not in config, "staging must not inherit production cron triggers"
-          print("PASS: staging Worker/D1 identity, provider allowlist, and no production cron")
+          print("PASS: staging Worker/D1 identity, dynamic provider policy, and no production cron")
           PY
-
-      - name: Verify existing staging health endpoint
-        shell: bash
-        run: |
-          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
-            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
       - name: Ensure temporary test secrets will not overwrite staging credentials
         id: test_secret_guard
@@ -92,13 +102,70 @@ jobs:
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
           jq -e '.success == true' <<< "$response" >/dev/null
-          for name in SESSION_SIGNING_SECRET PROVIDER_ENCRYPTION_ROOT PROVIDER_HOST_ALLOWLIST; do
+          for name in SESSION_SIGNING_SECRET PROVIDER_ENCRYPTION_ROOT; do
             if jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
               echo "BLOCKED: $name already exists on staging; refusing to overwrite a pre-existing secret."
               exit 1
             fi
           done
           echo "PASS: temporary test secret names are absent; tests cannot overwrite existing staging secrets."
+
+      - name: Verify required operational staging secrets before deployment
+        if: ${{ !inputs.run_live_security_tests }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          response="$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
+          jq -e '.success == true' <<< "$response" >/dev/null
+          required=(
+            ADMIN_HMAC_SECRET
+            SESSION_SIGNING_SECRET
+            VOUCHER_PEPPER
+            VOUCHER_RECOVERY_KEY
+            PROVIDER_ENCRYPTION_ROOT
+            ADMIN_CREDENTIAL_ENCRYPTION_KEY
+          )
+          missing=()
+          for name in "${required[@]}"; do
+            if ! jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
+              missing+=("$name")
+            fi
+          done
+          if (("${#missing[@]}" > 0)); then
+            printf 'BLOCKED: missing independent staging Worker secrets: %s\n' "${missing[*]}"
+            echo "No deployment was attempted. Do not copy production secret values."
+            exit 1
+          fi
+          echo "PASS: required staging Worker secret names are present; secret values were not read."
+
+      - name: Apply pending staging D1 migrations
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: job2-source/cloudflare-worker
+          command: d1 migrations apply xiaoapipro-job2-staging --remote --config wrangler.staging.toml
+
+      - name: Deploy isolated staging candidate
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: job2-source/cloudflare-worker
+          command: deploy --config wrangler.staging.toml
+
+      - name: Verify deployed staging Worker health
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
       - name: Run concurrent activation against real staging D1
         working-directory: job2-source
@@ -165,7 +232,7 @@ jobs:
           ];
           for (const sql of cleanupSql) await cf(d1, "POST", { sql, params: [] });
 
-          for (const name of ["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]) {
+          for (const name of ["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT"]) {
             const response = await fetch(`${root}/workers/scripts/${worker}/secrets/${name}`, {
               method: "DELETE",
               headers: { Authorization: `Bearer ${token}` },
@@ -187,7 +254,7 @@ jobs:
           });
 
           const settings = await cf(`/workers/scripts/${worker}/settings`);
-          const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]);
+          const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT"]);
           const lingering = (settings.bindings || []).filter((binding) => temporaryNames.has(binding.name) && binding.type === "secret_text");
           if (lingering.length) throw new Error("Temporary secret bindings remain after cleanup: " + lingering.map((item) => item.name).join(", "));
           console.log("PASS: temporary test secrets removed, test fixtures cleaned, and clean staging version redeployed.");
@@ -200,58 +267,6 @@ jobs:
           curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
-      - name: Verify required operational staging secrets before deployment
-        if: ${{ !inputs.run_live_security_tests }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -n "$CLOUDFLARE_API_TOKEN"
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-          response="$(curl --fail-with-body --silent --show-error \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
-          jq -e '.success == true' <<< "$response" >/dev/null
-          required=(
-            ADMIN_HMAC_SECRET
-            SESSION_SIGNING_SECRET
-            VOUCHER_PEPPER
-            VOUCHER_RECOVERY_KEY
-            PROVIDER_ENCRYPTION_ROOT
-            ADMIN_CREDENTIAL_ENCRYPTION_KEY
-            ZEPHROUTER_API_KEY
-          )
-          missing=()
-          for name in "${required[@]}"; do
-            if ! jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
-              missing+=("$name")
-            fi
-          done
-          if (("${#missing[@]}" > 0)); then
-            printf 'BLOCKED: missing independent staging Worker secrets: %s\n' "${missing[*]}"
-            echo "No deployment was attempted. Do not copy production secret values."
-            exit 1
-          fi
-          echo "PASS: required staging Worker secret names are present; secret values were not read."
-
-      - name: Deploy isolated staging Worker only
-        if: ${{ !inputs.run_live_security_tests }}
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: job2-source/cloudflare-worker
-          command: deploy --config wrangler.staging.toml
-
-      - name: Verify deployed staging Worker and D1 binding
-        if: ${{ !inputs.run_live_security_tests }}
-        shell: bash
-        run: |
-          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
-            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
-
       - name: Report security-test mode (no application deployment)
         if: ${{ inputs.run_live_security_tests }}
-        run: echo "Live staging security tests completed; temporary secrets were removed. Application deployment was intentionally skipped."
+        run: echo "Staging candidate deployed; live security tests completed and temporary secrets were removed."
