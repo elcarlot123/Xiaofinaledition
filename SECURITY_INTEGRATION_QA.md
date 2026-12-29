@@ -188,3 +188,16 @@ Exact observed baseline:
 - Production live D1 has not changed; migration 0001 is still the only recorded migration. The new deploy preflight is therefore expected to block dispatch until an approved migration plan is completed and verified.
 - No production deploy, D1 write/migration, production secret update, rollback, or PR merge occurred.
 
+
+
+## 2026-12-29 — D1 deploy preflight strengthened with live table checks
+
+- Production deploy workflow now checks both required migration names and actual tables via read-only remote Wrangler D1 queries.
+- Required applied migrations: 0001 and 0003–0009.
+- Required live tables: `tenants`, `tenant_admins`, `tenant_providers`, `tenant_models`, `buyer_accounts`, `voucher_renewals`.
+- Any CLI/JSON/query failure or missing migration/table exits non-zero before Worker deployment.
+- Identical workflow SHA `6514873edcfe142cf5be4162427e3f33aad9f545` copied to the JOB6 branch; commit `b127637e2cf442a762ee328a747fb409eb0e6183`.
+- PR #36 current head `38bb058ff56cb65dc5af4124948430259f0e025f`; fresh Android CI `52495057354` pending at time of this note.
+- JOB6 PR #30 current head `b127637e2cf442a762ee328a747fb409eb0e6183`; Worker CI `52495069618` queued and Android CI `52495069622` pending.
+- No production deploy, D1 write, migration or secret changes were performed.
+
