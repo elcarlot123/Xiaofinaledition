@@ -188,6 +188,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     selectedPackageLabel = selectedPackageLabel,
                     onClearSelectedPackage = vm::clearSelectedPackage,
                     onActivate = vm::activateVoucher,
+                    onRenew = vm::renewVoucher,
                     onMigrate = vm::migrateDevice,
                     onDismissLockoutRetry = vm::dismissLockoutToLocalWorkspace,
                     onBack = { vm.navigateTo(AppDestination.CHAT) },
