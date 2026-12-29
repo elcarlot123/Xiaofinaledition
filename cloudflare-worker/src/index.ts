@@ -1,5 +1,6 @@
 import {
   decryptRecoveryPayload,
+  decryptTenantSecret,
   encryptRecoveryPayload,
   hmacSha256Hex,
   pepperedHash,
@@ -7,6 +8,7 @@ import {
   shortFingerprint,
   timingSafeEqualHex,
 } from "./crypto";
+import { handleTenantRoutes, validateProviderBaseUrl } from "./tenant";
 
 export interface Env {
   DB: D1Database;
@@ -16,6 +18,9 @@ export interface Env {
   VOUCHER_PEPPER: string;
   SESSION_SIGNING_SECRET: string;
   VOUCHER_RECOVERY_KEY?: string;
+  PROVIDER_ENCRYPTION_ROOT?: string;
+  ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
+  PROVIDER_HOST_ALLOWLIST?: string;
   DEFAULT_MODEL: string;
   FALLBACK_MODEL: string;
   ALLOWED_ORIGIN?: string;
@@ -33,7 +38,7 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   if (allowed && origin === allowed) {
     return {
       "Access-Control-Allow-Origin": allowed,
-      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App, Idempotency-Key",
       Vary: "Origin",
     };
@@ -80,7 +85,7 @@ async function audit(
 ): Promise<void> {
   await db
     .prepare(
-      "INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+      "INSERT INTO audit_logs (id, tenant_id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'seller_001', ?2, ?3, ?4, ?5)",
     )
     .bind(crypto.randomUUID(), eventType, shortFingerprint(deviceHash), detail, nowMs)
     .run();
@@ -128,8 +133,9 @@ async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId
     .prepare(
       `SELECT s.voucher_id, s.device_hash, s.expires_at_utc_ms, s.revoked, v.is_banned, v.expires_at_utc_ms AS v_exp
        FROM sessions s
-       JOIN vouchers v ON v.id = s.voucher_id
-       WHERE s.session_hash = ?1`,
+       JOIN vouchers v ON v.id = s.voucher_id AND v.tenant_id = s.tenant_id
+       JOIN tenants t ON t.tenant_id = v.tenant_id
+       WHERE s.session_hash = ?1 AND s.tenant_id = 'seller_001' AND t.status = 'active' AND v.bound_device_hash = s.device_hash`,
     )
     .bind(tokenHash)
     .first<{
@@ -155,7 +161,7 @@ async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
   const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
   const now = Date.now();
   const row = await env.DB
-    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL")
     .bind(tokenHash)
     .first<{ expires_at_utc_ms: number; revoked: number }>();
   if (!row) return false;
@@ -185,7 +191,7 @@ function generateVoucherCode(): string {
 }
 
 async function findVoucherIdempotency(env: Env, key: string): Promise<VoucherIdempotencyRow | null> {
-  return env.DB.prepare("SELECT idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms FROM voucher_idempotency WHERE idempotency_key = ?1").bind(key).first<VoucherIdempotencyRow>();
+  return env.DB.prepare("SELECT idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms FROM voucher_idempotency WHERE tenant_id = 'seller_001' AND idempotency_key = ?1").bind(key).first<VoucherIdempotencyRow>();
 }
 
 async function replayVoucherCreation(row: VoucherIdempotencyRow, requestHash: string, env: Env, cors: Record<string, string>): Promise<Response> {
@@ -214,12 +220,17 @@ async function callUpstreamStream(
   maxTokens: number,
   env: Env,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
-  const baseUrl = (env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1").replace(/\/+$/, "");
+  const baseUrl = validateProviderBaseUrl(
+    env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1",
+    env.PROVIDER_HOST_ALLOWLIST,
+  );
+  if (!baseUrl) return { ok: false, status: 503, body: null, provider: "openai" };
   const apiKey = env.ZEPHROUTER_API_KEY || "";
   const targetModel = model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
@@ -250,6 +261,18 @@ export default {
     const now = Date.now();
     const deviceHash = req.headers.get("X-Device-ID") ?? "";
 
+    if (req.method === "GET" && url.pathname === "/healthz") {
+      try {
+        await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+        return json({ ok: true, d1: "ok" }, 200, { ...cors, "Cache-Control": "no-store" });
+      } catch {
+        return json({ ok: false, d1: "unavailable" }, 503, { ...cors, "Cache-Control": "no-store" });
+      }
+    }
+
+    const tenantResponse = await handleTenantRoutes(req, env, cors, now);
+    if (tenantResponse) return tenantResponse;
+
     if (req.method === "POST" && url.pathname === "/v1/voucher/activate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; voucher_code?: string; nonce?: string }>(req);
@@ -275,7 +298,7 @@ export default {
 
       const vHash = await pepperedHash(body.voucher_code, env.VOUCHER_PEPPER);
       const voucher = await env.DB
-        .prepare("SELECT * FROM vouchers WHERE voucher_hash = ?1 AND username = ?2")
+        .prepare("SELECT * FROM vouchers WHERE tenant_id = 'seller_001' AND voucher_hash = ?1 AND username = ?2 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')")
         .bind(vHash, body.username.trim())
         .first<{
           id: string;
@@ -289,30 +312,31 @@ export default {
         !voucher ||
         voucher.is_banned !== 0 ||
         now >= voucher.expires_at_utc_ms ||
-        (voucher.bound_device_hash !== null && voucher.bound_device_hash !== deviceHash)
+        voucher.bound_device_hash !== null
       ) {
         // Keep credential-state details indistinguishable to reduce username/code enumeration.
         return json({ error: "Invalid voucher credentials" }, 401, cors);
       }
 
       const shortFp = shortFingerprint(deviceHash);
-      if (!voucher.bound_device_hash) {
-        await env.DB
-          .prepare(
-            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE id = ?4",
-          )
-          .bind(deviceHash, shortFp, now, voucher.id)
-          .run();
-      }
-
       const rawSession = randomHex(32);
       const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
-      await env.DB
-        .prepare(
-          "INSERT INTO sessions (session_hash, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-        )
-        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
-        .run();
+      let activationBatch: D1Result[];
+      try {
+        activationBatch = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE tenant_id = 'seller_001' AND id = ?4 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')",
+          ).bind(deviceHash, shortFp, now, voucher.id),
+          env.DB.prepare(
+            "INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) SELECT ?1, 'seller_001', ?2, ?3, ?4, 0, ?5 WHERE changes()=1",
+          ).bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now),
+        ]);
+      } catch {
+        return json({ error: "Voucher activation failed" }, 503, cors);
+      }
+      if ((activationBatch[0]?.meta?.changes ?? 0) !== 1 || (activationBatch[1]?.meta?.changes ?? 0) !== 1) {
+        return json({ error: "Voucher already activated" }, 409, cors);
+      }
 
       await clearActivationRateLimit(env.DB, activationLimit.keys);
       await audit(env.DB, "VOUCHER_ACTIVATE", deviceHash, `Activated for ${voucher.username}`, now);
@@ -349,36 +373,44 @@ export default {
       }
       const codeHash = await pepperedHash(body.migration_code, env.VOUCHER_PEPPER);
       const mig = await env.DB
-        .prepare("SELECT * FROM migration_codes WHERE code_hash = ?1 AND used = 0")
+        .prepare("SELECT * FROM migration_codes WHERE tenant_id = 'seller_001' AND code_hash = ?1 AND used = 0")
         .bind(codeHash)
         .first<{ voucher_id: string; expires_at_utc_ms: number }>();
       if (!mig || now >= mig.expires_at_utc_ms) return json({ error: "Invalid or expired migration code" }, 403, cors);
 
       const voucher = await env.DB
-        .prepare("SELECT * FROM vouchers WHERE id = ?1 AND username = ?2")
+        .prepare("SELECT * FROM vouchers WHERE tenant_id = 'seller_001' AND id = ?1 AND username = ?2")
         .bind(mig.voucher_id, body.username.trim())
-        .first<{ id: string; username: string; expires_at_utc_ms: number; is_banned: number }>();
-      if (!voucher || voucher.is_banned !== 0 || now >= voucher.expires_at_utc_ms) {
+        .first<{ id: string; username: string; expires_at_utc_ms: number; is_banned: number; bound_device_hash: string | null }>();
+      if (!voucher || voucher.is_banned !== 0 || now >= voucher.expires_at_utc_ms || !voucher.bound_device_hash) {
         return json({ error: "Voucher ineligible for migration" }, 403, cors);
       }
 
       const shortFp = shortFingerprint(deviceHash);
-      await env.DB.batch([
-        env.DB.prepare("UPDATE migration_codes SET used = 1 WHERE code_hash = ?1").bind(codeHash),
-        env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE voucher_id = ?1").bind(voucher.id),
-        env.DB
-          .prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE id = ?3")
-          .bind(deviceHash, shortFp, voucher.id),
-      ]);
-
       const rawSession = randomHex(32);
       const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
-      await env.DB
-        .prepare(
-          "INSERT INTO sessions (session_hash, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-        )
-        .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now)
-        .run();
+      let migrationBatch: D1Result[];
+      try {
+        migrationBatch = await env.DB.batch([
+          env.DB.prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE tenant_id = 'seller_001' AND id = ?3 AND bound_device_hash IS NOT NULL AND bound_device_hash <> ?1 AND is_banned=0 AND expires_at_utc_ms>?4 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')")
+            .bind(deviceHash, shortFp, voucher.id, now),
+          env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id='seller_001' AND code_hash=?1 AND voucher_id=?2 AND used=0 AND expires_at_utc_ms>?3 AND changes()=1")
+            .bind(codeHash, voucher.id, now),
+          env.DB.prepare("INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) SELECT ?1, 'seller_001', ?2, ?3, ?4, 0, ?5 WHERE changes()=1")
+            .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now),
+          env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id='seller_001' AND voucher_id=?1 AND session_hash<>?2 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?2 AND revoked=0)")
+            .bind(voucher.id, sessionHash),
+        ]);
+      } catch {
+        return json({ error: "Device migration failed" }, 503, cors);
+      }
+      if (
+        (migrationBatch[0]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[1]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[2]?.meta?.changes ?? 0) !== 1
+      ) {
+        return json({ error: "Invalid, expired, already-used, or ineligible migration code" }, 409, cors);
+      }
 
       await audit(env.DB, "DEVICE_MIGRATE", deviceHash, `Migrated ${voucher.username}`, now);
       return json({
@@ -467,7 +499,7 @@ export default {
       if (rawProof.length < 32) return json({ valid: false }, 401, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const session = await env.DB
-        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL")
         .bind(tokenHash)
         .first<{ expires_at_utc_ms: number; revoked: number }>();
       if (!session || session.revoked !== 0 || now >= session.expires_at_utc_ms) {
@@ -485,7 +517,7 @@ export default {
       if (rawProof.length < 32) return json({ error: "Admin proof required" }, 400, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const revoked = await env.DB
-        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND revoked = 0")
+        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL AND revoked = 0")
         .bind(tokenHash)
         .run();
       await audit(env.DB, "ADMIN_LOGOUT", deviceHash || "unknown", "Admin proof session revoked", now);
@@ -497,7 +529,7 @@ export default {
         .prepare(
           `SELECT id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms
            FROM voucher_packages
-           WHERE is_active = 1
+           WHERE tenant_id = 'seller_001' AND is_active = 1 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')
            ORDER BY sort_order ASC, price_idr ASC`,
         )
         .all<{
@@ -596,15 +628,17 @@ export default {
       }
 
       const statements: D1PreparedStatement[] = [
-        env.DB.prepare("DELETE FROM voucher_packages"),
+        env.DB.prepare("UPDATE voucher_packages SET is_active=0 WHERE tenant_id = 'seller_001'"),
       ];
       for (const p of normalized) {
         statements.push(
           env.DB
             .prepare(
               `INSERT INTO voucher_packages
-               (id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+               (id, tenant_id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms)
+               VALUES (?1, 'seller_001', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+               ON CONFLICT(tenant_id,id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price_idr=excluded.price_idr,currency=excluded.currency,quota_note=excluded.quota_note,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms
+               WHERE voucher_packages.tenant_id='seller_001'`,
             )
             .bind(
               p.id,
@@ -648,7 +682,7 @@ export default {
         return json({ error: "recovery_key_misconfigured" }, 500, cors);
       }
 
-      const pkg = await env.DB.prepare("SELECT id, name, duration_days, is_active FROM voucher_packages WHERE id = ?1")
+      const pkg = await env.DB.prepare("SELECT id, name, duration_days, is_active FROM voucher_packages WHERE tenant_id = 'seller_001' AND id = ?1")
         .bind(packageId).first<{ id: string; name: string; duration_days: number; is_active: number }>();
       if (!pkg) return json({ error: "package_not_found" }, 404, cors);
       if (pkg.is_active !== 1) return json({ error: "package_inactive" }, 409, cors);
@@ -675,9 +709,9 @@ export default {
         const encryptedResponse = await encryptRecoveryPayload(JSON.stringify(payload), recoveryKey, aad);
         try {
           await env.DB.batch([
-            env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms, ciphertext_purged_at_utc_ms) VALUES (?1, ?2, 'completed', ?3, ?4, ?5, 201, ?6, ?7, ?8, NULL)")
+            env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key, tenant_id, request_hash, status, voucher_id, voucher_hint, package_id, response_status, encrypted_response, created_at_utc_ms, ciphertext_expires_at_utc_ms, ciphertext_purged_at_utc_ms) VALUES (?1, 'seller_001', ?2, 'completed', ?3, ?4, ?5, 201, ?6, ?7, ?8, NULL)")
               .bind(idempotencyKey, requestHash, voucherId, voucherHint, packageId, encryptedResponse, now, ciphertextExpiresAt),
-            env.DB.prepare("INSERT INTO vouchers (id, username, voucher_hash, bound_device_hash, device_fingerprint_short, expires_at_utc_ms, is_banned, created_at_utc_ms, activated_at_utc_ms, package_id) VALUES (?1, ?2, ?3, NULL, NULL, ?4 + (SELECT duration_days * 86400000 FROM voucher_packages WHERE id = ?5 AND is_active = 1 AND duration_days = ?6), 0, ?4, NULL, ?5)")
+            env.DB.prepare("INSERT INTO vouchers (id, tenant_id, username, voucher_hash, bound_device_hash, device_fingerprint_short, expires_at_utc_ms, is_banned, created_at_utc_ms, activated_at_utc_ms, package_id) VALUES (?1, 'seller_001', ?2, ?3, NULL, NULL, ?4 + (SELECT duration_days * 86400000 FROM voucher_packages WHERE tenant_id = 'seller_001' AND id = ?5 AND is_active = 1 AND duration_days = ?6), 0, ?4, NULL, ?5)")
               .bind(voucherId, username, voucherHash, now, packageId, durationDays),
             env.DB.prepare("INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'ADMIN_VOUCHER_CREATE', ?2, ?3, ?4)")
               .bind(crypto.randomUUID(), shortFingerprint(deviceHash || "admin"), "Created voucher for package " + packageId, now),
@@ -689,7 +723,7 @@ export default {
         } catch {
           const winner = await findVoucherIdempotency(env, idempotencyKey);
           if (winner) return replayVoucherCreation(winner, requestHash, env, cors);
-          const latestPackage = await env.DB.prepare("SELECT id, is_active, duration_days FROM voucher_packages WHERE id = ?1")
+          const latestPackage = await env.DB.prepare("SELECT id, is_active, duration_days FROM voucher_packages WHERE tenant_id = 'seller_001' AND id = ?1")
             .bind(packageId).first<{ id: string; is_active: number; duration_days: number }>();
           if (!latestPackage) return json({ error: "package_not_found" }, 404, cors);
           if (latestPackage.is_active !== 1) return json({ error: "package_inactive" }, 409, cors);
@@ -744,7 +778,22 @@ export default {
         return json({ error: "Attachment limits exceeded" }, 413, cors);
       }
 
-      if (!env.ZEPHROUTER_API_KEY) {
+      let relayEnv: Env = env;
+      const legacyProvider = await env.DB.prepare(
+        "SELECT provider_id,base_url,token_ciphertext,token_nonce,token_tag,key_version FROM tenant_providers WHERE tenant_id = 'seller_001' AND provider_id = 'provider_legacy_zephrouter' AND status = 'active'",
+      ).first<{provider_id:string;base_url:string;token_ciphertext:string;token_nonce:string;token_tag:string;key_version:number}>();
+      if (legacyProvider) {
+        if (!env.PROVIDER_ENCRYPTION_ROOT) return json({ error: "provider_encryption_key_missing" }, 503, cors);
+        try {
+          const token = await decryptTenantSecret(
+            {ciphertext:legacyProvider.token_ciphertext,nonce:legacyProvider.token_nonce,tag:legacyProvider.token_tag},
+            env.PROVIDER_ENCRYPTION_ROOT,"seller_001",legacyProvider.provider_id,legacyProvider.key_version,
+          );
+          relayEnv = {...env,ZEPHROUTER_API_KEY:token,ZEPHROUTER_BASE_URL:legacyProvider.base_url};
+        } catch {
+          return json({ error: "provider_decryption_failed" }, 503, cors);
+        }
+      } else if (!env.ZEPHROUTER_API_KEY) {
         return json({ error: "ZephRouter API key is not configured" }, 503, cors);
       }
 
@@ -754,12 +803,12 @@ export default {
 
       let activeModel = requestedModel;
       let fallbackFrom: string | null = null;
-      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, env);
+      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, relayEnv);
 
       if ((!upstream.ok || !upstream.body) && (upstream.status === 429 || upstream.status >= 500) && fallbackModel !== requestedModel) {
         fallbackFrom = requestedModel;
         activeModel = fallbackModel;
-        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, env);
+        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, relayEnv);
       }
 
       if (!upstream.ok || !upstream.body) {

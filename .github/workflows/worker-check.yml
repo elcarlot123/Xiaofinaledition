@@ -2,12 +2,12 @@ name: Xiao Api Pro Worker CI
 
 on:
   pull_request:
-    branches: ["main", "feature/admin-session-30-days"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: ["main", "feature/admin-session-30-days"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
@@ -28,8 +28,31 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install temporary TypeScript checker and Cloudflare Worker types
+        run: npm install --no-save --no-package-lock typescript @cloudflare/workers-types tsx
+        working-directory: cloudflare-worker
+
+      - name: Type-check Worker source
+        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts
+        working-directory: cloudflare-worker
+
       - name: Bundle Cloudflare Worker without deployment
         run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-check --config cloudflare-worker/wrangler.toml
 
-      - name: Run production-shaped D1 migration smoke tests
-        run: python3 cloudflare-worker/test/migration_smoke.py
+      - name: Bundle isolated staging Worker without deployment
+        run: npx --yes wrangler@4 deploy --dry-run --outdir /tmp/xiao-api-pro-worker-staging-check --config cloudflare-worker/wrangler.staging.toml
+
+      - name: Run multi-tenant D1 migration and isolation tests
+        run: python3 cloudflare-worker/test/multitenant_smoke.py
+
+      - name: Run provider encryption contract tests
+        run: npx tsx --test cloudflare-worker/test/crypto_contract.test.mjs
+
+      - name: Run Worker tenant route contract tests
+        run: npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs
+
+      - name: Run provider URL security contract tests
+        run: npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs
+
+      - name: Run legacy voucher migration contract tests
+        run: npx tsx --test cloudflare-worker/test/legacy_migration_contract.test.mjs

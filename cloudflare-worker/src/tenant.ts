@@ -1,0 +1,651 @@
+import {
+  decryptAdminCredential,
+  decryptTenantSecret,
+  encryptAdminCredential,
+  encryptTenantSecret,
+  hmacSha256Hex,
+  pepperedHash,
+  randomHex,
+  timingSafeEqualHex,
+  encryptRecoveryPayload,
+  decryptRecoveryPayload,
+} from "./crypto";
+
+export interface TenantEnv {
+  DB: D1Database;
+  ADMIN_HMAC_SECRET: string;
+  SESSION_SIGNING_SECRET: string;
+  VOUCHER_PEPPER: string;
+  VOUCHER_RECOVERY_KEY?: string;
+  PROVIDER_ENCRYPTION_ROOT?: string;
+  ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
+  PROVIDER_HOST_ALLOWLIST?: string;
+  ZEPHROUTER_API_KEY?: string;
+  ZEPHROUTER_BASE_URL?: string;
+  DEFAULT_MODEL?: string;
+}
+
+const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
+const CHALLENGE_TTL = 5 * 60 * 1000;
+const MIGRATION_CODE_TTL = 15 * 60 * 1000;
+const LEGACY_TENANT = "seller_001";
+const ACTIVATION_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+interface ActivationRateLimitRow {
+  key_hash: string;
+  window_started_at_utc_ms: number;
+  attempt_count: number;
+}
+
+async function reserveActivationAttempt(
+  env: TenantEnv,
+  username: string,
+  ip: string,
+  now: number,
+): Promise<{limited:boolean;retryAfterSeconds:number;keys:string[]}> {
+  const keys = await Promise.all([
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:user:"+username.toLowerCase()),
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:ip:"+ip),
+  ]);
+  await env.DB.batch(keys.map(key => env.DB.prepare(
+    "INSERT INTO activation_rate_limits (key_hash,window_started_at_utc_ms,attempt_count,updated_at_utc_ms) VALUES (?1,?2,1,?2) ON CONFLICT(key_hash) DO UPDATE SET attempt_count=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN 1 ELSE activation_rate_limits.attempt_count+1 END,window_started_at_utc_ms=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN ?2 ELSE activation_rate_limits.window_started_at_utc_ms END,updated_at_utc_ms=?2",
+  ).bind(key,now,ACTIVATION_RATE_WINDOW_MS)));
+  const rows = await env.DB.prepare(
+    "SELECT key_hash,window_started_at_utc_ms,attempt_count FROM activation_rate_limits WHERE key_hash IN (?1,?2)",
+  ).bind(keys[0],keys[1]).all<ActivationRateLimitRow>();
+  const byKey = new Map((rows.results ?? []).map(row => [row.key_hash,row]));
+  const userRow = byKey.get(keys[0]);
+  const ipRow = byKey.get(keys[1]);
+  const limited = (userRow?.attempt_count ?? 0)>5 || (ipRow?.attempt_count ?? 0)>10;
+  const retryAt = Math.max(
+    (userRow?.attempt_count ?? 0)>5 ? (userRow?.window_started_at_utc_ms ?? now)+ACTIVATION_RATE_WINDOW_MS : now,
+    (ipRow?.attempt_count ?? 0)>10 ? (ipRow?.window_started_at_utc_ms ?? now)+ACTIVATION_RATE_WINDOW_MS : now,
+  );
+  return {limited,retryAfterSeconds:Math.max(1,Math.ceil((retryAt-now)/1000)),keys};
+}
+
+async function clearActivationRateLimit(env: TenantEnv, keys: string[]): Promise<void> {
+  await env.DB.prepare("DELETE FROM activation_rate_limits WHERE key_hash IN (?1,?2)").bind(keys[0],keys[1]).run();
+}
+
+function reply(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
+}
+async function bodyJson<T>(req: Request): Promise<T | null> {
+  try { return await req.json<T>(); } catch { return null; }
+}
+export function validateProviderBaseUrl(value: unknown, allowlistRaw?: string): string | null {
+  if (typeof value !== "string" || value.length > 300 || typeof allowlistRaw !== "string") return null;
+  try {
+    const u = new URL(value);
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const allowedHosts = allowlistRaw.split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+    if (!allowedHosts.includes(host)) return null;
+    if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443")) return null;
+    if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+        host.endsWith(".internal") || host.endsWith(".test") || host.endsWith(".invalid") ||
+        host === "metadata.google.internal" || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
+    if (host === "0.0.0.0" || host === "127.0.0.1" || host === "169.254.169.254" ||
+        /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) return null;
+    u.hash = "";
+    u.search = "";
+    return u.toString().replace(/\/$/, "");
+  } catch { return null; }
+}
+async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean> {
+  const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+  if (proof.length < 32) return false;
+  const hash = await pepperedHash(proof, env.SESSION_SIGNING_SECRET);
+  const row = await env.DB.prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash=?1 AND admin_id IS NULL AND tenant_id IS NULL")
+    .bind(hash).first<{expires_at_utc_ms:number;revoked:number}>();
+  return !!row && row.revoked === 0 && Date.now() < row.expires_at_utc_ms;
+}
+interface AdminContext { tenantId: string; adminId: string; role: string; }
+async function tenantAdmin(req: Request, env: TenantEnv, tenantId: string): Promise<AdminContext | null> {
+  const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+  if (proof.length < 32) return null;
+  const tokenHash = await pepperedHash(proof, env.SESSION_SIGNING_SECRET);
+  return env.DB.prepare(
+    `SELECT s.tenant_id AS tenantId, s.admin_id AS adminId, m.role AS role
+     FROM admin_sessions s
+     JOIN tenant_admins m ON m.tenant_id=s.tenant_id AND m.admin_id=s.admin_id
+     JOIN tenants t ON t.tenant_id=s.tenant_id
+     JOIN admin_identities a ON a.admin_id=s.admin_id
+     WHERE s.token_hash=?1 AND s.tenant_id=?2 AND s.revoked=0 AND s.expires_at_utc_ms>?3
+       AND m.status='active' AND a.status='active' AND t.status='active'`,
+  ).bind(tokenHash, tenantId, Date.now()).first<AdminContext>();
+}
+function canWrite(role: string): boolean { return role === "owner" || role === "admin" || role === "operator"; }
+async function auditTenant(env: TenantEnv, tenantId: string, event: string, detail: string): Promise<void> {
+  await env.DB.prepare(
+    "INSERT INTO audit_logs (id, tenant_id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, ?2, ?3, 'admin', ?4, ?5)",
+  ).bind(crypto.randomUUID(), tenantId, event, detail.slice(0, 240), Date.now()).run();
+}
+async function getBuyer(req: Request, env: TenantEnv): Promise<{tenantId:string;voucherId:string;deviceHash:string}|null> {
+  const auth = req.headers.get("Authorization") ?? "";
+  const deviceHash = req.headers.get("X-Device-ID") ?? "";
+  if (!auth.startsWith("Bearer ") || !/^[0-9a-f]{64}$/i.test(deviceHash)) return null;
+  const tokenHash = await pepperedHash(auth.slice(7).trim(), env.SESSION_SIGNING_SECRET);
+  return env.DB.prepare(
+    `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash
+     FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
+     JOIN tenants t ON t.tenant_id=v.tenant_id
+     WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
+       AND s.revoked=0 AND s.expires_at_utc_ms>?3 AND v.expires_at_utc_ms>?3
+       AND v.is_banned=0 AND t.status='active'`,
+  ).bind(tokenHash, deviceHash, Date.now()).first<{tenantId:string;voucherId:string;deviceHash:string}>();
+}
+
+export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Record<string,string>, now: number): Promise<Response | null> {
+  const url = new URL(req.url);
+  const path = url.pathname;
+
+  if (path === "/v2/platform/tenants" && req.method === "GET") {
+    if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
+    const rows = await env.DB.prepare("SELECT tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms FROM tenants ORDER BY created_at_utc_ms").all();
+    return reply({tenants:rows.results ?? []},200,cors);
+  }
+  if (path === "/v2/platform/tenants" && req.method === "POST") {
+    if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
+    const b = await bodyJson<{slug?:string;display_name?:string}>(req);
+    const slug = (b?.slug ?? "").trim().toLowerCase();
+    const name = (b?.display_name ?? "").trim();
+    if (!/^[a-z0-9][a-z0-9-]{2,39}$/.test(slug) || !name || name.length > 80) return reply({error:"invalid_tenant"},400,cors);
+    const id = crypto.randomUUID();
+    try {
+      await env.DB.prepare("INSERT INTO tenants (tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,'active',?4,?4)")
+        .bind(id,slug,name,now).run();
+    } catch { return reply({error:"tenant_slug_conflict"},409,cors); }
+    return reply({tenant:{tenant_id:id,slug,display_name:name,status:"active"}},201,cors);
+  }
+
+  if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
+    if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY) return reply({error:"legacy_provider_secrets_missing"},503,cors);
+    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1", env.PROVIDER_HOST_ALLOWLIST);
+    if (!baseUrl) return reply({error:"legacy_provider_url_invalid"},400,cors);
+    const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(LEGACY_TENANT).first();
+    if (!tenant) return reply({error:"legacy_tenant_missing"},409,cors);
+    const providerId = "provider_legacy_zephrouter";
+    const sealed = await encryptTenantSecret(env.ZEPHROUTER_API_KEY,env.PROVIDER_ENCRYPTION_ROOT,LEGACY_TENANT,providerId,1);
+    await env.DB.prepare(
+      "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,'ZephRouter',?3,?4,?5,?6,1,'active',?7,?7) ON CONFLICT(tenant_id,provider_id) DO UPDATE SET base_url=excluded.base_url,token_ciphertext=excluded.token_ciphertext,token_nonce=excluded.token_nonce,token_tag=excluded.token_tag,key_version=1,updated_at_utc_ms=excluded.updated_at_utc_ms,status='active'",
+    ).bind(providerId,LEGACY_TENANT,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,now).run();
+    await auditTenant(env,LEGACY_TENANT,"LEGACY_PROVIDER_IMPORTED","ZephRouter imported into Xiao Official tenant");
+    return reply({imported:true,tenant_id:LEGACY_TENANT,provider_id:providerId,provider_name:"ZephRouter",base_url:baseUrl,plaintext_token_returned:false},200,cors);
+  }
+
+  const adminProvision = path.match(/^\/v2\/platform\/tenants\/([^/]+)\/admins$/);
+  if (adminProvision && req.method === "POST") {
+    if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
+    if (!env.ADMIN_CREDENTIAL_ENCRYPTION_KEY) return reply({error:"admin_credential_key_missing"},503,cors);
+    const tenantId = adminProvision[1];
+    const b = await bodyJson<{username?:string;role?:string}>(req);
+    const username = (b?.username ?? "").trim().toLowerCase();
+    const role = b?.role ?? "admin";
+    if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username) || !["owner","admin","operator","viewer"].includes(role)) return reply({error:"invalid_admin"},400,cors);
+    const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(tenantId).first();
+    if (!tenant) return reply({error:"tenant_not_found"},404,cors);
+    let identity = await env.DB.prepare("SELECT admin_id FROM admin_identities WHERE username=?1").bind(username).first<{admin_id:string}>();
+    let adminId = identity?.admin_id ?? crypto.randomUUID();
+    const existingMembership = await env.DB.prepare("SELECT 1 FROM tenant_admins WHERE tenant_id=?1 AND admin_id=?2").bind(tenantId,adminId).first();
+    if (existingMembership) return reply({error:"admin_already_assigned"},409,cors);
+    const credential = randomHex(32);
+    const envelope = await encryptAdminCredential(credential,env.ADMIN_CREDENTIAL_ENCRYPTION_KEY,tenantId,adminId);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR IGNORE INTO admin_identities (admin_id,username,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,'active',?3,?3)").bind(adminId,username,now),
+        env.DB.prepare("INSERT INTO tenant_admins (tenant_id,admin_id,role,status,created_at_utc_ms) VALUES (?1,?2,?3,'active',?4) ON CONFLICT(tenant_id,admin_id) DO UPDATE SET role=excluded.role,status='active'").bind(tenantId,adminId,role,now),
+        env.DB.prepare("INSERT INTO tenant_admin_credentials (tenant_id,admin_id,credential_ciphertext,credential_nonce,credential_tag,key_version,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,1,?6) ON CONFLICT(tenant_id,admin_id) DO UPDATE SET credential_ciphertext=excluded.credential_ciphertext,credential_nonce=excluded.credential_nonce,credential_tag=excluded.credential_tag,key_version=1,updated_at_utc_ms=excluded.updated_at_utc_ms")
+          .bind(tenantId,adminId,envelope.ciphertext,envelope.nonce,envelope.tag,now),
+      ]);
+    } catch { return reply({error:"admin_provision_failed"},409,cors); }
+    return reply({admin_id:adminId,username,tenant_id:tenantId,role,admin_hmac_secret:credential,warning:"Credential is shown once. Store it securely; it is not returned again."},201,cors);
+  }
+
+  if (path === "/v2/admin/auth/challenge" && req.method === "POST") {
+    if (!env.ADMIN_CREDENTIAL_ENCRYPTION_KEY) return reply({error:"admin_credential_key_missing"},503,cors);
+    const b = await bodyJson<{tenant_id?:string;username?:string}>(req);
+    const tenantId = (b?.tenant_id ?? "").trim();
+    const username = (b?.username ?? "").trim().toLowerCase();
+    if (!tenantId || !/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username)) return reply({error:"invalid_payload"},400,cors);
+    const row = await env.DB.prepare(
+      `SELECT i.admin_id,c.credential_ciphertext,c.credential_nonce,c.credential_tag,c.key_version
+       FROM admin_identities i JOIN tenant_admins m ON m.admin_id=i.admin_id
+       JOIN tenant_admin_credentials c ON c.admin_id=i.admin_id AND c.tenant_id=m.tenant_id
+       JOIN tenants t ON t.tenant_id=m.tenant_id
+       WHERE i.username=?1 AND m.tenant_id=?2 AND i.status='active' AND m.status='active' AND t.status='active'`,
+    ).bind(username,tenantId).first<{admin_id:string;credential_ciphertext:string;credential_nonce:string;credential_tag:string;key_version:number}>();
+    if (!row) return reply({error:"admin_not_found"},404,cors);
+    const challenge = randomHex(32);
+    const nonce = randomHex(16);
+    const expires = now + CHALLENGE_TTL;
+    const id = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO tenant_admin_challenges (challenge_id,challenge_hex,nonce,tenant_id,admin_id,expires_at_utc_ms,consumed,created_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,0,?7)")
+      .bind(id,challenge,nonce,tenantId,row.admin_id,expires,now).run();
+    return reply({challenge_id:id,challenge_hex:challenge,nonce,expires_at_utc_ms:expires,server_utc_ms:now},200,cors);
+  }
+
+  if (path === "/v2/admin/auth/verify" && req.method === "POST") {
+    if (!env.ADMIN_CREDENTIAL_ENCRYPTION_KEY) return reply({error:"admin_credential_key_missing"},503,cors);
+    const b = await bodyJson<{challenge_id?:string;challenge_hex?:string;nonce?:string;hmac_tag_hex?:string}>(req);
+    if (!b?.challenge_id || !b.challenge_hex || !b.nonce || !b.hmac_tag_hex) return reply({error:"invalid_payload"},400,cors);
+    const row = await env.DB.prepare(
+      `SELECT c.*,e.credential_ciphertext,e.credential_nonce,e.credential_tag,e.key_version
+       FROM tenant_admin_challenges c JOIN tenant_admin_credentials e
+       ON e.tenant_id=c.tenant_id AND e.admin_id=c.admin_id
+       WHERE c.challenge_id=?1 AND c.challenge_hex=?2 AND c.nonce=?3 AND c.consumed=0 AND c.expires_at_utc_ms>?4`,
+    ).bind(b.challenge_id,b.challenge_hex,b.nonce,now).first<any>();
+    if (!row) return reply({error:"challenge_invalid"},403,cors);
+    const secret = await decryptAdminCredential(
+      {ciphertext:row.credential_ciphertext,nonce:row.credential_nonce,tag:row.credential_tag},
+      env.ADMIN_CREDENTIAL_ENCRYPTION_KEY,row.tenant_id,row.admin_id,
+    );
+    const expected = await hmacSha256Hex(secret,row.challenge_hex + ":" + row.nonce);
+    if (!timingSafeEqualHex(expected,b.hmac_tag_hex)) return reply({error:"invalid_signature"},403,cors);
+    const consumed = await env.DB.prepare("UPDATE tenant_admin_challenges SET consumed=1 WHERE challenge_id=?1 AND consumed=0 AND expires_at_utc_ms>?2")
+      .bind(row.challenge_id,now).run();
+    if ((consumed.meta.changes ?? 0) !== 1) return reply({error:"challenge_replayed"},409,cors);
+    const token = randomHex(32);
+    const tokenHash = await pepperedHash(token,env.SESSION_SIGNING_SECRET);
+    const expires = now + ADMIN_TTL;
+    await env.DB.prepare("INSERT INTO admin_sessions (token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms) VALUES (?1,?2,?3,?4,0,?5)")
+      .bind(tokenHash,row.tenant_id,row.admin_id,expires,now).run();
+    return reply({verified:true,admin_proof_token:token,tenant_id:row.tenant_id,expires_at_utc_ms:expires},200,cors);
+  }
+
+  const adminSession = path === "/v2/admin/session";
+  if (adminSession && req.method === "GET") {
+    const tenantId = url.searchParams.get("tenant_id") ?? "";
+    const ctx = await tenantAdmin(req,env,tenantId);
+    return ctx ? reply({valid:true,tenant_id:ctx.tenantId,admin_id:ctx.adminId,role:ctx.role},200,cors) : reply({valid:false},401,cors);
+  }
+  if (path === "/v2/admin/logout" && req.method === "POST") {
+    const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
+    if (proof.length < 32) return reply({error:"admin_proof_required"},401,cors);
+    const hash = await pepperedHash(proof,env.SESSION_SIGNING_SECRET);
+    const result = await env.DB.prepare("UPDATE admin_sessions SET revoked=1 WHERE token_hash=?1 AND admin_id IS NOT NULL AND revoked=0").bind(hash).run();
+    return reply({revoked:(result.meta.changes ?? 0) === 1},200,cors);
+  }
+
+  const providers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers$/);
+  if (providers && (req.method === "GET" || req.method === "POST")) {
+    const tenantId = providers[1];
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (req.method === "GET") {
+      const rows = await env.DB.prepare("SELECT provider_id,provider_name,base_url,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms FROM tenant_providers WHERE tenant_id=?1 ORDER BY created_at_utc_ms")
+        .bind(tenantId).all();
+      return reply({providers:rows.results ?? []},200,cors);
+    }
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
+    const name = (b?.provider_name ?? "").trim();
+    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    const token = (b?.api_token ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
+    const metadata = b?.metadata ?? {};
+    let metadataJson: string;
+    try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
+    catch { return reply({error:"invalid_provider_metadata"},400,cors); }
+    const providerId = crypto.randomUUID();
+    const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
+    await env.DB.prepare(
+      "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,'active',?9,?9)",
+    ).bind(providerId,tenantId,name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now).run();
+    await auditTenant(env,tenantId,"PROVIDER_CREATED","Provider " + name + " created");
+    return reply({provider:{provider_id:providerId,provider_name:name,base_url:baseUrl,status:"active"},token_stored:true},201,cors);
+  }
+
+  const providerItem = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)$/);
+  if (providerItem && req.method === "PUT") {
+    const [,tenantId,providerId] = providerItem;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const current = await env.DB.prepare("SELECT provider_id FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId,providerId).first();
+    if (!current) return reply({error:"provider_not_found"},404,cors);
+    const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
+    const name = (b?.provider_name ?? "").trim();
+    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    const token = (b?.api_token ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
+    const metadata = b?.metadata ?? {};
+    let metadataJson: string;
+    try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
+    catch { return reply({error:"invalid_provider_metadata"},400,cors); }
+    const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
+    await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
+      .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    await auditTenant(env,tenantId,"PROVIDER_UPDATED","Provider " + name + " updated");
+    return reply({provider:{provider_id:providerId,provider_name:name,base_url:baseUrl,status:"active"},token_stored:true},200,cors);
+  }
+
+  if (providerItem && req.method === "DELETE") {
+    const [,tenantId,providerId] = providerItem;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (ctx.role !== "owner" && ctx.role !== "admin") return reply({error:"forbidden"},403,cors);
+    const used = await env.DB.prepare("SELECT 1 FROM tenant_models WHERE tenant_id=?1 AND provider_id=?2 LIMIT 1").bind(tenantId,providerId).first();
+    if (used) return reply({error:"provider_in_use"},409,cors);
+    const result = await env.DB.prepare("DELETE FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId,providerId).run();
+    return reply({deleted:(result.meta.changes ?? 0) === 1},200,cors);
+  }
+
+  const providerTest = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/test$/);
+  if (providerTest && req.method === "POST") {
+    const [,tenantId,providerId] = providerTest;
+    if (!(await tenantAdmin(req,env,tenantId))) return reply({error:"tenant_admin_required"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
+    if (!p) return reply({error:"provider_not_found"},404,cors);
+    const safeBaseUrl = validateProviderBaseUrl(p.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    if (!safeBaseUrl) return reply({error:"provider_host_not_allowlisted"},503,cors);
+    const token = await decryptTenantSecret({ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version);
+    try {
+      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token},redirect:"manual"});
+      return reply({reachable:response.ok,status:response.status},200,cors);
+    } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
+  }
+
+  const models = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/models$/);
+  if (models && (req.method === "GET" || req.method === "PUT")) {
+    const tenantId = models[1];
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (req.method === "GET") {
+      const rows = await env.DB.prepare("SELECT public_model_id,provider_id,display_name,is_default,is_active,sort_order FROM tenant_models WHERE tenant_id=?1 ORDER BY sort_order")
+        .bind(tenantId).all();
+      return reply({models:rows.results ?? []},200,cors);
+    }
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    const b = await bodyJson<{models?:Array<{public_model_id?:string;provider_id?:string;upstream_model_id?:string;display_name?:string;is_default?:boolean;is_active?:boolean;sort_order?:number}>}>(req);
+    if (!b?.models || !Array.isArray(b.models) || b.models.length > 100) return reply({error:"invalid_models"},400,cors);
+    const statements: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId)];
+    const defaults = b.models.filter(m => m.is_default === true).length;
+    if (defaults > 1) return reply({error:"only_one_default_model_allowed"},400,cors);
+    for (const m of b.models) {
+      const publicId=(m.public_model_id ?? "").trim(), providerId=(m.provider_id ?? "").trim();
+      const upstream=(m.upstream_model_id ?? "").trim(), display=(m.display_name ?? "").trim();
+      if (!/^[a-zA-Z0-9._-]{1,80}$/.test(publicId) || !providerId || !upstream || upstream.length>160 || !display || display.length>80) return reply({error:"invalid_model"},400,cors);
+      statements.push(env.DB.prepare("INSERT INTO tenant_models (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)")
+        .bind(tenantId,publicId,providerId,upstream,display,m.is_default?1:0,m.is_active===false?0:1,Number.isInteger(m.sort_order)?m.sort_order:0,now));
+    }
+    try { await env.DB.batch(statements); } catch { return reply({error:"model_provider_tenant_mismatch"},409,cors); }
+    return reply({saved:b.models.length},200,cors);
+  }
+
+  const packages = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/packages$/);
+  if (packages && (req.method === "GET" || req.method === "PUT")) {
+    const tenantId = packages[1];
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (req.method === "GET") {
+      const rows = await env.DB.prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 ORDER BY sort_order")
+        .bind(tenantId).all();
+      return reply({packages:rows.results ?? []},200,cors);
+    }
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    const b = await bodyJson<{packages?:Array<any>}>(req);
+    if (!b?.packages || !Array.isArray(b.packages) || b.packages.length>50) return reply({error:"invalid_packages"},400,cors);
+    // PUT is a full tenant-local sync: omitted packages are deactivated, never deleted.
+    // Keep the operation atomic with the incoming upserts so a failed sync cannot hide packages.
+    const statements: D1PreparedStatement[]=[
+      env.DB.prepare("UPDATE voucher_packages SET is_active=0,updated_at_utc_ms=?1 WHERE tenant_id=?2")
+        .bind(now,tenantId),
+    ];
+    for (const p of b.packages) {
+      const id=typeof p.id==="string"?p.id.trim():"", name=typeof p.name==="string"?p.name.trim():"";
+      const days=Number(p.duration_days), price=Number(p.price_idr), currency=String(p.currency??"IDR").toUpperCase();
+      const note=typeof p.quota_note==="string"?p.quota_note.trim():"";
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)||!name||name.length>80||!Number.isInteger(days)||days<1||days>3650||!Number.isFinite(price)||price<=0||price>1e9||!["IDR","USD"].includes(currency)||note.length>240) return reply({error:"invalid_package"},400,cors);
+      statements.push(env.DB.prepare(
+        "INSERT INTO voucher_packages (id,tenant_id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(tenant_id,id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price_idr=excluded.price_idr,currency=excluded.currency,quota_note=excluded.quota_note,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms",
+      ).bind(id,tenantId,name,days,Math.round(price),currency,note,p.is_active===false?0:1,Number.isInteger(p.sort_order)?p.sort_order:0,now));
+    }
+    try { if(statements.length) await env.DB.batch(statements); } catch { return reply({error:"package_save_failed"},409,cors); }
+    const savedCount=b.packages.length;
+    await auditTenant(env,tenantId,"PACKAGES_SYNC","Saved " + savedCount + " packages");
+    return reply({saved:savedCount},200,cors);
+  }
+
+  const buyers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/buyers$/);
+  if (buyers && req.method === "GET") {
+    const tenantId = buyers[1];
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    const rows = await env.DB.prepare(
+      `SELECT b.buyer_id,b.username,b.created_at_utc_ms,
+        MAX(v.created_at_utc_ms) AS last_voucher_created_at_utc_ms,
+        COUNT(v.id) AS voucher_count,
+        SUM(CASE WHEN v.is_banned=1 THEN 1 ELSE 0 END) AS banned_voucher_count,
+        SUM(CASE WHEN v.expires_at_utc_ms>?2 AND v.is_banned=0 THEN 1 ELSE 0 END) AS valid_voucher_count
+       FROM buyer_accounts b LEFT JOIN vouchers v
+         ON v.tenant_id=b.tenant_id AND v.buyer_id=b.buyer_id
+       WHERE b.tenant_id=?1
+       GROUP BY b.tenant_id,b.buyer_id,b.username,b.created_at_utc_ms
+       ORDER BY b.created_at_utc_ms DESC LIMIT 500`,
+    ).bind(tenantId,now).all();
+    return reply({buyers:rows.results ?? []},200,cors);
+  }
+
+  const migrationCodeIssue = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers\/([^/]+)\/migration-code$/);
+  if (migrationCodeIssue && req.method === "POST") {
+    const [,tenantId,voucherId] = migrationCodeIssue;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2",
+    ).bind(tenantId,voucherId).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number;bound_device_hash:string|null}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},404,cors);
+    const migrationCode = "XIAO-MIG-" + randomHex(16).toUpperCase();
+    const codeHash = await pepperedHash(migrationCode,env.VOUCHER_PEPPER);
+    const expiresAt = now + MIGRATION_CODE_TTL;
+    await env.DB.batch([
+      env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND voucher_id=?2 AND used=0").bind(tenantId,voucherId),
+      env.DB.prepare("INSERT INTO migration_codes (code_hash,voucher_id,used,expires_at_utc_ms,created_at_utc_ms,tenant_id) VALUES (?1,?2,0,?3,?4,?5)")
+        .bind(codeHash,voucherId,expiresAt,now,tenantId),
+    ]);
+    await auditTenant(env,tenantId,"MIGRATION_CODE_ISSUED","One-time device migration code issued for voucher "+voucherId);
+    return reply({migration_code:migrationCode,expires_at_utc_ms:expiresAt,one_time:true},201,cors);
+  }
+
+  const vouchers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers$/);
+  if (vouchers && (req.method === "GET" || req.method === "POST")) {
+    const tenantId=vouchers[1];
+    const ctx=await tenantAdmin(req,env,tenantId);
+    if(!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if(req.method==="GET"){
+      const rows=await env.DB.prepare("SELECT id,username,package_id,created_at_utc_ms,expires_at_utc_ms,activated_at_utc_ms,is_banned,device_fingerprint_short FROM vouchers WHERE tenant_id=?1 ORDER BY created_at_utc_ms DESC LIMIT 500").bind(tenantId).all();
+      return reply({vouchers:rows.results??[]},200,cors);
+    }
+    if(!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    const idem=(req.headers.get("Idempotency-Key")??"").trim();
+    if(!/^[A-Za-z0-9._-]{16,64}$/.test(idem)) return reply({error:"invalid_idempotency_key"},400,cors);
+    const b=await bodyJson<{username?:string;package_id?:string}>(req);
+    const username=(b?.username??"").trim(), packageId=(b?.package_id??"").trim();
+    if(!/^[A-Za-z0-9._-]{3,40}$/.test(username)||!packageId) return reply({error:"invalid_payload"},400,cors);
+    if(!env.VOUCHER_RECOVERY_KEY) return reply({error:"voucher_recovery_key_missing"},503,cors);
+    const idemKey=tenantId+":"+idem;
+    const requestHash=await hmacSha256Hex(env.SESSION_SIGNING_SECRET,tenantId+":"+username+":"+packageId);
+    const old=await env.DB.prepare("SELECT request_hash,encrypted_response,ciphertext_expires_at_utc_ms,voucher_id,voucher_hint,package_id FROM voucher_idempotency WHERE idempotency_key=?1 AND tenant_id=?2")
+      .bind(idemKey,tenantId).first<any>();
+    if(old){
+      if(old.request_hash!==requestHash) return reply({error:"idempotency_key_conflict"},409,cors);
+      if(old.encrypted_response && now<old.ciphertext_expires_at_utc_ms){
+        try { return reply({...JSON.parse(await decryptRecoveryPayload(old.encrypted_response,env.VOUCHER_RECOVERY_KEY,idemKey+":"+requestHash)),idempotent_replay:true},200,cors); } catch {}
+      }
+      return reply({voucher_id:old.voucher_id,voucher_hint:old.voucher_hint,package_id:old.package_id,voucher_code:null,idempotent_replay:true,recovery_expired:true},200,cors);
+    }
+    const pkg=await env.DB.prepare("SELECT id,name,duration_days,is_active FROM voucher_packages WHERE tenant_id=?1 AND id=?2").bind(tenantId,packageId).first<any>();
+    if(!pkg||pkg.is_active!==1) return reply({error:"package_not_found_or_inactive"},404,cors);
+    const voucherCode="XIAO-"+randomHex(4).toUpperCase()+"-"+randomHex(4).toUpperCase();
+    const voucherId=crypto.randomUUID(), voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
+    const expires=now+pkg.duration_days*86400000, recoveryExpires=now+15*60*1000;
+    const payload={voucher_id:voucherId,voucher_code:voucherCode,voucher_hint:voucherCode.slice(-4),username,package_id:packageId,package_name:pkg.name,duration_days:pkg.duration_days,created_at_utc_ms:now,expires_at_utc_ms:expires,recovery_expires_at_utc_ms:recoveryExpires,recovery_expired:false,idempotent_replay:false};
+    const encrypted=await encryptRecoveryPayload(JSON.stringify(payload),env.VOUCHER_RECOVERY_KEY,idemKey+":"+requestHash);
+    try {
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,encrypted_response,created_at_utc_ms,ciphertext_expires_at_utc_ms,ciphertext_purged_at_utc_ms) VALUES (?1,?2,?3,'completed',?4,?5,?6,201,?7,?8,?9,NULL)")
+          .bind(idemKey,tenantId,requestHash,voucherId,voucherCode.slice(-4),packageId,encrypted,now,recoveryExpires),
+        env.DB.prepare("INSERT INTO vouchers (id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id) VALUES (?1,?2,?3,?4,?5,0,?6,?7)")
+          .bind(voucherId,tenantId,username,voucherHash,expires,now,packageId),
+      ]);
+    } catch { return reply({error:"voucher_create_conflict"},409,cors); }
+    await auditTenant(env,tenantId,"VOUCHER_CREATED","Voucher created for package "+packageId);
+    return reply(payload,201,cors);
+  }
+
+  if (path === "/v2/vouchers/activate" && req.method === "POST") {
+    const deviceHash=req.headers.get("X-Device-ID")??"";
+    if(!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
+    const b=await bodyJson<{username?:string;voucher_code?:string;nonce?:string}>(req);
+    const username=(b?.username??"").trim(), voucherCode=(b?.voucher_code??"").trim(), nonce=(b?.nonce??"").trim();
+    if(!/^[A-Za-z0-9._-]{3,40}$/.test(username)||voucherCode.length<8||voucherCode.length>64||nonce.length<12||nonce.length>128) return reply({error:"invalid_payload"},400,cors);
+    const rateLimit=await reserveActivationAttempt(env,username,req.headers.get("CF-Connecting-IP")??"unknown",now);
+    if(rateLimit.limited) return reply({error:"activation_rate_limited",retry_after_seconds:rateLimit.retryAfterSeconds},429,{...cors,"Retry-After":String(rateLimit.retryAfterSeconds)});
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
+    const nonceResult=await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)").bind(nonce,now+5*60*1000).run();
+    if((nonceResult.meta.changes??0)!==1) return reply({error:"nonce_replayed"},409,cors);
+    const voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
+    const voucher=await env.DB.prepare("SELECT v.id,v.tenant_id,v.username,v.expires_at_utc_ms,v.is_banned,v.package_id FROM vouchers v JOIN tenants t ON t.tenant_id=v.tenant_id AND t.status='active' WHERE v.voucher_hash=?1 AND v.username=?2")
+      .bind(voucherHash,username).first<any>();
+    if(!voucher||voucher.is_banned!==0||now>=voucher.expires_at_utc_ms) return reply({error:"invalid_voucher"},401,cors);
+    const short=deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
+    const token=randomHex(32), tokenHash=await pepperedHash(token,env.SESSION_SIGNING_SECRET);
+    let activationBatch: D1Result[];
+    try {
+      activationBatch = await env.DB.batch([
+        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3 WHERE tenant_id=?4 AND id=?5 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id=?4 AND t.status='active')")
+          .bind(deviceHash,short,now,voucher.tenant_id,voucher.id),
+        env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,?5,0,?6 WHERE changes()=1")
+          .bind(tokenHash,voucher.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now),
+      ]);
+    } catch {
+      return reply({error:"voucher_activation_failed"},503,cors);
+    }
+    if ((activationBatch[0]?.meta?.changes ?? 0) !== 1 || (activationBatch[1]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"voucher_already_activated"},409,cors);
+    }
+    await clearActivationRateLimit(env,rateLimit.keys);
+    return reply({session_token:token,tenant_id:voucher.tenant_id,username,expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now},200,cors);
+  }
+
+  if (path === "/v2/vouchers/refresh" && req.method === "POST") {
+    const buyer = await getBuyer(req,env);
+    if (!buyer) return reply({error:"unauthorized"},401,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT expires_at_utc_ms,is_banned FROM vouchers WHERE tenant_id=?1 AND id=?2",
+    ).bind(buyer.tenantId,buyer.voucherId).first<{expires_at_utc_ms:number;is_banned:number}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now) return reply({error:"voucher_inactive"},401,cors);
+    return reply({server_utc_ms:now,expires_at_utc_ms:voucher.expires_at_utc_ms,is_banned:false},200,cors);
+  }
+
+  if (path === "/v2/vouchers/migrate" && req.method === "POST") {
+    const deviceHash = req.headers.get("X-Device-ID") ?? "";
+    if (!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
+    const b = await bodyJson<{username?:string;migration_code?:string;nonce?:string}>(req);
+    const username = (b?.username ?? "").trim();
+    const migrationCode = (b?.migration_code ?? "").trim();
+    const nonce = (b?.nonce ?? "").trim();
+    if (!username || !migrationCode || nonce.length < 12) return reply({error:"invalid_payload"},400,cors);
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
+    const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
+      .bind(nonce,now+5*60*1000).run();
+    if ((nonceResult.meta.changes ?? 0) !== 1) return reply({error:"nonce_replayed"},409,cors);
+    const codeHash = await pepperedHash(migrationCode,env.VOUCHER_PEPPER);
+    const migration = await env.DB.prepare(
+      "SELECT m.voucher_id,m.tenant_id FROM migration_codes m JOIN tenants t ON t.tenant_id=m.tenant_id AND t.status='active' WHERE m.code_hash=?1 AND m.used=0 AND m.expires_at_utc_ms>?2",
+    ).bind(codeHash,now).first<{voucher_id:string;tenant_id:string}>();
+    if (!migration) return reply({error:"migration_code_invalid"},403,cors);
+    const voucher = await env.DB.prepare(
+      "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2 AND username=?3",
+    ).bind(migration.tenant_id,migration.voucher_id,username).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number;bound_device_hash:string|null}>();
+    if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},403,cors);
+    const shortFingerprint = deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
+    const sessionToken = randomHex(32);
+    const sessionHash = await pepperedHash(sessionToken,env.SESSION_SIGNING_SECRET);
+    let migrationBatch: D1Result[];
+    try {
+      // Consume the migration code only inside the same D1 batch as the device rebind.
+      // The first UPDATE is conditional on an unused, unexpired code; the next statement
+      // consumes that exact code only after the voucher row was successfully rebound.
+      migrationBatch = await env.DB.batch([
+        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2 WHERE tenant_id=?3 AND id=?4 AND bound_device_hash IS NOT NULL AND bound_device_hash<>?1 AND is_banned=0 AND expires_at_utc_ms>?5 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id=?3 AND status='active') AND EXISTS (SELECT 1 FROM migration_codes WHERE tenant_id=?3 AND code_hash=?6 AND voucher_id=?4 AND used=0 AND expires_at_utc_ms>?5)")
+          .bind(deviceHash,shortFingerprint,migration.tenant_id,voucher.id,now,codeHash),
+        env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND code_hash=?2 AND voucher_id=?3 AND used=0 AND expires_at_utc_ms>?4 AND changes()=1")
+          .bind(migration.tenant_id,codeHash,voucher.id,now),
+        env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,?5,0,?6 WHERE changes()=1")
+          .bind(sessionHash,migration.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now),
+        env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1 AND voucher_id=?2 AND session_hash<>?3 AND revoked=0 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?3 AND revoked=0)")
+          .bind(migration.tenant_id,voucher.id,sessionHash),
+      ]);
+    } catch {
+      return reply({error:"migration_session_issue_failed"},503,cors);
+    }
+    if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[1]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[2]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"voucher_rebind_failed"},409,cors);
+    }
+    await auditTenant(env,migration.tenant_id,"DEVICE_MIGRATE","Voucher device binding migrated for "+voucher.id);
+    return reply({session_token:sessionToken,tenant_id:migration.tenant_id,username:voucher.username,voucher_hint:"MIGRATED",expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now,device_fingerprint_short:shortFingerprint},200,cors);
+  }
+
+  if ((path === "/v2/client/config" || path === "/v2/models") && req.method === "GET") {
+    const buyer=await getBuyer(req,env);
+    if(!buyer) return reply({error:"unauthorized"},401,cors);
+    const tenant=await env.DB.prepare("SELECT slug,display_name FROM tenants WHERE tenant_id=?1 AND status='active'").bind(buyer.tenantId).first<any>();
+    const rows=await env.DB.prepare("SELECT public_model_id,display_name,is_default,sort_order FROM tenant_models WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
+      .bind(buyer.tenantId).all<any>();
+    return reply(path==="/v2/client/config"?{tenant,models:rows.results??[]}:{models:rows.results??[]},200,cors);
+  }
+
+  if (path === "/v2/chat/completions" && req.method === "POST") {
+    const buyer=await getBuyer(req,env);
+    if(!buyer) return reply({error:"unauthorized"},401,cors);
+    if(!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const b=await bodyJson<{model?:string;messages?:Array<{role:string;content:any}>;max_tokens?:number}>(req);
+    if(!b?.model||b.model.length>80||!Array.isArray(b.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
+    let imageCount=0, textBytes=0;
+    for (const message of b.messages) {
+      if (!message || !["system","user","assistant"].includes(message.role)) return reply({error:"invalid_message_role"},400,cors);
+      if (typeof message.content === "string") {
+        textBytes += new TextEncoder().encode(message.content).length;
+      } else if (Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (!part || typeof part !== "object") return reply({error:"invalid_content_part"},400,cors);
+          if (part.type === "text" && typeof part.text === "string") {
+            textBytes += new TextEncoder().encode(part.text).length;
+          } else if (part.type === "image_url" && part.image_url && typeof part.image_url === "object") {
+            imageCount++;
+            const imageUrl = part.image_url.url;
+            if (typeof imageUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUrl) || imageUrl.length > 7*1024*1024) return reply({error:"invalid_image_attachment"},413,cors);
+          } else return reply({error:"unsupported_content_part"},400,cors);
+        }
+      } else return reply({error:"invalid_message_content"},400,cors);
+    }
+    if (imageCount > 4 || textBytes > 1024*1024 || new TextEncoder().encode(JSON.stringify(b)).length > 9*1024*1024) return reply({error:"chat_payload_too_large"},413,cors);
+    const model=await env.DB.prepare(
+      `SELECT m.upstream_model_id,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+       FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
+       WHERE m.tenant_id=?1 AND m.public_model_id=?2 AND m.is_active=1 AND p.status='active'`,
+    ).bind(buyer.tenantId,b.model).first<any>();
+    if(!model) return reply({error:"model_not_allowed"},403,cors);
+    const token=await decryptTenantSecret({ciphertext:model.token_ciphertext,nonce:model.token_nonce,tag:model.token_tag},env.PROVIDER_ENCRYPTION_ROOT,buyer.tenantId,model.provider_id,model.key_version);
+    const base=validateProviderBaseUrl(model.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    if(!base) return reply({error:"provider_configuration_invalid"},503,cors);
+    const maxTokens=Math.max(1,Math.min(Number.isInteger(b.max_tokens)?Number(b.max_tokens):2048,4096));
+    let upstream:Response;
+    try {
+      upstream=await fetch(base+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({model:model.upstream_model_id,messages:b.messages,stream:true,max_tokens:maxTokens}),redirect:"manual"});
+    } catch { return reply({error:"provider_unreachable"},502,cors); }
+    if(!upstream.ok||!upstream.body) return reply({error:"provider_error",status:upstream.status},502,cors);
+    return new Response(upstream.body,{status:200,headers:{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-cache",...cors}});
+  }
+
+  return null;
+}

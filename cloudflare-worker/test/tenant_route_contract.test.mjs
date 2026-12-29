@@ -1,0 +1,190 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { handleTenantRoutes } from "../src/tenant.ts";
+
+const cors = {"Access-Control-Allow-Origin":"https://test.example"};
+const now = 1_800_000_000_000;
+const adminToken = "a".repeat(64);
+const buyerToken = "b".repeat(64);
+const deviceHash = "c".repeat(64);
+
+function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0} = {}) {
+  return {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            sql,
+            args,
+            async first() {
+              if (sql.includes("FROM admin_sessions s")) {
+                return adminTenant && args[1] === adminTenant
+                  ? {tenantId:adminTenant,adminId:"admin-1",role:"owner"}
+                  : null;
+              }
+              if (sql.includes("FROM sessions s JOIN vouchers v")) {
+                return buyerTenant
+                  ? {tenantId:buyerTenant,voucherId:"voucher-1",deviceHash}
+                  : null;
+              }
+              if (sql.includes("FROM tenants WHERE tenant_id=?1")) {
+                return {slug:buyerTenant === "seller_002" ? "seller-two" : "xiao-official",display_name:buyerTenant === "seller_002" ? "Seller Two" : "Xiao Official"};
+              }
+              return null;
+            },
+            async all() {
+              if (sql.includes("FROM activation_rate_limits")) {
+                return {results:args.map(key_hash=>({key_hash,window_started_at_utc_ms:now,attempt_count:activationAttempts}))};
+              }
+              if (sql.includes("FROM voucher_packages")) {
+                return {results:[{id:args[0]+"-pkg",name:"Package",duration_days:30,is_active:1}]};
+              }
+              if (sql.includes("FROM tenant_models")) {
+                return {results:[{public_model_id:args[0]+"-model",display_name:"Allowed Model",is_default:1,sort_order:0}]};
+              }
+              return {results:[]};
+            },
+            async run() { return {meta:{changes:1}}; },
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      if (batchCalls) batchCalls.push(statements);
+      return statements.map(() => ({meta:{changes:1}}));
+    },
+  };
+}
+
+function env(db) {
+  return {
+    DB:db,
+    ADMIN_HMAC_SECRET:"d".repeat(64),
+    SESSION_SIGNING_SECRET:"e".repeat(64),
+    VOUCHER_PEPPER:"f".repeat(64),
+    PROVIDER_ENCRYPTION_ROOT:"1".repeat(64),
+    ADMIN_CREDENTIAL_ENCRYPTION_KEY:"2".repeat(64),
+    VOUCHER_RECOVERY_KEY:"3".repeat(64),
+  };
+}
+
+test("Seller Admin membership is checked against requested tenant", async () => {
+  const db=fakeDb({adminTenant:"seller_001"});
+  const request=new Request("https://worker.test/v2/admin/tenants/seller_002/packages",{
+    method:"GET",headers:{"X-Admin-Proof":adminToken},
+  });
+  const response=await handleTenantRoutes(request,env(db),cors,now);
+  assert.equal(response.status,403);
+});
+
+test("Seller Admin can read packages in its own tenant", async () => {
+  const db=fakeDb({adminTenant:"seller_001"});
+  const request=new Request("https://worker.test/v2/admin/tenants/seller_001/packages",{
+    method:"GET",headers:{"X-Admin-Proof":adminToken},
+  });
+  const response=await handleTenantRoutes(request,env(db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.packages[0].id,"seller_001-pkg");
+});
+
+test("Buyer tenant is derived from session, not caller query parameters", async () => {
+  const db=fakeDb({buyerTenant:"seller_001"});
+  const request=new Request("https://worker.test/v2/models?tenant_id=seller_002",{
+    method:"GET",headers:{Authorization:"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+  });
+  const response=await handleTenantRoutes(request,env(db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.models[0].public_model_id,"seller_001-model");
+});
+
+test("Unauthenticated buyer cannot read model catalog", async () => {
+  const response=await handleTenantRoutes(
+    new Request("https://worker.test/v2/models"),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(response.status,401);
+});
+
+test("Voucher activation and migration reject malformed Device IDs before database writes", async () => {
+  const activate=await handleTenantRoutes(
+    new Request("https://worker.test/v2/vouchers/activate",{method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":"bad"},body:JSON.stringify({username:"buyer",voucher_code:"XIAO-ABCD-EFGH",nonce:"nonce-value-123"})}),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  const migrate=await handleTenantRoutes(
+    new Request("https://worker.test/v2/vouchers/migrate",{method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":"bad"},body:JSON.stringify({username:"buyer",migration_code:"XIAO-MIG-ABC",nonce:"nonce-value-456"})}),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(activate.status,400);
+  assert.equal(migrate.status,400);
+});
+
+test("Tenant package PUT deactivates omitted packages within a tenant-scoped batch", async () => {
+  const batchCalls=[];
+  const db=fakeDb({adminTenant:"seller_001",batchCalls});
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/admin/tenants/seller_001/packages",{
+    method:"PUT",headers:{"X-Admin-Proof":adminToken,"Content-Type":"application/json"},
+    body:JSON.stringify({packages:[]}),
+  }),env(db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.saved,0);
+  assert.equal(batchCalls.length,1);
+  assert.match(batchCalls[0][0].sql,/UPDATE voucher_packages SET is_active=0,updated_at_utc_ms=\?1 WHERE tenant_id=\?2/);
+  assert.deepEqual(batchCalls[0][0].args,[now,"seller_001"]);
+});
+
+test("Device migration consumes its one-time code only after the tenant voucher rebind in the same batch", async () => {
+  const batches=[];
+  const db={
+    prepare(sql) {
+      return {bind(...args) {
+        return {
+          sql,args,
+          async first() {
+            if (sql.includes("FROM migration_codes m")) return {voucher_id:"voucher-1",tenant_id:"seller_001"};
+            if (sql.includes("FROM vouchers WHERE tenant_id=?1 AND id=?2 AND username=?3")) {
+              return {id:"voucher-1",username:"buyer",expires_at_utc_ms:now+86400000,is_banned:0,bound_device_hash:"d".repeat(64)};
+            }
+            return null;
+          },
+          async run() { return {meta:{changes:1}}; },
+          async all() { return {results:[]}; },
+        };
+      }};
+    },
+    async batch(statements) {
+      batches.push(statements);
+      return statements.map(() => ({meta:{changes:1}}));
+    },
+  };
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/migrate",{
+    method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":deviceHash},
+    body:JSON.stringify({username:"buyer",migration_code:"XIAO-MIG-ONE-TIME",nonce:"nonce-value-789"}),
+  }),env(db),cors,now);
+  assert.equal(response.status,200);
+  assert.equal(batches.length,1);
+  assert.match(batches[0][0].sql,/UPDATE vouchers SET bound_device_hash/);
+  assert.match(batches[0][1].sql,/UPDATE migration_codes SET used=1/);
+  assert.match(batches[0][1].sql,/changes\(\)=1/);
+  assert.match(batches[0][2].sql,/INSERT INTO sessions/);
+  assert.match(batches[0][2].sql,/WHERE changes\(\)=1/);
+  assert.match(batches[0][3].sql,/UPDATE sessions SET revoked=1/);
+});
+
+test("Multi-tenant voucher activation enforces username/IP abuse limits", async () => {
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/activate",{
+    method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":deviceHash,"CF-Connecting-IP":"203.0.113.10"},
+    body:JSON.stringify({username:"buyer",voucher_code:"XIAO-ABCD-EFGH",nonce:"nonce-value-activation"}),
+  }),env(fakeDb({activationAttempts:6})),cors,now);
+  assert.equal(response.status,429);
+  const body=await response.json();
+  assert.equal(body.error,"activation_rate_limited");
+});
