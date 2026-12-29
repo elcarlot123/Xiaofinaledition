@@ -102,7 +102,7 @@ jobs:
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
           jq -e '.success == true' <<< "$response" >/dev/null
-          for name in SESSION_SIGNING_SECRET PROVIDER_ENCRYPTION_ROOT; do
+          for name in SESSION_SIGNING_SECRET PROVIDER_ENCRYPTION_ROOT PROVIDER_HOST_ALLOWLIST; do
             if jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
               echo "BLOCKED: $name already exists on staging; refusing to overwrite a pre-existing secret."
               exit 1
@@ -232,7 +232,7 @@ jobs:
           ];
           for (const sql of cleanupSql) await cf(d1, "POST", { sql, params: [] });
 
-          for (const name of ["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT"]) {
+          for (const name of ["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]) {
             const response = await fetch(`${root}/workers/scripts/${worker}/secrets/${name}`, {
               method: "DELETE",
               headers: { Authorization: `Bearer ${token}` },
@@ -254,7 +254,7 @@ jobs:
           });
 
           const settings = await cf(`/workers/scripts/${worker}/settings`);
-          const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT"]);
+          const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]);
           const lingering = (settings.bindings || []).filter((binding) => temporaryNames.has(binding.name) && binding.type === "secret_text");
           if (lingering.length) throw new Error("Temporary secret bindings remain after cleanup: " + lingering.map((item) => item.name).join(", "));
           console.log("PASS: temporary test secrets removed, test fixtures cleaned, and clean staging version redeployed.");
