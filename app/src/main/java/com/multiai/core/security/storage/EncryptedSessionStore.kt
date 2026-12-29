@@ -190,6 +190,20 @@ class EncryptedSessionStore(context: Context) {
         refresh()
     }
 
+    /**
+     * Updates only the server-confirmed voucher expiry for the same active buyer token.
+     * A late refresh response must never overwrite a newer activation or migrated session.
+     */
+    fun updateVoucherExpiryIfSameSession(sessionToken: String, expiresAtUtcMs: Long): Boolean {
+        val cleanToken = sessionToken.trim()
+        if (cleanToken.length < 32 || expiresAtUtcMs <= 0L) return false
+        val storedToken = decrypt(prefs.getString(K_SESSION_TOKEN, null))
+        if (storedToken != cleanToken) return false
+        prefs.edit().putLong(K_EXPIRES_UTC, expiresAtUtcMs).apply()
+        refresh()
+        return true
+    }
+
     fun saveRelayBaseUrl(url: String): Boolean {
         val trimmed = url.trim().trimEnd('/')
         if (trimmed.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(trimmed)) {
