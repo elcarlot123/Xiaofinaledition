@@ -1166,10 +1166,28 @@ class ChatViewModel(
     }
 
     fun resetPendingAdminVoucherCreation() {
-        pendingAdminVoucherRequest = null
+        val pending = pendingAdminVoucherRequest
+            ?: sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        if (pending != null) {
+            pendingAdminVoucherRequest = pending
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Permintaan masih belum dipastikan server. Reset ditolak untuk mencegah voucher ganda. Gunakan Coba Lagi dengan kunci idempotensi yang sama.",
+                isError = true,
+                canRetry = true,
+                isPending = true,
+            )
+            return
+        }
         sessionStore.clearPendingVoucherCreateRequest()
         _adminVoucherCreationState.value = AdminVoucherCreationState(
-            message = "Permintaan lama dilepas dari memori. Jika server sudah berhasil membuat voucher, voucher tersebut tetap ada dan tidak dibatalkan.",
+            message = "Tidak ada permintaan voucher tertunda yang perlu direset.",
         )
     }
 
