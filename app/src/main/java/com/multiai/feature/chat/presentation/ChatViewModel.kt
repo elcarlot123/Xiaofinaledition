@@ -52,7 +52,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -159,7 +158,6 @@ class ChatViewModel(
     private val currentAdminTenantId = sessionStore.sessionState
         .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
         .distinctUntilChanged()
-        .onEach { clearAdminVoucherCodeFromMemory() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, LEGACY_ADMIN_TENANT_ID)
 
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
@@ -204,6 +202,15 @@ class ChatViewModel(
     private var voucherRefreshJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            var previousTenantId: String? = null
+            currentAdminTenantId.collect { tenantId ->
+                if (previousTenantId != null && previousTenantId != tenantId) {
+                    clearAdminVoucherCodeFromMemory()
+                }
+                previousTenantId = tenantId
+            }
+        }
         pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
             PendingAdminVoucherRequest(
                 idempotencyKey = saved.idempotencyKey,
