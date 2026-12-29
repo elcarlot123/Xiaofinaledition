@@ -3,6 +3,13 @@
 -- so two sellers can independently use common IDs such as "basic" or "premium".
 DROP TABLE IF EXISTS voucher_packages_rebuilt;
 
+-- D1 reparses dependent triggers when a referenced table is dropped. Temporarily
+-- remove the package-reference triggers, then recreate them against the new table.
+DROP TRIGGER IF EXISTS trg_vouchers_package_tenant_insert;
+DROP TRIGGER IF EXISTS trg_vouchers_package_tenant_update;
+DROP TRIGGER IF EXISTS trg_idempotency_package_tenant_insert;
+DROP TRIGGER IF EXISTS trg_idempotency_package_tenant_update;
+
 CREATE TABLE voucher_packages_rebuilt (
   id TEXT NOT NULL,
   tenant_id TEXT NOT NULL,
@@ -59,3 +66,27 @@ BEFORE DELETE ON voucher_packages
 WHEN EXISTS(SELECT 1 FROM vouchers v WHERE v.tenant_id=OLD.tenant_id AND v.package_id=OLD.id)
   OR EXISTS(SELECT 1 FROM voucher_idempotency i WHERE i.tenant_id=OLD.tenant_id AND i.package_id=OLD.id)
 BEGIN SELECT RAISE(ABORT,'referenced package cannot be deleted; deactivate it instead'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_package_tenant_insert
+BEFORE INSERT ON vouchers
+WHEN NEW.package_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM voucher_packages p WHERE p.tenant_id=NEW.tenant_id AND p.id=NEW.package_id
+)
+BEGIN SELECT RAISE(ABORT, 'voucher package tenant mismatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_package_tenant_update
+BEFORE UPDATE OF tenant_id, package_id ON vouchers
+WHEN NEW.package_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM voucher_packages p WHERE p.tenant_id=NEW.tenant_id AND p.id=NEW.package_id
+)
+BEGIN SELECT RAISE(ABORT, 'voucher package tenant mismatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_idempotency_package_tenant_insert
+BEFORE INSERT ON voucher_idempotency
+WHEN NOT EXISTS (SELECT 1 FROM voucher_packages p WHERE p.tenant_id=NEW.tenant_id AND p.id=NEW.package_id)
+BEGIN SELECT RAISE(ABORT, 'idempotency package tenant mismatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_idempotency_package_tenant_update
+BEFORE UPDATE OF tenant_id,package_id ON voucher_idempotency
+WHEN NOT EXISTS (SELECT 1 FROM voucher_packages p WHERE p.tenant_id=NEW.tenant_id AND p.id=NEW.package_id)
+BEGIN SELECT RAISE(ABORT,'idempotency package tenant mismatch'); END;
