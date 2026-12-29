@@ -28,7 +28,7 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 | G8 — One-time device migration | PASS (implementation + route contract) | Migration-code consumption occurs in the same D1 batch as voucher rebind/session issue; old sessions are revoked, replay is rejected, and voucher expiry is unchanged. |
 | G9 — Xiao Official / ZephRouter first-seller mapping | PASS (migration/import path) | Legacy rows map to `seller_001`; platform-only import endpoint encrypts the legacy ZephRouter token. Live provider import/connectivity is pending approved Worker secret configuration and provider credential. |
 | G10 — SSRF and outbound provider restrictions | PASS (configuration enforced) | HTTPS-only exact-host allowlist; private/local IP literals, metadata hosts, URL credentials and nonstandard ports rejected; redirects are not followed. |
-| G11 — Build, static checks and automated tests | PASS | GitHub Actions run #54 passed: TypeScript type-check, Wrangler dry-run bundle, D1 migration/isolation smoke test, AES-GCM contract tests and Worker tenant route contract tests. |
+| G11 — Build, static checks and automated tests | PASS | GitHub Actions run #70 passed: TypeScript type-check, production and staging Wrangler dry-run bundles, D1 migration/isolation smoke test, AES-GCM contract tests and Worker tenant route contract tests. |
 | G12 — Production D1 migration | NOT RUN — explicitly prohibited | Production D1 was not modified. |
 | G13 — Production Worker deployment | NOT RUN — explicitly prohibited | No Worker was deployed. |
 | G14 — Android APK/UI | OUT OF SCOPE | No Android files or APK were changed in JOB 2. |
