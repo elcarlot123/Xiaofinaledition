@@ -341,13 +341,17 @@ private fun MarkdownText(
                 setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 markwon.setMarkdown(this, normalizedText)
+                tag = normalizedText
             }
         },
         update = { textView ->
-            textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
             textView.setTextColor(color.toArgb())
-            textView.setLineSpacing((lineHeightPx - textSizePx).coerceAtLeast(0f), 1f)
-            markwon.setMarkdown(textView, normalizedText)
+            // Parent recompositions can call update even when this message is unchanged.
+            // Avoid replacing the native TextView's Markdown/LaTeX spans in that case.
+            if (textView.tag != normalizedText) {
+                textView.tag = normalizedText
+                markwon.setMarkdown(textView, normalizedText)
+            }
         },
     )
 }

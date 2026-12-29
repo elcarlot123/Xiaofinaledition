@@ -57,6 +57,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -130,6 +133,8 @@ fun ChatScreen(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+    var followLatestMessage by remember(activeThreadId) { mutableStateOf(true) }
+    var autoScrollInProgress by remember(listState) { mutableStateOf(false) }
     var pendingAttachments by remember { mutableStateOf<List<ChatAttachment>>(emptyList()) }
     var attachmentClearSignal by remember { mutableStateOf(0) }
 
@@ -144,9 +149,50 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    // Track when the user is at the end of the conversation. A user who scrolls
+    // upward to read history temporarily disables automatic following.
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                if (!scrolling && !autoScrollInProgress) {
+                    val layout = listState.layoutInfo
+                    val lastVisible = layout.visibleItemsInfo.lastOrNull()
+                    val atBottom = layout.totalItemsCount == 0 ||
+                        (
+                            lastVisible != null &&
+                                lastVisible.index == layout.totalItemsCount - 1 &&
+                                lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 24
+                            )
+                    followLatestMessage = atBottom
+                }
+            }
+    }
+
+    // A newly selected conversation starts in follow mode.
+    LaunchedEffect(activeThreadId) {
+        followLatestMessage = true
+    }
+
+    // The streaming message keeps the same ID and list size while its text grows.
+    // Key on its content length so each real content expansion can keep the bottom visible.
+    LaunchedEffect(
+        activeThreadId,
+        messages.size,
+        messages.lastOrNull()?.id,
+        messages.lastOrNull()?.content?.length,
+        streamingMessageId,
+        followLatestMessage,
+    ) {
+        if (followLatestMessage && messages.isNotEmpty() && !listState.isScrollInProgress) {
+            autoScrollInProgress = true
+            try {
+                // A large positive offset places the viewport at the end of the final item.
+                // Immediate scrolling avoids overlapping animations during rapid stream updates.
+                listState.scrollToItem(messages.lastIndex, scrollOffset = Int.MAX_VALUE)
+            } finally {
+                autoScrollInProgress = false
+            }
         }
     }
 
