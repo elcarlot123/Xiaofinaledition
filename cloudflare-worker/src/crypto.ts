@@ -1,5 +1,13 @@
 const enc = new TextEncoder();
 
+// Copy views into an owned ArrayBuffer to satisfy WebCrypto BufferSource typing
+// across TypeScript DOM library versions and avoid SharedArrayBuffer ambiguity.
+function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
 export function toHex(bytes: ArrayBuffer | Uint8Array): string {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   return Array.from(view)
@@ -87,16 +95,16 @@ export async function encryptRecoveryPayload(
 ): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
-    hexToBytes(keyHex),
+    toOwnedArrayBuffer(hexToBytes(keyHex)),
     { name: "AES-GCM" },
     false,
     ["encrypt"],
   );
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: recoveryEncoder.encode(aad), tagLength: 128 },
+    { name: "AES-GCM", iv: toOwnedArrayBuffer(iv), additionalData: toOwnedArrayBuffer(recoveryEncoder.encode(aad)), tagLength: 128 },
     key,
-    recoveryEncoder.encode(plaintext),
+    toOwnedArrayBuffer(recoveryEncoder.encode(plaintext)),
   );
   return `v1:${bytesToBase64(iv)}:${bytesToBase64(new Uint8Array(ciphertext))}`;
 }
@@ -110,7 +118,7 @@ export async function decryptRecoveryPayload(
   if (parts.length !== 3 || parts[0] !== "v1") throw new Error("Unsupported recovery envelope.");
   const key = await crypto.subtle.importKey(
     "raw",
-    hexToBytes(keyHex),
+    toOwnedArrayBuffer(hexToBytes(keyHex)),
     { name: "AES-GCM" },
     false,
     ["decrypt"],
@@ -118,12 +126,12 @@ export async function decryptRecoveryPayload(
   const plaintext = await crypto.subtle.decrypt(
     {
       name: "AES-GCM",
-      iv: base64ToBytes(parts[1]),
-      additionalData: recoveryEncoder.encode(aad),
+      iv: toOwnedArrayBuffer(base64ToBytes(parts[1])),
+      additionalData: toOwnedArrayBuffer(recoveryEncoder.encode(aad)),
       tagLength: 128,
     },
     key,
-    base64ToBytes(parts[2]),
+    toOwnedArrayBuffer(base64ToBytes(parts[2])),
   );
   return recoveryDecoder.decode(plaintext);
 }
@@ -135,9 +143,9 @@ function decodeBase64(value: string): Uint8Array {
 }
 
 async function deriveProviderKey(rootHex: string, tenantId: string, providerId: string): Promise<CryptoKey> {
-  const root = await crypto.subtle.importKey("raw", hexToBytes(rootHex), "HKDF", false, ["deriveKey"]);
-  const salt = enc.encode("xiao-provider-salt:v1:" + tenantId);
-  const info = enc.encode("xiao/provider-api-token/v1/" + tenantId + "/" + providerId);
+  const root = await crypto.subtle.importKey("raw", toOwnedArrayBuffer(hexToBytes(rootHex)), "HKDF", false, ["deriveKey"]);
+  const salt = toOwnedArrayBuffer(enc.encode("xiao-provider-salt:v1:" + tenantId));
+  const info = toOwnedArrayBuffer(enc.encode("xiao/provider-api-token/v1/" + tenantId + "/" + providerId));
   return crypto.subtle.deriveKey(
     { name: "HKDF", hash: "SHA-256", salt, info },
     root,
@@ -166,9 +174,9 @@ export async function encryptTenantSecret(
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const aad = enc.encode("xiao-provider-token:v1:" + tenantId + ":" + providerId + ":" + keyVersion);
   const sealed = new Uint8Array(await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    { name: "AES-GCM", iv: toOwnedArrayBuffer(nonce), additionalData: toOwnedArrayBuffer(aad), tagLength: 128 },
     key,
-    enc.encode(plaintext),
+    toOwnedArrayBuffer(enc.encode(plaintext)),
   ));
   const split = sealed.length - 16;
   return {
@@ -192,9 +200,9 @@ export async function decryptTenantSecret(
     ...decodeBase64(envelope.tag),
   ]);
   const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: decodeBase64(envelope.nonce), additionalData: aad, tagLength: 128 },
+    { name: "AES-GCM", iv: toOwnedArrayBuffer(decodeBase64(envelope.nonce)), additionalData: toOwnedArrayBuffer(aad), tagLength: 128 },
     key,
-    sealed,
+    toOwnedArrayBuffer(sealed),
   );
   return new TextDecoder().decode(plain);
 }
@@ -206,13 +214,13 @@ export async function encryptAdminCredential(
   tenantId: string,
   adminId: string,
 ): Promise<AesGcmEnvelope> {
-  const key = await crypto.subtle.importKey("raw", hexToBytes(keyHex), { name: "AES-GCM" }, false, ["encrypt"]);
+  const key = await crypto.subtle.importKey("raw", toOwnedArrayBuffer(hexToBytes(keyHex)), { name: "AES-GCM"}, false, ["encrypt"]);
   const nonce = crypto.getRandomValues(new Uint8Array(12));
   const aad = enc.encode("xiao-admin-credential:v1:" + tenantId + ":" + adminId);
   const sealed = new Uint8Array(await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    { name: "AES-GCM", iv: toOwnedArrayBuffer(nonce), additionalData: toOwnedArrayBuffer(aad), tagLength: 128 },
     key,
-    enc.encode(plaintext),
+    toOwnedArrayBuffer(enc.encode(plaintext)),
   ));
   return {
     ciphertext: bytesToBase64(sealed.slice(0, -16)),
@@ -227,13 +235,13 @@ export async function decryptAdminCredential(
   tenantId: string,
   adminId: string,
 ): Promise<string> {
-  const key = await crypto.subtle.importKey("raw", hexToBytes(keyHex), { name: "AES-GCM" }, false, ["decrypt"]);
+  const key = await crypto.subtle.importKey("raw", toOwnedArrayBuffer(hexToBytes(keyHex)), { name: "AES-GCM"}, false, ["decrypt"]);
   const aad = enc.encode("xiao-admin-credential:v1:" + tenantId + ":" + adminId);
   const sealed = new Uint8Array([...decodeBase64(envelope.ciphertext), ...decodeBase64(envelope.tag)]);
   const plain = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: decodeBase64(envelope.nonce), additionalData: aad, tagLength: 128 },
+    { name: "AES-GCM", iv: toOwnedArrayBuffer(decodeBase64(envelope.nonce)), additionalData: toOwnedArrayBuffer(aad), tagLength: 128 },
     key,
-    sealed,
+    toOwnedArrayBuffer(sealed),
   );
   return new TextDecoder().decode(plain);
 }
