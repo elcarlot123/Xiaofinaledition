@@ -24,7 +24,7 @@ def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> Non
 
 def verify_renewal_batch_atomicity() -> None:
     """Exercise the renewal SQL guard with real SQLite transaction rollback semantics."""
-    def run_case(fail_stage: str | None = None) -> tuple[bool, tuple, tuple, int]:
+    def run_case(fail_stage: str | None = None) -> tuple[bool, tuple, tuple, int, tuple, tuple]:
         conn = sqlite3.connect(":memory:", isolation_level=None)
         conn.executescript(
             """
