@@ -47,6 +47,63 @@ jobs:
           test -f cloudflare-worker/src/index.ts
           ! grep -q "REPLACE_WITH_D1_DATABASE_ID" cloudflare-worker/wrangler.toml
 
+      - name: Set up Node.js for Wrangler D1 preflight
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Wrangler CLI
+        run: npm install --no-save --no-package-lock wrangler
+        working-directory: cloudflare-worker
+
+      - name: Block production deploy unless tenant D1 migrations are applied
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        working-directory: cloudflare-worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx wrangler d1 execute xiaoapipro --remote --json \
+            --command "SELECT name FROM d1_migrations ORDER BY name;" \
+            > "$RUNNER_TEMP/production-d1-migrations.json"
+
+          node --input-type=commonjs <<'NODE'
+          const fs = require("node:fs");
+          const file = process.env.RUNNER_TEMP + "/production-d1-migrations.json";
+          const payload = JSON.parse(fs.readFileSync(file, "utf8"));
+          const found = new Set();
+
+          function collect(value) {
+            if (Array.isArray(value)) {
+              for (const item of value) collect(item);
+              return;
+            }
+            if (!value || typeof value !== "object") return;
+            if (typeof value.name === "string") found.add(value.name);
+            for (const child of Object.values(value)) collect(child);
+          }
+
+          collect(payload);
+          const required = [
+            "0001_add_voucher_generator_idempotency.sql",
+            "0003_multi_tenant.sql",
+            "0004_tenant_buyers.sql",
+            "0005_tenant_immutability_and_package_safety.sql",
+            "0006_tenant_scoped_package_ids.sql",
+            "0007_tenant_integrity_and_idempotency.sql",
+            "0008_tenant_model_fallback.sql",
+            "0009_voucher_renewal_receipts.sql",
+          ];
+          const missing = required.filter(name => !found.has(name));
+          if (missing.length) {
+            console.error("::error::Production D1 schema preflight blocked deployment. Missing applied migrations:");
+            for (const name of missing) console.error(" - " + name);
+            process.exit(1);
+          }
+          console.log("Production D1 migration preflight passed for all required tenant migrations.");
+          NODE
+
       - name: Deploy Worker via Wrangler
         uses: cloudflare/wrangler-action@v3
         with:
