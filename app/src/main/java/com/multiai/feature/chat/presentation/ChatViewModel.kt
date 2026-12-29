@@ -294,19 +294,19 @@ class ChatViewModel(
         voucherRefreshJob = viewModelScope.launch {
             repeat(MAX_VOUCHER_REFRESH_ATTEMPTS) { attempt ->
                 try {
-                    val res = if (!snap.tenantId.isNullOrBlank()) {
-                        voucherApiService.refreshVoucherV2(
-                            endpointUrl = "$relay/v2/vouchers/refresh",
-                        )
-                    } else {
-                        voucherApiService.refreshUtcAndStatus(
-                            endpointUrl = "$relay/v1/voucher/refresh",
-                            request = RefreshUtcRequest(
-                                nonce = UUID.randomUUID().toString().replace("-", "").take(24),
-                                clientTimestampMs = ServerClock.nowUtcMs(),
-                            ),
-                        )
+                    if (!snap.tenantId.isNullOrBlank()) {
+                        // The tenant Worker contract currently exposes buyer config/session validation,
+                        // not a voucher refresh/renewal endpoint. Do not call an unimplemented route.
+                        refreshTenantBuyerConfig()
+                        return@launch
                     }
+                    val res = voucherApiService.refreshUtcAndStatus(
+                        endpointUrl = "$relay/v1/voucher/refresh",
+                        request = RefreshUtcRequest(
+                            nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                            clientTimestampMs = ServerClock.nowUtcMs(),
+                        ),
+                    )
                     if (res.serverUtcMs <= 0L) {
                         throw IllegalStateException("Relay returned an invalid server time.")
                     }
