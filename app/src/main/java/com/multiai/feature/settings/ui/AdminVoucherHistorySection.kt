@@ -145,11 +145,11 @@ fun AdminVoucherHistorySection(
                                 enabled = hasAdminProof && visibleCode != null,
                                 modifier = Modifier.weight(1f).testTag("voucher_history_copy_${entry.voucherId}"),
                             ) { Text("Salin") }
-                            TextButton(
-                                onClick = { deleteTarget = entry },
-                                modifier = Modifier.testTag("voucher_history_delete_${entry.voucherId}"),
-                            ) { Text("Hapus") }
                         }
+                        TextButton(
+                            onClick = { deleteTarget = entry },
+                            modifier = Modifier.testTag("voucher_history_delete_${entry.voucherId}"),
+                        ) { Text("Hapus Riwayat Lokal") }
                     }
                 }
             }
