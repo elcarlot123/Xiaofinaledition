@@ -23,6 +23,14 @@ import com.multiai.core.network.model.TenantAdminChallengeResponse
 import com.multiai.core.network.model.TenantAdminVerifyRequest
 import com.multiai.core.network.model.TenantActivateVoucherRequest
 import com.multiai.core.network.model.TenantMigrateVoucherRequest
+import com.multiai.core.network.model.TenantProviderDto
+import com.multiai.core.network.model.TenantProviderMutationRequest
+import com.multiai.core.network.model.TenantModelDiscoveryResponse
+import com.multiai.core.network.model.TenantDiscoveredModelDto
+import com.multiai.core.network.model.TenantModelsMutationRequest
+import com.multiai.core.network.model.TenantModelMappingDto
+import com.multiai.core.network.model.TenantModelResponseDto
+import com.multiai.core.network.model.TenantBuyerConfigResponse
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
 import com.multiai.core.network.model.RelayChatMessageDto
@@ -62,6 +70,17 @@ data class AdminVoucherCreationState(
     val recoveryExpired: Boolean = false,
     val canRetry: Boolean = false,
     val isPending: Boolean = false,
+)
+
+data class TenantProviderAdminUiState(
+    val providers: List<TenantProviderDto> = emptyList(),
+    val models: List<TenantModelResponseDto> = emptyList(),
+    val discovered: List<TenantDiscoveredModelDto> = emptyList(),
+    val isLoading: Boolean = false,
+    val isBusy: Boolean = false,
+    val message: String? = null,
+    val error: Boolean = false,
+    val lastTestReachable: Boolean? = null,
 )
 
 private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String)
@@ -122,6 +141,12 @@ class ChatViewModel(
 
     private val _adminVoucherCreationState = MutableStateFlow(AdminVoucherCreationState())
     val adminVoucherCreationState: StateFlow<AdminVoucherCreationState> = _adminVoucherCreationState.asStateFlow()
+
+    private val _tenantProviderAdminState = MutableStateFlow(TenantProviderAdminUiState())
+    val tenantProviderAdminState: StateFlow<TenantProviderAdminUiState> = _tenantProviderAdminState.asStateFlow()
+
+    private val _tenantBuyerConfig = MutableStateFlow<TenantBuyerConfigResponse?>(null)
+    val tenantBuyerConfig: StateFlow<TenantBuyerConfigResponse?> = _tenantBuyerConfig.asStateFlow()
 
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
         adminVoucherHistoryDao.observeHistory()
