@@ -1,13 +1,6 @@
 name: Deploy Cloudflare Worker
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "cloudflare-worker/src/**"
-      - "cloudflare-worker/wrangler.toml"
-      - ".github/workflows/deploy-worker.yml"
   workflow_dispatch:
     inputs:
       confirm_production_deploy:
@@ -26,53 +19,29 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository with history for push diff
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Decide whether production deployment is authorized
-        id: production_diff
+      - name: Require explicit production confirmation
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BEFORE_SHA: ${{ github.event.before }}
           CONFIRM_PRODUCTION_DEPLOY: ${{ inputs.confirm_production_deploy }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            if [[ "$CONFIRM_PRODUCTION_DEPLOY" != "DEPLOY_PRODUCTION" ]]; then
-              echo "Refusing production deployment: explicit confirmation string is missing."
-              exit 1
-            fi
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" =~ ^0+$ ]]; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "No valid previous commit for production diff; skipping deployment."
-            exit 0
-          fi
-
-          changed_files="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")"
-          if grep -Eq '^(cloudflare-worker/src/|cloudflare-worker/wrangler\.toml$)' <<< "$changed_files"; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-            echo "Production Worker source or production wrangler config changed."
-          else
-            echo "deploy=false" >> "$GITHUB_OUTPUT"
-            echo "No production Worker source/config change; staging-only and workflow-only changes will not deploy production."
+          if [[ "$CONFIRM_PRODUCTION_DEPLOY" != "DEPLOY_PRODUCTION" ]]; then
+            echo "Refusing production deployment: explicit confirmation string is missing."
+            exit 1
           fi
 
       - name: Verify production Worker files exist
-        if: ${{ steps.production_diff.outputs.deploy == 'true' }}
+        shell: bash
         run: |
+          set -euo pipefail
           test -f cloudflare-worker/wrangler.toml
           test -f cloudflare-worker/src/index.ts
           ! grep -q "REPLACE_WITH_D1_DATABASE_ID" cloudflare-worker/wrangler.toml
 
       - name: Deploy Worker via Wrangler
-        if: ${{ steps.production_diff.outputs.deploy == 'true' }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
