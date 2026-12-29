@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.multiai.core.database.entity.AdminVoucherHistoryEntity
+import com.multiai.core.designsystem.components.HairlineDivider
 import java.text.DateFormat
 import java.util.Date
 
@@ -94,7 +95,7 @@ fun AdminVoucherHistorySection(
             } else {
                 entries.forEachIndexed { index, entry ->
                     if (index > 0) {
-                        androidx.compose.material3.HorizontalDivider()
+                        HairlineDivider()
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(entry.username, style = MaterialTheme.typography.titleSmall)
