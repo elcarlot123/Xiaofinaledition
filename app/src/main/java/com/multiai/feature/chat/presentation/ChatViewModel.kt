@@ -31,6 +31,8 @@ import com.multiai.core.network.model.TenantModelsMutationRequest
 import com.multiai.core.network.model.TenantModelMappingDto
 import com.multiai.core.network.model.TenantModelResponseDto
 import com.multiai.core.network.model.TenantBuyerConfigResponse
+import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
+import com.multiai.core.network.model.VoucherPackageDto
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
 import com.multiai.core.network.model.RelayChatMessageDto
@@ -83,7 +85,7 @@ data class TenantProviderAdminUiState(
     val lastTestReachable: Boolean? = null,
 )
 
-private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String)
+private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String, val tenantId: String?)
 
 private const val MAX_VOUCHER_REFRESH_ATTEMPTS = 3
 
@@ -188,6 +190,22 @@ class ChatViewModel(
     private var voucherRefreshJob: Job? = null
 
     init {
+        pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+            PendingAdminVoucherRequest(
+                idempotencyKey = saved.idempotencyKey,
+                username = saved.username,
+                packageId = saved.packageId,
+                tenantId = saved.tenantId,
+            )
+        }
+        if (pendingAdminVoucherRequest != null) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Ada permintaan voucher sebelumnya yang statusnya belum dipastikan. Verifikasi Admin pada tenant yang sama, lalu gunakan Coba Lagi dengan kunci idempotensi tersimpan.",
+                isError = true,
+                canRetry = true,
+                isPending = true,
+            )
+        }
         viewModelScope.launch {
             if (chatDao.countPresets() == 0) {
                 chatDao.upsertPresets(defaultPresets())
@@ -295,9 +313,29 @@ class ChatViewModel(
             repeat(MAX_VOUCHER_REFRESH_ATTEMPTS) { attempt ->
                 try {
                     if (!snap.tenantId.isNullOrBlank()) {
-                        // The tenant Worker contract currently exposes buyer config/session validation,
-                        // not a voucher refresh/renewal endpoint. Do not call an unimplemented route.
-                        refreshTenantBuyerConfig()
+                        val currentToken = snap.sessionToken
+                            ?: throw IllegalStateException("Tenant buyer session is unavailable.")
+                        val tenantRefresh = voucherApiService.refreshTenantVoucherSession(
+                            endpointUrl = "$relay/v2/vouchers/refresh",
+                        )
+                        if (tenantRefresh.serverUtcMs <= 0L) {
+                            throw IllegalStateException("Tenant Worker returned an invalid server time.")
+                        }
+                        ServerClock.syncWithServerUtc(tenantRefresh.serverUtcMs)
+                        if (tenantRefresh.isBanned ||
+                            tenantRefresh.expiresAtUtcMs <= tenantRefresh.serverUtcMs
+                        ) {
+                            if (sessionStore.sessionState.value.sessionToken == currentToken) {
+                                sessionStore.triggerHardLockout()
+                                _destination.value = AppDestination.VOUCHER_ACTIVATION
+                            }
+                            return@launch
+                        }
+                        // Refresh is revalidation only; the server does not extend voucher TTL.
+                        sessionStore.updateVoucherExpiryIfSameSession(
+                            sessionToken = currentToken,
+                            expiresAtUtcMs = tenantRefresh.expiresAtUtcMs,
+                        )
                         return@launch
                     }
                     val res = voucherApiService.refreshUtcAndStatus(
@@ -319,6 +357,18 @@ class ChatViewModel(
                     return@launch
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (http: retrofit2.HttpException) {
+                    if (http.code() == 401 || http.code() == 403) {
+                        val current = sessionStore.sessionState.value
+                        if (current.sessionToken == snap.sessionToken) {
+                            sessionStore.triggerHardLockout()
+                            _destination.value = AppDestination.VOUCHER_ACTIVATION
+                        }
+                        return@launch
+                    }
+                    if (attempt < MAX_VOUCHER_REFRESH_ATTEMPTS - 1) {
+                        delay(1_000L shl attempt)
+                    }
                 } catch (_: Throwable) {
                     if (attempt < MAX_VOUCHER_REFRESH_ATTEMPTS - 1) {
                         delay(1_000L shl attempt)
@@ -966,10 +1016,49 @@ class ChatViewModel(
     }
 
     suspend fun syncAdminPackagesToServer(): AppResult<Int> {
-        val result = voucherPackageRepository.syncAllPackagesToRelay(
-            relayBaseUrl = sessionStore.sessionState.value.relayBaseUrl,
-            adminProofToken = _adminProofToken.value,
-        )
+        val tenantContext = tenantAdminContext()
+        val result = if (tenantContext != null) {
+            try {
+                val tenantPath = java.net.URLEncoder.encode(
+                    tenantContext.tenantId,
+                    Charsets.UTF_8.name(),
+                )
+                val packages = allAdminPackages.value.map { pkg ->
+                    VoucherPackageDto(
+                        id = pkg.id,
+                        name = pkg.name,
+                        durationDays = pkg.durationDays,
+                        priceIdr = pkg.priceIdr,
+                        currency = pkg.currency,
+                        quotaNote = pkg.quotaNote,
+                        isActive = pkg.isActive,
+                        sortOrder = pkg.sortOrder,
+                        updatedAtUtcMs = pkg.updatedAtUtcMs,
+                    )
+                }
+                val response = voucherApiService.saveTenantVoucherPackages(
+                    endpointUrl = "${tenantContext.relay}/v2/admin/tenants/$tenantPath/packages",
+                    adminProofToken = tenantContext.proof,
+                    request = TenantVoucherPackagesMutationRequest(packages),
+                )
+                AppResult.Success(response.saved)
+            } catch (http: retrofit2.HttpException) {
+                AppResult.Error(
+                    "Sinkronisasi paket tenant ditolak server (HTTP ${http.code()}).",
+                    httpCode = http.code(),
+                )
+            } catch (t: Throwable) {
+                AppResult.Error(
+                    SecretRedactor.redact(t.message ?: "Sinkronisasi paket tenant gagal."),
+                    cause = t,
+                )
+            }
+        } else {
+            voucherPackageRepository.syncAllPackagesToRelay(
+                relayBaseUrl = sessionStore.sessionState.value.relayBaseUrl,
+                adminProofToken = _adminProofToken.value,
+            )
+        }
         if (result is AppResult.Success) {
             _lastPackageSyncLabel.value = "Server OK • ${currentTimeShort()}"
         } else if (result is AppResult.Error) {
@@ -985,9 +1074,19 @@ class ChatViewModel(
 
 
     fun createAdminVoucher(usernameInput: String, packageId: String) {
+        if (pendingAdminVoucherRequest == null) {
+            pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        }
         if (pendingAdminVoucherRequest != null) {
             _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
-                message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama atau Batalkan & Reset.",
+                message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama untuk mencegah voucher ganda.",
                 isError = true,
             )
             return
@@ -1019,12 +1118,40 @@ class ChatViewModel(
             )
             return
         }
-        val pending = PendingAdminVoucherRequest(UUID.randomUUID().toString(), username, packageId)
+        val pending = PendingAdminVoucherRequest(
+            idempotencyKey = UUID.randomUUID().toString(),
+            username = username,
+            packageId = packageId,
+            tenantId = tenantAdminContext()?.tenantId,
+        )
+        val persisted = sessionStore.savePendingVoucherCreateRequest(
+            idempotencyKey = pending.idempotencyKey,
+            username = pending.username,
+            packageId = pending.packageId,
+            tenantId = pending.tenantId,
+        )
+        if (!persisted) {
+            _adminVoucherCreationState.value = AdminVoucherCreationState(
+                message = "Kunci idempotensi permintaan tidak dapat disimpan ke penyimpanan aman. Tidak ada permintaan yang dikirim.",
+                isError = true,
+            )
+            return
+        }
         pendingAdminVoucherRequest = pending
         submitAdminVoucherRequest(pending)
     }
 
     fun retryAdminVoucherCreation() {
+        if (pendingAdminVoucherRequest == null) {
+            pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        }
         val pending = pendingAdminVoucherRequest ?: return
         if (_adminProofToken.value.isNullOrBlank()) {
             _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
@@ -1039,9 +1166,28 @@ class ChatViewModel(
     }
 
     fun resetPendingAdminVoucherCreation() {
-        pendingAdminVoucherRequest = null
+        val pending = pendingAdminVoucherRequest
+            ?: sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
+                PendingAdminVoucherRequest(
+                    idempotencyKey = saved.idempotencyKey,
+                    username = saved.username,
+                    packageId = saved.packageId,
+                    tenantId = saved.tenantId,
+                )
+            }
+        if (pending != null) {
+            pendingAdminVoucherRequest = pending
+            _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
+                message = "Permintaan masih belum dipastikan server. Reset ditolak untuk mencegah voucher ganda. Gunakan Coba Lagi dengan kunci idempotensi yang sama.",
+                isError = true,
+                canRetry = true,
+                isPending = true,
+            )
+            return
+        }
+        sessionStore.clearPendingVoucherCreateRequest()
         _adminVoucherCreationState.value = AdminVoucherCreationState(
-            message = "Permintaan lama dilepas dari memori. Jika server sudah berhasil membuat voucher, voucher tersebut tetap ada dan tidak dibatalkan.",
+            message = "Tidak ada permintaan voucher tertunda yang perlu direset.",
         )
     }
 
@@ -1123,12 +1269,41 @@ class ChatViewModel(
         )
         viewModelScope.launch {
             try {
-                val response = voucherApiService.createAdminVoucher(
-                    endpointUrl = "$relay/v1/admin/vouchers",
-                    adminProofToken = proof,
-                    idempotencyKey = pending.idempotencyKey,
-                    request = CreateAdminVoucherRequest(username = pending.username, packageId = pending.packageId),
-                )
+                val tenantContext = tenantAdminContext()
+                val response = if (pending.tenantId != null) {
+                    val activeContext = tenantContext?.takeIf { it.tenantId == pending.tenantId }
+                        ?: throw IllegalStateException(
+                            "Tenant Admin session changed. Verify the same tenant before retrying this voucher request.",
+                        )
+                    val tenantPath = java.net.URLEncoder.encode(
+                        activeContext.tenantId,
+                        Charsets.UTF_8.name(),
+                    )
+                    voucherApiService.createTenantAdminVoucher(
+                        endpointUrl = "${activeContext.relay}/v2/admin/tenants/$tenantPath/vouchers",
+                        adminProofToken = activeContext.proof,
+                        idempotencyKey = pending.idempotencyKey,
+                        request = CreateAdminVoucherRequest(
+                            username = pending.username,
+                            packageId = pending.packageId,
+                        ),
+                    )
+                } else {
+                    if (tenantContext != null) {
+                        throw IllegalStateException(
+                            "Admin session changed from legacy to tenant scope. Start a new voucher request.",
+                        )
+                    }
+                    voucherApiService.createAdminVoucher(
+                        endpointUrl = "$relay/v1/admin/vouchers",
+                        adminProofToken = proof,
+                        idempotencyKey = pending.idempotencyKey,
+                        request = CreateAdminVoucherRequest(
+                            username = pending.username,
+                            packageId = pending.packageId,
+                        ),
+                    )
+                }
                 if (pendingAdminVoucherRequest != pending) return@launch
                 val historySaved = if (!response.recoveryExpired && !response.voucherCode.isNullOrBlank()) {
                     runCatching { persistAdminVoucherHistory(response, pending) }.getOrDefault(false)
@@ -1140,6 +1315,7 @@ class ChatViewModel(
                 }
                 if (response.recoveryExpired || response.voucherCode.isNullOrBlank()) {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher sudah dibuat, tetapi jendela pemulihan kode 15 menit telah berakhir. Jangan ulangi permintaan lama untuk membuat voucher baru.",
                         voucherId = response.voucherId,
@@ -1157,6 +1333,7 @@ class ChatViewModel(
                     )
                 } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher berhasil dibuat dan riwayat terenkripsi tersimpan. Buka kembali Admin Settings setelah verifikasi untuk menampilkan kode dari Riwayat Voucher Admin.",
                         voucherId = response.voucherId,
@@ -1164,6 +1341,7 @@ class ChatViewModel(
                     )
                 } else {
                     pendingAdminVoucherRequest = null
+                    sessionStore.clearPendingVoucherCreateRequest()
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
                         message = "Voucher berhasil dibuat dan disimpan terenkripsi di Riwayat Voucher Admin. Salin kode sekarang; tampilan kode saat ini hanya sementara.",
                         voucherCode = response.voucherCode,
@@ -1194,8 +1372,10 @@ class ChatViewModel(
                             canRetry = false, isPending = true,
                         )
                     }
-                    errorCode == "recovery_key_misconfigured" -> {
+                    errorCode == "recovery_key_misconfigured" ||
+                        errorCode == "voucher_recovery_key_missing" -> {
                         pendingAdminVoucherRequest = null
+                        sessionStore.clearPendingVoucherCreateRequest()
                         _adminVoucherCreationState.value = AdminVoucherCreationState(
                             message = "Secret VOUCHER_RECOVERY_KEY di Cloudflare belum benar. Tidak ada voucher yang dibuat oleh permintaan ini. Perbaiki secret lalu coba Generate kembali.",
                             isError = true,
@@ -1209,10 +1389,12 @@ class ChatViewModel(
                     }
                     else -> {
                         pendingAdminVoucherRequest = null
+                        sessionStore.clearPendingVoucherCreateRequest()
                         val message = when (errorCode) {
                             "package_changed" -> "Durasi paket berubah di server. Sinkronkan ulang katalog, lalu buat permintaan baru."
                             "package_inactive" -> "Paket sudah tidak aktif di server."
                             "package_not_found" -> "Paket belum tersedia di server. Sinkronkan katalog paket terlebih dahulu."
+                            "package_not_found_or_inactive" -> "Paket tenant belum tersedia atau tidak aktif. Sinkronkan katalog paket terlebih dahulu."
                             "idempotency_key_conflict" -> "Konflik kunci idempotensi. Jangan mengulang otomatis; periksa log server."
                             else -> "Server menolak permintaan voucher (HTTP " + http.code() + ")."
                         }

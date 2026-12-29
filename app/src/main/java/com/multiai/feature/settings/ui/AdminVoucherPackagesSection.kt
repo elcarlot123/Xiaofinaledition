@@ -47,7 +47,7 @@ import kotlinx.coroutines.launch
  * Admin-only Voucher Package & Manual Price Catalog Manager (inside NetworkTokenSection).
  *
  * SECURITY INVARIANT:
- * - Reachable ONLY after passing the 64-byte/HMAC gate (+ 50-login server cap).
+ * - Reachable ONLY after the local Admin unlock and valid server-issued Admin proof.
  * - Stores commercial metadata ONLY (name, duration, price, currency, quota note, active flag, sort order).
  * - Rejects raw voucher codes or provider API keys in text fields.
  */

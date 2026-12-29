@@ -554,6 +554,33 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 request: com.multiai.core.network.model.TenantMigrateVoucherRequest,
             ) = error("unused")
+
+            override suspend fun getTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun saveTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantVoucherPackagesMutationRequest,
+            ) = error("unused")
+
+            override suspend fun getTenantAdminVouchers(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun createTenantAdminVoucher(
+                endpointUrl: String,
+                adminProofToken: String,
+                idempotencyKey: String,
+                request: com.multiai.core.network.model.CreateAdminVoucherRequest,
+            ) = error("unused")
+
+            override suspend fun refreshTenantVoucherSession(
+                endpointUrl: String,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
@@ -766,6 +793,43 @@ class XiaoRobolectricIntegrationTest {
         assertTrue(ready.waUrl.contains("%0A"))
         assertFalse(com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.isSafeWhatsAppOrderUrl("javascript:alert(1)"))
         assertFalse(com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.isSafeWhatsAppOrderUrl("https://evil.example/6281234567890"))
+    }
+
+    @Test
+    fun `EncryptedSessionStore persists unresolved tenant voucher idempotency without storing secrets`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = EncryptedSessionStore(context)
+        val idempotencyKey = "3d1d0e73-8f9f-4c7a-9c8d-1a7e5a8f09d2"
+        val username = "buyer_pending"
+        val packageId = "pkg_pro_30"
+        val tenantId = "2d6a7dd1-7c5a-4c38-9ca0-5f1eb3e8f004"
+
+        assertTrue(
+            store.savePendingVoucherCreateRequest(
+                idempotencyKey = idempotencyKey,
+                username = username,
+                packageId = packageId,
+                tenantId = tenantId,
+            ),
+        )
+        val restored = store.pendingVoucherCreateRequestOrNull()
+        assertNotNull(restored)
+        assertEquals(idempotencyKey, restored!!.idempotencyKey)
+        assertEquals(username, restored.username)
+        assertEquals(packageId, restored.packageId)
+        assertEquals(tenantId, restored.tenantId)
+
+        assertFalse(
+            store.savePendingVoucherCreateRequest(
+                idempotencyKey = "too-short",
+                username = username,
+                packageId = packageId,
+                tenantId = tenantId,
+            ),
+        )
+
+        store.clearPendingVoucherCreateRequest()
+        assertNull(store.pendingVoucherCreateRequestOrNull())
     }
 
     @Test
