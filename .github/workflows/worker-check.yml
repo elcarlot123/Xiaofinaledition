@@ -44,3 +44,6 @@ jobs:
 
       - name: Run provider encryption contract tests
         run: npx tsx --test cloudflare-worker/test/crypto_contract.test.mjs
+
+      - name: Run Worker tenant route contract tests
+        run: npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs
