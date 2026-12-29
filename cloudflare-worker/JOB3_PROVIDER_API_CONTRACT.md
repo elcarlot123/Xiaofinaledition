@@ -68,10 +68,10 @@ No upstream response body, authorization header, or stored token is forwarded to
 
 - `GET /v2/client/config` — tenant identity and active tenant model catalog for the authenticated buyer, including the selected `default_model` and optional `fallback_model`.
 - `GET /v2/models` — active model IDs, default and fallback IDs from the buyer's authenticated tenant, not from a caller-supplied tenant ID.
-- `PUT /v2/admin/tenants/{tenantId}/models` — persists reviewed mappings with at most one default and at most one distinct, active fallback model. The fallback is optional; no fallback is invented when Admin leaves it unconfigured.
+- `PUT /v2/admin/tenants/{tenantId}/models` — persists reviewed mappings with at most one active default and at most one distinct, active fallback model. The fallback is optional; no fallback is invented when Admin leaves it unconfigured.
 - `POST /v2/chat/completions` — authenticated tenant chat. An omitted model selects only that tenant's configured active default model. If the requested upstream model returns HTTP 429/5xx or the connection fails, the Worker may retry once using only that tenant's configured active fallback mapping. It never uses a global fallback or another tenant's provider. Response headers identify `X-Xiao-Active-Model` and, when failover occurred, `X-Xiao-Fallback-From`.
 
-Migration `0008_tenant_model_fallback.sql` adds the explicit fallback field, a tenant-local uniqueness constraint, and database triggers that prevent the fallback from also being the default or being inactive. Existing model rows migrate with `is_fallback=0`, so no tenant gets an implicit fallback.
+Migration `0008_tenant_model_fallback.sql` adds the explicit fallback field, tenant-local unique indexes for both the default and fallback selections, and database triggers that prevent the fallback from also being the default or being inactive. Existing model rows migrate with `is_fallback=0`, so no tenant gets an implicit fallback.
 
 The Android client must use the authenticated tenant APIs and must not embed provider API tokens. JOB 5 integration is still pending. The v2 response streams the provider's OpenAI-compatible SSE body; Android must implement that response framing when adopting this route.
 
