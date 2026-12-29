@@ -36,9 +36,11 @@ jobs:
         run: |
           set -euo pipefail
           echo "ANDROID_HOME=${ANDROID_HOME:-}"
-          command -v sdkmanager
-          yes | sdkmanager --licenses >/dev/null
-          sdkmanager "platforms;android-37"
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
+          test -n "$SDKMANAGER"
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" "platforms;android-37"
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
