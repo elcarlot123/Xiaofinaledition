@@ -8,6 +8,7 @@ import {
   encryptRecoveryPayload,
   decryptRecoveryPayload,
 } from "../src/crypto.ts";
+import { validateProviderBaseUrl } from "../src/tenant.ts";
 
 const root = "11".repeat(32);
 const adminKey = "22".repeat(32);
@@ -45,4 +46,18 @@ test("voucher recovery encryption authenticates its idempotency AAD", async () =
   const envelope = await encryptRecoveryPayload("voucher-recovery-payload", recoveryKey, "idem-1:request-hash");
   assert.equal(await decryptRecoveryPayload(envelope, recoveryKey, "idem-1:request-hash"), "voucher-recovery-payload");
   await assert.rejects(decryptRecoveryPayload(envelope, recoveryKey, "idem-2:request-hash"));
+});
+
+test("provider URL requires an exact platform-approved hostname", () => {
+  const allowed = "api.example-provider.com,relay.example-provider.net";
+  assert.equal(validateProviderBaseUrl("https://api.example-provider.com/v1", allowed), "https://api.example-provider.com/v1");
+  assert.equal(validateProviderBaseUrl("https://sub.api.example-provider.com/v1", allowed), null);
+  assert.equal(validateProviderBaseUrl("https://attacker.example/v1", allowed), null);
+  assert.equal(validateProviderBaseUrl("http://api.example-provider.com/v1", allowed), null);
+  assert.equal(validateProviderBaseUrl("https://user:pass@api.example-provider.com/v1", allowed), null);
+  assert.equal(validateProviderBaseUrl("https://api.example-provider.com:8443/v1", allowed), null);
+  assert.equal(validateProviderBaseUrl("https://127.0.0.1/v1", "127.0.0.1"), null);
+  assert.equal(validateProviderBaseUrl("https://169.254.169.254/latest", "169.254.169.254"), null);
+  assert.equal(validateProviderBaseUrl("https://metadata.google.internal/", "metadata.google.internal"), null);
+  assert.equal(validateProviderBaseUrl("https://api.example-provider.com/v1", ""), null);
 });

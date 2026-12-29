@@ -11,3 +11,7 @@ ALLOWED_ORIGIN=https://xiao-relay.example.com
 # JOB 2: separate encryption roots; generate independent 32-byte random values.
 PROVIDER_ENCRYPTION_ROOT=REPLACE_WITH_64_HEX_RANDOM_AES256_ROOT
 ADMIN_CREDENTIAL_ENCRYPTION_KEY=REPLACE_WITH_64_HEX_RANDOM_AES256_KEY
+
+# Comma-separated exact HTTPS hostnames approved by the platform owner for outbound provider calls.
+# Provider hostnames not explicitly listed are rejected (SSRF protection).
+PROVIDER_HOST_ALLOWLIST=REPLACE_WITH_APPROVED_PROVIDER_HOSTNAMES

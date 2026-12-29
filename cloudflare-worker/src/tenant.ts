@@ -19,6 +19,7 @@ export interface TenantEnv {
   VOUCHER_RECOVERY_KEY?: string;
   PROVIDER_ENCRYPTION_ROOT?: string;
   ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
+  PROVIDER_HOST_ALLOWLIST?: string;
   ZEPHROUTER_API_KEY?: string;
   ZEPHROUTER_BASE_URL?: string;
   DEFAULT_MODEL?: string;
@@ -34,11 +35,13 @@ function reply(body: unknown, status = 200, headers: Record<string, string> = {}
 async function bodyJson<T>(req: Request): Promise<T | null> {
   try { return await req.json<T>(); } catch { return null; }
 }
-function validBaseUrl(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 300) return null;
+export function validateProviderBaseUrl(value: unknown, allowlistRaw?: string): string | null {
+  if (typeof value !== "string" || value.length > 300 || typeof allowlistRaw !== "string") return null;
   try {
     const u = new URL(value);
-    const host = u.hostname.toLowerCase();
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    const allowedHosts = allowlistRaw.split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+    if (!allowedHosts.includes(host)) return null;
     if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443")) return null;
     if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
         host.endsWith(".internal") || host.endsWith(".test") || host.endsWith(".invalid") ||
@@ -120,7 +123,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
     if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY) return reply({error:"legacy_provider_secrets_missing"},503,cors);
-    const baseUrl = validBaseUrl(env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1");
+    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1", env.PROVIDER_HOST_ALLOWLIST);
     if (!baseUrl) return reply({error:"legacy_provider_url_invalid"},400,cors);
     const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(LEGACY_TENANT).first();
     if (!tenant) return reply({error:"legacy_tenant_missing"},409,cors);
@@ -240,7 +243,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validBaseUrl(b?.base_url);
+    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
     const token = (b?.api_token ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
@@ -267,7 +270,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!current) return reply({error:"provider_not_found"},404,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validBaseUrl(b?.base_url);
+    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
     const token = (b?.api_token ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
@@ -299,9 +302,11 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
     if (!p) return reply({error:"provider_not_found"},404,cors);
+    const safeBaseUrl = validateProviderBaseUrl(p.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    if (!safeBaseUrl) return reply({error:"provider_host_not_allowlisted"},503,cors);
     const token = await decryptTenantSecret({ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version);
     try {
-      const response = await fetch(p.base_url.replace(/\/$/,"") + "/models",{method:"GET",headers:{Authorization:"Bearer " + token},redirect:"manual"});
+      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token},redirect:"manual"});
       return reply({reachable:response.ok,status:response.status},200,cors);
     } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
   }
@@ -491,7 +496,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     ).bind(buyer.tenantId,b.model).first<any>();
     if(!model) return reply({error:"model_not_allowed"},403,cors);
     const token=await decryptTenantSecret({ciphertext:model.token_ciphertext,nonce:model.token_nonce,tag:model.token_tag},env.PROVIDER_ENCRYPTION_ROOT,buyer.tenantId,model.provider_id,model.key_version);
-    const base=validBaseUrl(model.base_url);
+    const base=validateProviderBaseUrl(model.base_url, env.PROVIDER_HOST_ALLOWLIST);
     if(!base) return reply({error:"provider_configuration_invalid"},503,cors);
     const maxTokens=Math.max(1,Math.min(Number.isInteger(b.max_tokens)?Number(b.max_tokens):2048,4096));
     let upstream:Response;
