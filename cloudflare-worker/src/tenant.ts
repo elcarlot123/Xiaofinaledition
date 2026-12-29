@@ -401,7 +401,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
   }
 
-  const providerDiscover = path.match(/^\\/v2\\/admin\\/tenants\\/([^/]+)\\/providers\\/([^/]+)\\/discover-models$/);
+  const providerDiscover = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/discover-models$/);
   if (providerDiscover && req.method === "POST") {
     const [,tenantId,providerId] = providerDiscover;
     const ctx = await tenantAdmin(req,env,tenantId);
@@ -441,7 +441,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         const model = item as Record<string,unknown>;
         const modelId = typeof model.id === "string" ? model.id.trim() : "";
-        if (!/^[\\x21-\\x7e]{1,160}$/.test(modelId) || unique.has(modelId)) continue;
+        if (!/^[\x21-\x7e]{1,160}$/.test(modelId) || unique.has(modelId)) continue;
         const displayCandidate = typeof model.name === "string" ? model.name :
           typeof model.display_name === "string" ? model.display_name : modelId;
         const displayName = displayCandidate.trim().slice(0,80) || modelId;
