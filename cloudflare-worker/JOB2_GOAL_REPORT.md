@@ -4,7 +4,7 @@ Date: 2026-12-29
 Repository: elcarlot123/xiaofinaledition
 Branch: feature/job2-multi-tenant-implementation
 Baseline: 5eacf77ad732295586a2d378fcdfd81c42545546
-Last fully CI-verified implementation/documentation commit: 97b89af773d78bae438dee97b452a660782c54ce
+Last fully CI-verified implementation/documentation commit: a6cba6026570248be7d1dde07d8eca8426cab524
 
 ## Summary
 
@@ -37,16 +37,17 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 ## CI evidence
 
 - Workflow: Xiao Api Pro Worker CI
-- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52456910327
-- Run number: #59
-- Tested commit: `97b89af773d78bae438dee97b452a660782c54ce`
+- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52457316215
+- Run number: #70
+- Tested commit: `a6cba6026570248be7d1dde07d8eca8426cab524`
 - Result: SUCCESS
 - Passed steps:
   1. TypeScript Worker type-check.
-  2. Wrangler bundle dry-run (no deployment).
-  3. Multi-tenant D1 migration/isolation smoke test, including tenant-local package IDs.
-  4. Provider AES-GCM encryption contract tests.
-  5. Worker tenant route contract tests.
+  2. Wrangler production-config dry-run bundle (no deployment).
+  3. Wrangler staging-config dry-run bundle, verified to bind `env.DB` to `xiaoapipro-job2-staging` (no deployment).
+  4. Multi-tenant D1 migration/isolation smoke test, including tenant-local package IDs.
+  5. Provider AES-GCM encryption contract tests.
+  6. Worker tenant route contract tests.
 
 ## Live staging D1 evidence
 
@@ -68,6 +69,7 @@ Live D1 checks:
 - All schema/migration operations returned success.
 - `PRAGMA foreign_keys` returned `1`.
 - `PRAGMA foreign_key_check` returned zero rows after migration 0006 and test inserts.
+- Staging `d1_migrations` history records migrations 0003–0006, preventing Wrangler from trying to reapply them.
 - Seeded two isolated tenants with their own packages, buyers, providers, models, vouchers and sessions.
 - D1 rejected nine negative cases: cross-tenant package→voucher, voucher→session, provider→model, buyer→voucher, voucher→migration-code, package→idempotency, voucher tenant reassignment, package tenant reassignment, and deletion of a referenced package.
 - Two different tenants successfully created package rows with the same `id='shared-basic'`; the tenant-local composite primary key retained both rows.
@@ -89,6 +91,7 @@ Live D1 checks:
 - `cloudflare-worker/test/tenant_route_contract.test.mjs`
 - `cloudflare-worker/JOB2_API_CONTRACT.md`
 - `cloudflare-worker/JOB2_MULTI_TENANT.md`
+- `cloudflare-worker/wrangler.staging.toml`
 
 ## Remaining pre-release requirements
 
