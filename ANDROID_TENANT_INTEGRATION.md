@@ -27,7 +27,7 @@ Status: **Implementation in progress; draft PR CI and backend contract verificat
 
 ## Still open
 
-- The Worker currently has verified v2 buyer activation/migration, buyer config and tenant chat endpoints. A dedicated v2 voucher refresh endpoint has not been verified in this checkpoint. Do not assume it exists; either implement and test a tenant-scoped refresh contract or keep the UI on buyer-config/session validation only.
+- The Worker currently has verified v2 buyer activation/migration, buyer config and tenant chat endpoints. It does not yet expose a dedicated voucher session refresh/renewal route. Android therefore validates an active tenant session by requesting `/v2/client/config`; it does not pretend this extends the server session. A tenant refresh/renewal route remains a backend contract gap.
 - Buyer voucher history/migration recovery and Admin voucher creation still need full tenant API integration and HTTP E2E.
 - The provider UI requires an actual Admin-provisioned tenant credential and provider key for a real connection/discovery test; no placeholder credential is used.
 - Existing attachment selection and PDF/DOCX extraction are not yet fully represented in sent-message history. Voice-to-text remains to be implemented.
