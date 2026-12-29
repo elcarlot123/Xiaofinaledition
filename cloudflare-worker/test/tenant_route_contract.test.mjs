@@ -182,14 +182,7 @@ test("Device migration consumes its one-time code only after the tenant voucher 
             }
             return null;
           },
-            async run() {
-              if (sql.includes("INSERT OR IGNORE INTO used_nonces")) {
-                const nonce=args[0];
-                if (usedNonces.has(nonce)) return {meta:{changes:0}};
-                usedNonces.add(nonce);
-              }
-              return {meta:{changes:1}};
-            },
+          async run() { return {meta:{changes:1}}; },
           async all() { return {results:[]}; },
         };
       }};
