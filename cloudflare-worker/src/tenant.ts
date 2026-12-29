@@ -433,6 +433,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const b=await bodyJson<{username?:string;voucher_code?:string;nonce?:string}>(req);
     const username=(b?.username??"").trim(), voucherCode=(b?.voucher_code??"").trim(), nonce=(b?.nonce??"").trim();
     if(!username||!voucherCode||nonce.length<12) return reply({error:"invalid_payload"},400,cors);
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
     const nonceResult=await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)").bind(nonce,now+5*60*1000).run();
     if((nonceResult.meta.changes??0)!==1) return reply({error:"nonce_replayed"},409,cors);
     const voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);

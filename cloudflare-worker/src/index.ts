@@ -134,7 +134,7 @@ async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId
        FROM sessions s
        JOIN vouchers v ON v.id = s.voucher_id AND v.tenant_id = s.tenant_id
        JOIN tenants t ON t.tenant_id = v.tenant_id
-       WHERE s.session_hash = ?1 AND t.status = 'active'`,
+       WHERE s.session_hash = ?1 AND s.tenant_id = 'seller_001' AND t.status = 'active'`,
     )
     .bind(tokenHash)
     .first<{
