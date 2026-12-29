@@ -451,7 +451,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         if (unique.size >= 100) break;
       }
       if (unique.size === 0) return reply({error:"provider_model_catalog_empty"},502,cors);
-      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>unique.size},200,cors);
+      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>100},200,cors);
     } catch {
       return reply({error:"provider_model_discovery_failed"},502,cors);
     }
