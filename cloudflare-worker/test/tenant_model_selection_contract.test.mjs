@@ -210,6 +210,25 @@ test("Admin cannot select the same model as both default and fallback", async ()
   assert.deepEqual(await response.json(), { error: "default_and_fallback_must_be_different" });
 });
 
+test("Admin cannot deactivate the configured default model", async () => {
+  const env = await makeEnv({ adminTenant: tenantId });
+  const response = await handleTenantRoutes(
+    request(`/v2/admin/tenants/${tenantId}/models`, {
+      method: "PUT",
+      body: {
+        models: [
+          { public_model_id: "one", provider_id: "p", upstream_model_id: "one", display_name: "One", is_default: true, is_active: false },
+        ],
+      },
+    }),
+    env,
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "default_model_must_be_active" });
+});
+
 test("Buyer model catalog reports tenant default and fallback selections", async () => {
   const env = await makeEnv();
   const response = await handleTenantRoutes(
@@ -258,6 +277,29 @@ test("Chat falls back only to the explicitly configured fallback model for the s
   assert.equal(calls[0].url, "https://provider.example.net/v1/chat/completions");
   assert.equal(calls[1].url, "https://fallback.example.net/v1/chat/completions");
   assert.equal(calls[1].init.headers.Authorization, "Bearer fallback-token");
+});
+
+test("Chat selects the tenant's configured default when no model ID is supplied", async () => {
+  const env = await makeEnv();
+  const calls = [];
+  const response = await withFetch(async input => {
+    calls.push(String(input));
+    return new Response("data: [DONE]\\n\\n", { status: 200 });
+  }, () => handleTenantRoutes(
+    request("/v2/chat/completions", {
+      method: "POST",
+      buyer: true,
+      body: { messages: [{ role: "user", content: "hello" }] },
+    }),
+    env,
+    cors,
+    now,
+  ));
+
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("X-Xiao-Active-Model"), "primary-model");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], "https://provider.example.net/v1/chat/completions");
 });
 
 test("Chat does not invent a fallback when the tenant has not configured one", async () => {
