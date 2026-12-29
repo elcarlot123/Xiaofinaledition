@@ -61,6 +61,7 @@ fun ActivationScreen(
     selectedPackageLabel: String? = null,
     onClearSelectedPackage: () -> Unit = {},
     onActivate: (username: String, voucherCode: String) -> Unit,
+    onRenew: (voucherCode: String) -> Unit,
     onMigrate: (username: String, migrationCode: String) -> Unit,
     onDismissLockoutRetry: () -> Unit,
     onBack: () -> Unit,
@@ -72,6 +73,9 @@ fun ActivationScreen(
     var username by remember { mutableStateOf(session.username.orEmpty()) }
     var code by remember { mutableStateOf("") }
     var migrationMode by remember { mutableStateOf(false) }
+    val canRenew = !session.sessionToken.isNullOrBlank() &&
+        !session.adminGateLockedOut &&
+        session.expiresAtUtcMs?.let { it > ServerClock.nowUtcMs() } == true
 
     SoftSquareBackdrop {
         Scaffold(
@@ -250,7 +254,11 @@ fun ActivationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = if (migrationMode) "One-Time Device Migration" else "Activate Voucher",
+                                text = when {
+                                    migrationMode -> "One-Time Device Migration"
+                                    canRenew -> "Add Voucher Time"
+                                    else -> "Activate Voucher"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                             )
                             OutlinedButton(
@@ -285,7 +293,13 @@ fun ActivationScreen(
                             value = code,
                             onValueChange = { code = it.uppercase() },
                             label = {
-                                Text(if (migrationMode) "One-Time Migration Code" else "Voucher Code (XIAO-XXXX-XXXX-XXXX)")
+                                Text(
+                                    when {
+                                        migrationMode -> "One-Time Migration Code"
+                                        canRenew -> "Additional Voucher Code"
+                                        else -> "Voucher Code (XIAO-XXXX-XXXX-XXXX)"
+                                    },
+                                )
                             },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.labelMedium,
@@ -306,7 +320,11 @@ fun ActivationScreen(
 
                         Button(
                             onClick = {
-                                if (migrationMode) onMigrate(username, code) else onActivate(username, code)
+                                when {
+                                    migrationMode -> onMigrate(username, code)
+                                    canRenew -> onRenew(code)
+                                    else -> onActivate(username, code)
+                                }
                             },
                             enabled = !isSubmitting && username.isNotBlank() && code.isNotBlank(),
                             modifier = Modifier
@@ -321,7 +339,13 @@ fun ActivationScreen(
                                     color = MaterialTheme.colorScheme.onPrimary,
                                 )
                             } else {
-                                Text(if (migrationMode) "Migrate Device Binding" else "Bind & Activate")
+                                Text(
+                                    when {
+                                        migrationMode -> "Migrate Device Binding"
+                                        canRenew -> "Add Duration"
+                                        else -> "Bind & Activate"
+                                    },
+                                )
                             }
                         }
                     }
