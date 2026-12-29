@@ -64,3 +64,13 @@ data class TenantVoucherRefreshResponse(
     @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long,
     @Json(name = "is_banned") val isBanned: Boolean = false,
 )
+
+/**
+ * Buyer-visible tenant package catalog. The Worker returns is_active as a JSON boolean
+ * and derives the tenant from the authenticated buyer session.
+ */
+@JsonClass(generateAdapter = true)
+data class TenantClientVoucherPackagesResponse(
+    val packages: List<VoucherPackageDto> = emptyList(),
+    @Json(name = "server_utc_ms") val serverUtcMs: Long = 0L,
+)

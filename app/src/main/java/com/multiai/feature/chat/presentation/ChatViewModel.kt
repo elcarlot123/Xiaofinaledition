@@ -47,8 +47,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -84,6 +86,8 @@ data class TenantProviderAdminUiState(
     val error: Boolean = false,
     val lastTestReachable: Boolean? = null,
 )
+
+private const val LEGACY_ADMIN_TENANT_ID = "seller_001"
 
 private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String, val tenantId: String?)
 
@@ -150,8 +154,13 @@ class ChatViewModel(
     private val _tenantBuyerConfig = MutableStateFlow<TenantBuyerConfigResponse?>(null)
     val tenantBuyerConfig: StateFlow<TenantBuyerConfigResponse?> = _tenantBuyerConfig.asStateFlow()
 
+    private val currentAdminTenantId = sessionStore.sessionState
+        .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
+        .distinctUntilChanged()
+
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
-        adminVoucherHistoryDao.observeHistory()
+        currentAdminTenantId
+            .flatMapLatest { tenantId -> adminVoucherHistoryDao.observeHistory(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _revealedVoucherCodes = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -160,7 +169,8 @@ class ChatViewModel(
     private var pendingAdminVoucherRequest: PendingAdminVoucherRequest? = null
 
     val allAdminPackages: StateFlow<List<com.multiai.core.database.entity.VoucherPackageEntity>> =
-        voucherPackageRepository.allPackages
+        currentAdminTenantId
+            .flatMapLatest { tenantId -> voucherPackageRepository.observeAllPackages(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val sessionState: StateFlow<EncryptedSessionStore.SessionSnapshot> = sessionStore.sessionState
@@ -993,6 +1003,9 @@ class ChatViewModel(
             quotaNote = quotaNote,
             isActive = isActive,
             sortOrder = sortOrder,
+            tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID,
         )
         if (result is AppResult.Success) {
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
@@ -1002,14 +1015,20 @@ class ChatViewModel(
 
     fun toggleAdminPackageActive(packageId: String, active: Boolean) {
         viewModelScope.launch {
-            voucherPackageRepository.toggleActive(packageId, active)
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID
+            voucherPackageRepository.toggleActive(packageId, active, tenantId)
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
         }
     }
 
     fun deleteAdminPackage(packageId: String) {
         viewModelScope.launch {
-            voucherPackageRepository.deletePackage(packageId)
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID
+            voucherPackageRepository.deletePackage(packageId, tenantId)
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
             _toastMessage.value = "Paket dihapus"
         }
@@ -1017,6 +1036,15 @@ class ChatViewModel(
 
     suspend fun syncAdminPackagesToServer(): AppResult<Int> {
         val tenantContext = tenantAdminContext()
+        val storedTenantId = sessionStore.sessionState.value.adminTenantId
+        if (!storedTenantId.isNullOrBlank() && tenantContext == null) {
+            val blocked = AppResult.Error(
+                "Sesi Admin tenant belum terverifikasi. Masuk kembali ke tenant yang sama sebelum sinkronisasi paket.",
+                httpCode = 401,
+            )
+            _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
+            return blocked
+        }
         val result = if (tenantContext != null) {
             try {
                 val tenantPath = java.net.URLEncoder.encode(
@@ -1057,6 +1085,7 @@ class ChatViewModel(
             voucherPackageRepository.syncAllPackagesToRelay(
                 relayBaseUrl = sessionStore.sessionState.value.relayBaseUrl,
                 adminProofToken = _adminProofToken.value,
+                tenantId = LEGACY_ADMIN_TENANT_ID,
             )
         }
         if (result is AppResult.Success) {
@@ -1194,7 +1223,8 @@ class ChatViewModel(
     fun revealAdminVoucherCode(voucherId: String) {
         if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
         viewModelScope.launch {
-            val entry = adminVoucherHistoryDao.findByVoucherId(voucherId) ?: return@launch
+            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            val entry = adminVoucherHistoryDao.findByVoucherId(tenantId, voucherId) ?: return@launch
             val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
             if (code.isNullOrBlank()) {
                 _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
@@ -1210,7 +1240,8 @@ class ChatViewModel(
 
     fun deleteAdminVoucherHistoryEntry(voucherId: String) {
         viewModelScope.launch {
-            adminVoucherHistoryDao.deleteLocalEntry(voucherId)
+            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            adminVoucherHistoryDao.deleteLocalEntry(tenantId, voucherId)
             _revealedVoucherCodes.update { it - voucherId }
             _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
         }
@@ -1240,6 +1271,7 @@ class ChatViewModel(
                 encryptedVoucherCode = encryptedCode,
                 createdAtUtcMs = createdAt,
                 expiresAtUtcMs = expiresAt,
+                tenantId = pending.tenantId ?: LEGACY_ADMIN_TENANT_ID,
             ),
         )
         return true

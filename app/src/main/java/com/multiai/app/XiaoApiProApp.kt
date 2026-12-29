@@ -41,7 +41,7 @@ fun XiaoApiProApp(container: AppContainer) {
                         adminVoucherHistoryDao = container.database.adminVoucherHistoryDao(),
                     ) as T
                     modelClass.isAssignableFrom(VoucherPackageCatalogViewModel::class.java) ->
-                        VoucherPackageCatalogViewModel(container.voucherPackageRepository) as T
+                        VoucherPackageCatalogViewModel(container.voucherPackageRepository, container.sessionStore) as T
                     else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
                 }
             }

@@ -380,7 +380,7 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
 
         try {
             // 1. Default state MUST be completely empty (zero dummy/seeded voucher packages)
@@ -404,7 +404,7 @@ class XiaoRobolectricIntegrationTest {
             assertEquals("pkg_live", activeAfterSave.first().id)
 
             // 5. Replacing active packages with empty server list clears active catalog without deleting inactive draft
-            db.voucherPackageDao().replaceActivePackages(emptyList())
+            db.voucherPackageDao().replaceActivePackages("seller_001", emptyList())
             assertTrue(repo.activePackages.first().isEmpty())
             assertEquals(listOf("pkg_draft"), repo.allPackages.first().map { it.id })
         } finally {
@@ -442,6 +442,10 @@ class XiaoRobolectricIntegrationTest {
                 capturedUrl = endpointUrl
                 return nextBehavior(endpointUrl)
             }
+
+            override suspend fun getTenantBuyerVoucherPackages(
+                endpointUrl: String,
+            ) = error("unused")
 
             override suspend fun saveAdminVoucherPackages(
                 endpointUrl: String,
@@ -664,7 +668,7 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
         val collectJob = launch(mainDispatcher) {
             vm.activePackages.collect {}
         }
@@ -861,14 +865,14 @@ class XiaoRobolectricIntegrationTest {
                     expiresAtUtcMs = 1_802_592_000_000L,
                 ),
             )
-            assertEquals(1, db.adminVoucherHistoryDao().observeHistory().first().size)
+            assertEquals(1, db.adminVoucherHistoryDao().observeHistory("seller_001").first().size)
             db.close()
 
             // Reopen the on-disk Room database to verify local history survives a close.
             db = Room.databaseBuilder(context, MultiAiDatabase::class.java, databaseName)
                 .allowMainThreadQueries()
                 .build()
-            val restored = db.adminVoucherHistoryDao().findByVoucherId(voucherId)
+            val restored = db.adminVoucherHistoryDao().findByVoucherId("seller_001", voucherId)
             assertNotNull(restored)
             assertEquals(encrypted, restored!!.encryptedVoucherCode)
             assertEquals(rawCode, store.decryptAdminVoucherCode(voucherId, restored.encryptedVoucherCode))
@@ -876,6 +880,91 @@ class XiaoRobolectricIntegrationTest {
         } finally {
             db.close()
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun `local voucher package catalog is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.voucherPackageDao()
+        try {
+            fun packageRow(tenantId: String) = com.multiai.core.database.entity.VoucherPackageEntity(
+                id = "same-package-id",
+                name = "Package for $tenantId",
+                durationDays = 30,
+                priceIdr = 50_000L,
+                currency = "IDR",
+                quotaNote = "",
+                isActive = true,
+                sortOrder = 0,
+                updatedAtUtcMs = 1L,
+                tenantId = tenantId,
+            )
+
+            // Composite tenant + package identity permits the same package ID in two tenants.
+            dao.upsertPackages(listOf(packageRow("tenant-a"), packageRow("tenant-b")))
+            assertEquals("Package for tenant-a", dao.getPackageById("tenant-a", "same-package-id")?.name)
+            assertEquals("Package for tenant-b", dao.getPackageById("tenant-b", "same-package-id")?.name)
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-a").first().map { it.id },
+            )
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            // Update and delete operations must be tenant-qualified.
+            dao.setPackageActive("tenant-a", "same-package-id", false, 2L)
+            assertTrue(dao.observeActivePackages("tenant-a").first().isEmpty())
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            dao.deletePackage("tenant-a", "same-package-id")
+            assertNull(dao.getPackageById("tenant-a", "same-package-id"))
+            assertNotNull(dao.getPackageById("tenant-b", "same-package-id"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `Admin voucher history is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.adminVoucherHistoryDao()
+        try {
+            fun entry(id: String, tenantId: String) = com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                voucherId = id,
+                username = "buyer_$id",
+                packageId = "pkg",
+                packageName = "Package",
+                durationDays = 30,
+                voucherHint = "1234",
+                encryptedVoucherCode = "ciphertext",
+                createdAtUtcMs = 1_800_000_000_000L,
+                expiresAtUtcMs = 1_802_592_000_000L,
+                tenantId = tenantId,
+            )
+            dao.upsert(entry("voucher-a", "tenant-a"))
+            dao.upsert(entry("voucher-b", "tenant-b"))
+
+            assertEquals(listOf("voucher-a"), dao.observeHistory("tenant-a").first().map { it.voucherId })
+            assertEquals(listOf("voucher-b"), dao.observeHistory("tenant-b").first().map { it.voucherId })
+            assertNull(dao.findByVoucherId("tenant-a", "voucher-b"))
+
+            dao.deleteLocalEntry("tenant-a", "voucher-a")
+            assertTrue(dao.observeHistory("tenant-a").first().isEmpty())
+            assertEquals(listOf("voucher-b"), dao.observeHistory("tenant-b").first().map { it.voucherId })
+        } finally {
+            db.close()
         }
     }
 

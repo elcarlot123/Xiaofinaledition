@@ -4,27 +4,43 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.database.entity.VoucherPackageEntity
+import com.multiai.core.security.storage.EncryptedSessionStore
 import com.multiai.feature.voucher.domain.repository.VoucherPackageRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
  * State holder for the buyer-facing voucher package picker screen.
- * Observes Room `voucher_packages` reactively so admin updates reflect immediately without restart.
+ * Room observations and server refreshes are always scoped to the authenticated buyer tenant.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class VoucherPackageCatalogViewModel(
     private val repository: VoucherPackageRepository,
+    private val sessionStore: EncryptedSessionStore,
 ) : ViewModel() {
 
     private val _selectedPackageId = MutableStateFlow<String?>(null)
     val selectedPackageId: StateFlow<String?> = _selectedPackageId.asStateFlow()
 
-    val activePackages: StateFlow<List<VoucherPackageEntity>> = repository.activePackages
+    private val buyerTenantId = sessionStore.sessionState
+        .map { it.tenantId?.takeIf { tenantId -> tenantId.isNotBlank() } }
+        .distinctUntilChanged()
+
+    val activePackages: StateFlow<List<VoucherPackageEntity>> = buyerTenantId
+        .flatMapLatest { tenantId ->
+            // A selection from a previous tenant must never carry into the next tenant.
+            _selectedPackageId.value = null
+            repository.observeActivePackages(tenantId ?: VoucherPackageRepository.LEGACY_TENANT_ID)
+        }
         .onEach { list ->
             val current = _selectedPackageId.value
             if (current != null && list.none { it.id == current }) {
@@ -43,7 +59,9 @@ class VoucherPackageCatalogViewModel(
     val isStatusError: StateFlow<Boolean> = _isStatusError.asStateFlow()
 
     fun selectPackage(packageId: String) {
-        _selectedPackageId.value = packageId
+        if (activePackages.value.any { it.id == packageId }) {
+            _selectedPackageId.value = packageId
+        }
     }
 
     fun selectedPackage(): VoucherPackageEntity? {
@@ -56,7 +74,9 @@ class VoucherPackageCatalogViewModel(
             _isRefreshing.value = true
             _statusBanner.value = null
             _isStatusError.value = false
-            when (val res = repository.refreshCatalogFromRelay(relayBaseUrl)) {
+            val tenantId = sessionStore.sessionState.value.tenantId
+                ?.takeIf { it.isNotBlank() }
+            when (val res = repository.refreshCatalogFromRelay(relayBaseUrl, tenantId)) {
                 is AppResult.Success -> {
                     _isStatusError.value = false
                     _statusBanner.value = if (res.data == 0) {
