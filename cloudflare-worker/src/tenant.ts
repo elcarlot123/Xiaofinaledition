@@ -417,7 +417,26 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!buyer) return reply({error:"unauthorized"},401,cors);
     if(!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b=await bodyJson<{model?:string;messages?:Array<{role:string;content:any}>;max_tokens?:number}>(req);
-    if(!b?.model||!Array.isArray(b.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
+    if(!b?.model||b.model.length>80||!Array.isArray(b.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
+    let imageCount=0, textBytes=0;
+    for (const message of b.messages) {
+      if (!message || !["system","user","assistant"].includes(message.role)) return reply({error:"invalid_message_role"},400,cors);
+      if (typeof message.content === "string") {
+        textBytes += new TextEncoder().encode(message.content).length;
+      } else if (Array.isArray(message.content)) {
+        for (const part of message.content) {
+          if (!part || typeof part !== "object") return reply({error:"invalid_content_part"},400,cors);
+          if (part.type === "text" && typeof part.text === "string") {
+            textBytes += new TextEncoder().encode(part.text).length;
+          } else if (part.type === "image_url" && part.image_url && typeof part.image_url === "object") {
+            imageCount++;
+            const imageUrl = part.image_url.url;
+            if (typeof imageUrl !== "string" || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(imageUrl) || imageUrl.length > 7*1024*1024) return reply({error:"invalid_image_attachment"},413,cors);
+          } else return reply({error:"unsupported_content_part"},400,cors);
+        }
+      } else return reply({error:"invalid_message_content"},400,cors);
+    }
+    if (imageCount > 4 || textBytes > 1024*1024 || new TextEncoder().encode(JSON.stringify(b)).length > 9*1024*1024) return reply({error:"chat_payload_too_large"},413,cors);
     const model=await env.DB.prepare(
       `SELECT m.upstream_model_id,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
        FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
