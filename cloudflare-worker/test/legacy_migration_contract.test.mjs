@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import worker from "../src/index.ts";
+import * as workerModule from "../src/index.ts";
+
+const worker = workerModule.default ?? workerModule;
 
 const deviceHash = "a".repeat(64);
 const now = Date.now();
