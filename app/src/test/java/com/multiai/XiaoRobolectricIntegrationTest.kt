@@ -380,7 +380,7 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
 
         try {
             // 1. Default state MUST be completely empty (zero dummy/seeded voucher packages)
@@ -404,7 +404,7 @@ class XiaoRobolectricIntegrationTest {
             assertEquals("pkg_live", activeAfterSave.first().id)
 
             // 5. Replacing active packages with empty server list clears active catalog without deleting inactive draft
-            db.voucherPackageDao().replaceActivePackages(emptyList())
+            db.voucherPackageDao().replaceActivePackages("seller_001", emptyList())
             assertTrue(repo.activePackages.first().isEmpty())
             assertEquals(listOf("pkg_draft"), repo.allPackages.first().map { it.id })
         } finally {
@@ -876,6 +876,56 @@ class XiaoRobolectricIntegrationTest {
         } finally {
             db.close()
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun `local voucher package catalog is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.voucherPackageDao()
+        try {
+            fun packageRow(tenantId: String) = com.multiai.core.database.entity.VoucherPackageEntity(
+                id = "same-package-id",
+                name = "Package for $tenantId",
+                durationDays = 30,
+                priceIdr = 50_000L,
+                currency = "IDR",
+                quotaNote = "",
+                isActive = true,
+                sortOrder = 0,
+                updatedAtUtcMs = 1L,
+                tenantId = tenantId,
+            )
+
+            // Composite tenant + package identity permits the same package ID in two tenants.
+            dao.upsertPackages(listOf(packageRow("tenant-a"), packageRow("tenant-b")))
+            assertEquals("Package for tenant-a", dao.getPackageById("tenant-a", "same-package-id")?.name)
+            assertEquals("Package for tenant-b", dao.getPackageById("tenant-b", "same-package-id")?.name)
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-a").first().map { it.id },
+            )
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            // Update and delete operations must be tenant-qualified.
+            dao.setPackageActive("tenant-a", "same-package-id", false, 2L)
+            assertTrue(dao.observeActivePackages("tenant-a").first().isEmpty())
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            dao.deletePackage("tenant-a", "same-package-id")
+            assertNull(dao.getPackageById("tenant-a", "same-package-id"))
+            assertNotNull(dao.getPackageById("tenant-b", "same-package-id"))
+        } finally {
+            db.close()
         }
     }
 
