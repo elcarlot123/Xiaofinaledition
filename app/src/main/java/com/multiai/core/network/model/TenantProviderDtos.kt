@@ -96,7 +96,7 @@ data class TenantModelMappingDto(
 
 @JsonClass(generateAdapter = true)
 data class TenantModelsResponse(
-    val models: List<TenantModelMappingDto> = emptyList(),
+    val models: List<TenantModelResponseDto> = emptyList(),
     @Json(name = "default_model") val defaultModel: String? = null,
     @Json(name = "fallback_model") val fallbackModel: String? = null,
 )
@@ -131,8 +131,19 @@ data class TenantPublicDto(
 data class TenantPublicModelDto(
     @Json(name = "public_model_id") val publicModelId: String,
     @Json(name = "display_name") val displayName: String,
-    @Json(name = "is_default") val isDefault: Boolean,
-    @Json(name = "is_fallback") val isFallback: Boolean,
+    @Json(name = "is_default") val isDefault: Int,
+    @Json(name = "is_fallback") val isFallback: Int,
+    @Json(name = "sort_order") val sortOrder: Int,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantModelResponseDto(
+    @Json(name = "public_model_id") val publicModelId: String,
+    @Json(name = "provider_id") val providerId: String,
+    @Json(name = "display_name") val displayName: String,
+    @Json(name = "is_default") val isDefault: Int,
+    @Json(name = "is_fallback") val isFallback: Int,
+    @Json(name = "is_active") val isActive: Int,
     @Json(name = "sort_order") val sortOrder: Int,
 )
 
