@@ -1214,11 +1214,27 @@ class ChatViewModel(
 
     fun revealAdminVoucherCode(voucherId: String) {
         if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
+        // Capture the tenant synchronously with the user's selection. A coroutine
+        // resumed after a tenant switch must never reveal a code from the old tenant.
+        val requestedTenantId = sessionStore.sessionState.value.adminTenantId
+            ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
         viewModelScope.launch {
-            val tenantId = sessionStore.sessionState.value.adminTenantId
-                ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
-            val entry = adminVoucherHistoryDao.findByVoucherId(tenantId, voucherId) ?: return@launch
+            val entry = adminVoucherHistoryDao.findByVoucherId(requestedTenantId, voucherId) ?: return@launch
+            val tenantStillMatches = {
+                val activeTenantId = sessionStore.sessionState.value.adminTenantId
+                    ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+                activeTenantId == requestedTenantId
+            }
+            if (!tenantStillMatches() || !_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) {
+                return@launch
+            }
+
             val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
+            // Decryption may suspend. Revalidate tenant and Admin state immediately
+            // before publishing plaintext into observable UI state.
+            if (!tenantStillMatches() || !_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) {
+                return@launch
+            }
             if (code.isNullOrBlank()) {
                 _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
                 return@launch
@@ -1232,10 +1248,19 @@ class ChatViewModel(
     }
 
     fun deleteAdminVoucherHistoryEntry(voucherId: String) {
+        // Bind the delete to the tenant visible when the user selected this row.
+        // Never re-read tenant identity after the DAO operation has started.
+        val requestedTenantId = sessionStore.sessionState.value.adminTenantId
+            ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
         viewModelScope.launch {
-            val tenantId = sessionStore.sessionState.value.adminTenantId
+            adminVoucherHistoryDao.deleteLocalEntry(requestedTenantId, voucherId)
+
+            val activeTenantId = sessionStore.sessionState.value.adminTenantId
                 ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
-            adminVoucherHistoryDao.deleteLocalEntry(tenantId, voucherId)
+            // The old tenant's row is safely deleted, but don't mutate the newly
+            // active tenant's in-memory reveal state or show a misleading toast.
+            if (activeTenantId != requestedTenantId) return@launch
+
             _revealedVoucherCodes.update { it - voucherId }
             _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
         }
