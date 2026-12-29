@@ -1,6 +1,13 @@
 name: Deploy JOB2 staging Worker
 
 on:
+  push:
+    branches:
+      - feature/job2-multi-tenant-implementation
+    paths:
+      - "cloudflare-worker/src/**"
+      - "cloudflare-worker/wrangler.staging.toml"
+      - ".github/workflows/deploy-job2-staging.yml"
   workflow_dispatch:
 
 permissions:
