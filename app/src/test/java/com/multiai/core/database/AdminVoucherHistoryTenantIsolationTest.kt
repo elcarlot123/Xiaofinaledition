@@ -106,7 +106,7 @@ class AdminVoucherHistoryTenantIsolationTest {
                              expires_at_utc_ms, tenant_id)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """.trimIndent(),
-                            arrayOf("legacy-id", "legacy-user", "pkg", "Package", 30,
+                            arrayOf<Any?>("legacy-id", "legacy-user", "pkg", "Package", 30,
                                 "1234", "aes-gcm-ciphertext", 1000L, 2000L, "seller_001"),
                         )
                     }
