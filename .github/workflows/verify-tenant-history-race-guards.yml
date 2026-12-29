@@ -32,11 +32,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android platform required by compileSdk 37
-        run: sdkmanager "platforms;android-37"
+      - name: Verify runner Android SDK and install API 37
+        run: |
+          set -euo pipefail
+          echo "ANDROID_HOME=${ANDROID_HOME:-}"
+          command -v sdkmanager
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-37"
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
