@@ -9,6 +9,11 @@ on:
         type: choice
         options:
           - feature/job2-multi-tenant-implementation
+      run_live_security_tests:
+        description: "Run live two-tenant and DNS-rebinding tests with temporary staging secrets, then clean them"
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -46,6 +51,8 @@ jobs:
           test "$SOURCE_BRANCH" = "feature/job2-multi-tenant-implementation"
           test -f job2-source/cloudflare-worker/src/index.ts
           test -f job2-source/cloudflare-worker/test/d1_concurrent_activation_live.mjs
+          test -f job2-source/cloudflare-worker/test/staging_tenant_http_auth_live.mjs
+          test -f job2-source/cloudflare-worker/test/dns_rebinding_live.mjs
           python3 - <<'PY'
           import pathlib
           import tomllib
@@ -72,6 +79,26 @@ jobs:
           curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
+      - name: Ensure temporary test secrets will not overwrite staging credentials
+        if: ${{ inputs.run_live_security_tests }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/xiao-api-pro-relay-job2-staging/secrets")"
+          jq -e '.success == true' <<< "$response" >/dev/null
+          for name in SESSION_SIGNING_SECRET PROVIDER_ENCRYPTION_ROOT PROVIDER_HOST_ALLOWLIST; do
+            if jq -e --arg name "$name" '.result[]? | select(.name == $name)' <<< "$response" >/dev/null; then
+              echo "BLOCKED: $name already exists on staging; refusing to overwrite a pre-existing secret."
+              exit 1
+            fi
+          done
+          echo "PASS: temporary test secret names are absent; tests cannot overwrite existing staging secrets."
+
       - name: Run concurrent activation against real staging D1
         working-directory: job2-source
         env:
@@ -80,7 +107,100 @@ jobs:
           D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
         run: node cloudflare-worker/test/d1_concurrent_activation_live.mjs
 
-      - name: Verify required staging-only Worker secrets exist
+      - name: Run two-tenant HTTP authorization against staging Worker
+        if: ${{ inputs.run_live_security_tests }}
+        working-directory: job2-source
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
+        run: node cloudflare-worker/test/staging_tenant_http_auth_live.mjs
+
+      - name: Run DNS rebinding protection test against staging Worker
+        if: ${{ inputs.run_live_security_tests }}
+        working-directory: job2-source
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
+        run: node cloudflare-worker/test/dns_rebinding_live.mjs
+
+      - name: Remove temporary test secrets, clean fixtures, and restore clean staging version
+        if: ${{ always() && inputs.run_live_security_tests }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const database = process.env.D1_DATABASE_ID;
+          const worker = "xiao-api-pro-relay-job2-staging";
+          const root = `https://api.cloudflare.com/client/v4/accounts/${account}`;
+
+          async function cf(path, method = "GET", body) {
+            const response = await fetch(root + path, {
+              method,
+              headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.success !== true) {
+              throw new Error(`Cloudflare ${method} ${path} failed: ${JSON.stringify(payload.errors || payload)}`);
+            }
+            return payload.result;
+          }
+
+          const d1 = `/d1/database/${database}/query`;
+          const cleanupSql = [
+            "DELETE FROM tenant_models WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND public_model_id LIKE 'job2-rebind-model-%'",
+            "DELETE FROM tenant_providers WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND provider_id LIKE 'job2-rebind-%'",
+            "DELETE FROM sessions WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND voucher_id LIKE 'job2-%-voucher-%'",
+            "DELETE FROM vouchers WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (id LIKE 'job2-concurrent-%' OR id LIKE 'job2-rebind-voucher-%' OR id LIKE 'job2-http-voucher-%')",
+            "DELETE FROM buyer_accounts WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (buyer_id LIKE 'job2-buyer-%' OR buyer_id LIKE 'job2-concurrent-%' OR buyer_id LIKE 'job2-rebind-buyer-%' OR buyer_id LIKE 'job2-http-%') AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=buyer_accounts.tenant_id AND vouchers.buyer_id=buyer_accounts.buyer_id)",
+          ];
+          for (const sql of cleanupSql) await cf(d1, "POST", { sql, params: [] });
+
+          for (const name of ["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]) {
+            const response = await fetch(`${root}/workers/scripts/${worker}/secrets/${name}`, {
+              method: "DELETE",
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            if (response.status === 404) continue;
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok || payload.success !== true) {
+              throw new Error(`Could not remove temporary secret ${name}: ${JSON.stringify(payload.errors || payload)}`);
+            }
+          }
+
+          const versions = await cf(`/workers/scripts/${worker}/versions?deployable=true&per_page=20`);
+          const latest = [...(versions.items || [])].sort((a, b) => b.number - a.number)[0];
+          if (!latest?.id) throw new Error("No clean deployable staging version found after temporary-secret removal");
+          await cf(`/workers/scripts/${worker}/deployments`, "POST", {
+            strategy: "percentage",
+            versions: [{ version_id: latest.id, percentage: 100 }],
+            annotations: { "workers/message": "Remove temporary security-test secrets and restore clean staging version" },
+          });
+
+          const settings = await cf(`/workers/scripts/${worker}/settings`);
+          const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]);
+          const lingering = (settings.bindings || []).filter((binding) => temporaryNames.has(binding.name) && binding.type === "secret_text");
+          if (lingering.length) throw new Error("Temporary secret bindings remain after cleanup: " + lingering.map((item) => item.name).join(", "));
+          console.log("PASS: temporary test secrets removed, test fixtures cleaned, and clean staging version redeployed.");
+          NODE
+
+      - name: Verify staging health after live security tests
+        if: ${{ always() && inputs.run_live_security_tests }}
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
+
+      - name: Verify required operational staging secrets before deployment
+        if: ${{ !inputs.run_live_security_tests }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -109,13 +229,14 @@ jobs:
             fi
           done
           if (("${#missing[@]}" > 0)); then
-            printf 'BLOCKED: missing staging Worker secret names: %s\n' "${missing[*]}"
-            echo "No deployment was attempted. Add independent staging values; do not copy production secret values."
+            printf 'BLOCKED: missing independent staging Worker secrets: %s\n' "${missing[*]}"
+            echo "No deployment was attempted. Do not copy production secret values."
             exit 1
           fi
-          echo "PASS: all required staging Worker secret names are present (values were not read)."
+          echo "PASS: required staging Worker secret names are present; secret values were not read."
 
       - name: Deploy isolated staging Worker only
+        if: ${{ !inputs.run_live_security_tests }}
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -124,7 +245,12 @@ jobs:
           command: deploy --config wrangler.staging.toml
 
       - name: Verify deployed staging Worker and D1 binding
+        if: ${{ !inputs.run_live_security_tests }}
         shell: bash
         run: |
           curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
+
+      - name: Report security-test mode (no application deployment)
+        if: ${{ inputs.run_live_security_tests }}
+        run: echo "Live staging security tests completed; temporary secrets were removed. Application deployment was intentionally skipped."
