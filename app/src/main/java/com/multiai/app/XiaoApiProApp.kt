@@ -71,6 +71,7 @@ fun XiaoApiProApp(container: AppContainer) {
     val adminVoucherCreationState by vm.adminVoucherCreationState.collectAsStateWithLifecycle()
     val adminVoucherHistory by vm.adminVoucherHistory.collectAsStateWithLifecycle()
     val revealedVoucherCodes by vm.revealedVoucherCodes.collectAsStateWithLifecycle()
+    val tenantProviderAdminState by vm.tenantProviderAdminState.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
@@ -81,6 +82,14 @@ fun XiaoApiProApp(container: AppContainer) {
     val shortFingerprint = remember(container) { container.deviceIdProvider.shortFingerprint() }
     var showAdminGateSheet by remember { mutableStateOf(false) }
     var pendingVoucherActivation by remember { mutableStateOf(false) }
+
+    LaunchedEffect(session.adminTenantId, adminProofToken, destination) {
+        if (destination == AppDestination.ADMIN_SETTINGS &&
+            !session.adminTenantId.isNullOrBlank() && !adminProofToken.isNullOrBlank()
+        ) {
+            vm.refreshTenantProviderAdminSettings()
+        }
+    }
 
     // Listen for authenticated buyer-session rejection events
     LaunchedEffect(container.hardLockoutInterceptor) {
@@ -212,6 +221,18 @@ fun XiaoApiProApp(container: AppContainer) {
                     onRevealVoucherCode = vm::revealAdminVoucherCode,
                     onHideVoucherCode = vm::hideAdminVoucherCode,
                     onDeleteVoucherHistoryEntry = vm::deleteAdminVoucherHistoryEntry,
+                    tenantAdminTenantId = session.adminTenantId,
+                    tenantAdminProofToken = adminProofToken,
+                    tenantProviderAdminState = tenantProviderAdminState,
+                    onRequestTenantAdminChallenge = vm::requestTenantAdminChallenge,
+                    onVerifyTenantAdminChallenge = vm::verifyTenantAdminOnServer,
+                    onRefreshTenantProviderSettings = vm::refreshTenantProviderAdminSettings,
+                    onCreateTenantProvider = vm::createTenantProvider,
+                    onUpdateTenantProvider = vm::updateTenantProvider,
+                    onDeleteTenantProvider = vm::deleteTenantProvider,
+                    onTestTenantProvider = vm::testTenantProvider,
+                    onDiscoverTenantModels = vm::discoverTenantProviderModels,
+                    onSaveTenantModel = vm::saveTenantModelMapping,
                 )
             }
         }
