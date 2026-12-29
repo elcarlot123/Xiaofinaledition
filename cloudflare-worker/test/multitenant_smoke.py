@@ -82,6 +82,19 @@ def run() -> None:
     assert db.execute("SELECT buyer_id FROM vouchers WHERE id='seller2-voucher'").fetchone()[0] == "buyer-two"
     assert db.execute("SELECT count(*) FROM buyer_accounts WHERE tenant_id='seller_002' AND username='buyer-two'").fetchone()[0] == 1
 
+    # A voucher cannot be attached to a buyer identity owned by another seller.
+    expect_integrity_error(
+        db,
+        """INSERT INTO vouchers(id,tenant_id,username,buyer_id,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('cross-buyer-voucher','seller_002','buyer-two','legacy-user','cross-buyer-hash',?,0,?,'seller2-pkg')""",
+        (now + 100000, now),
+    )
+    expect_integrity_error(
+        db,
+        "UPDATE vouchers SET buyer_id='legacy-user' WHERE tenant_id='seller_002' AND id='seller2-voucher'",
+        (),
+    )
+
     # Cross-tenant package reference must be rejected even though both rows exist.
     expect_integrity_error(
         db,
