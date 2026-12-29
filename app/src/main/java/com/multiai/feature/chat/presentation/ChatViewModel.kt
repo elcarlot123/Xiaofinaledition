@@ -45,6 +45,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -84,6 +86,8 @@ data class TenantProviderAdminUiState(
     val error: Boolean = false,
     val lastTestReachable: Boolean? = null,
 )
+
+private const val LEGACY_ADMIN_TENANT_ID = "seller_001"
 
 private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String, val tenantId: String?)
 
@@ -150,8 +154,15 @@ class ChatViewModel(
     private val _tenantBuyerConfig = MutableStateFlow<TenantBuyerConfigResponse?>(null)
     val tenantBuyerConfig: StateFlow<TenantBuyerConfigResponse?> = _tenantBuyerConfig.asStateFlow()
 
+    private val currentAdminTenantId = sessionStore.sessionState
+        .map { snapshot ->
+            snapshot.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+        }
+        .distinctUntilChanged()
+
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
-        adminVoucherHistoryDao.observeHistory()
+        currentAdminTenantId
+            .flatMapLatest { tenantId -> adminVoucherHistoryDao.observeHistory(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _revealedVoucherCodes = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -190,6 +201,16 @@ class ChatViewModel(
     private var voucherRefreshJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            var previousTenantId: String? = null
+            currentAdminTenantId.collect { tenantId ->
+                if (previousTenantId != null && previousTenantId != tenantId) {
+                    // Do not leave decrypted codes from a different tenant in the UI state.
+                    _revealedVoucherCodes.value = emptyMap()
+                }
+                previousTenantId = tenantId
+            }
+        }
         pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
             PendingAdminVoucherRequest(
                 idempotencyKey = saved.idempotencyKey,
@@ -1194,7 +1215,9 @@ class ChatViewModel(
     fun revealAdminVoucherCode(voucherId: String) {
         if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
         viewModelScope.launch {
-            val entry = adminVoucherHistoryDao.findByVoucherId(voucherId) ?: return@launch
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            val entry = adminVoucherHistoryDao.findByVoucherId(tenantId, voucherId) ?: return@launch
             val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
             if (code.isNullOrBlank()) {
                 _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
@@ -1210,7 +1233,9 @@ class ChatViewModel(
 
     fun deleteAdminVoucherHistoryEntry(voucherId: String) {
         viewModelScope.launch {
-            adminVoucherHistoryDao.deleteLocalEntry(voucherId)
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            adminVoucherHistoryDao.deleteLocalEntry(tenantId, voucherId)
             _revealedVoucherCodes.update { it - voucherId }
             _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
         }
@@ -1240,6 +1265,7 @@ class ChatViewModel(
                 encryptedVoucherCode = encryptedCode,
                 createdAtUtcMs = createdAt,
                 expiresAtUtcMs = expiresAt,
+                tenantId = pending.tenantId ?: LEGACY_ADMIN_TENANT_ID,
             ),
         )
         return true
