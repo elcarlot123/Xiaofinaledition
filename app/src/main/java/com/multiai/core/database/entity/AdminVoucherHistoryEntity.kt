@@ -29,6 +29,7 @@ data class AdminVoucherHistoryEntity(
     val durationDays: Int,
     @ColumnInfo(name = "voucher_hint")
     val voucherHint: String,
+    // AES-256-GCM ciphertext only; the raw server-issued code is never stored in Room.
     @ColumnInfo(name = "encrypted_voucher_code")
     val encryptedVoucherCode: String,
     @ColumnInfo(name = "created_at_utc_ms")
