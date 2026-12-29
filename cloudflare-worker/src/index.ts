@@ -133,7 +133,8 @@ async function verifyVoucherSession(req: Request, env: Env): Promise<{ voucherId
       `SELECT s.voucher_id, s.device_hash, s.expires_at_utc_ms, s.revoked, v.is_banned, v.expires_at_utc_ms AS v_exp
        FROM sessions s
        JOIN vouchers v ON v.id = s.voucher_id AND v.tenant_id = s.tenant_id
-       WHERE s.session_hash = ?1`,
+       JOIN tenants t ON t.tenant_id = v.tenant_id
+       WHERE s.session_hash = ?1 AND t.status = 'active'`,
     )
     .bind(tokenHash)
     .first<{
@@ -282,7 +283,7 @@ export default {
 
       const vHash = await pepperedHash(body.voucher_code, env.VOUCHER_PEPPER);
       const voucher = await env.DB
-        .prepare("SELECT * FROM vouchers WHERE tenant_id = 'seller_001' AND voucher_hash = ?1 AND username = ?2")
+        .prepare("SELECT * FROM vouchers WHERE tenant_id = 'seller_001' AND voucher_hash = ?1 AND username = ?2 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')")
         .bind(vHash, body.username.trim())
         .first<{
           id: string;
@@ -306,7 +307,7 @@ export default {
       if (!voucher.bound_device_hash) {
         const bound = await env.DB
           .prepare(
-            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE tenant_id = 'seller_001' AND id = ?4 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL",
+            "UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2, activated_at_utc_ms = ?3 WHERE tenant_id = 'seller_001' AND id = ?4 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')",
           )
           .bind(deviceHash, shortFp, now, voucher.id)
           .run();
@@ -511,7 +512,7 @@ export default {
         .prepare(
           `SELECT id, name, duration_days, price_idr, currency, quota_note, is_active, sort_order, updated_at_utc_ms
            FROM voucher_packages
-           WHERE tenant_id = 'seller_001' AND is_active = 1
+           WHERE tenant_id = 'seller_001' AND is_active = 1 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')
            ORDER BY sort_order ASC, price_idr ASC`,
         )
         .all<{

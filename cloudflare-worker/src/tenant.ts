@@ -390,11 +390,11 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const nonceResult=await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)").bind(nonce,now+5*60*1000).run();
     if((nonceResult.meta.changes??0)!==1) return reply({error:"nonce_replayed"},409,cors);
     const voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
-    const voucher=await env.DB.prepare("SELECT id,tenant_id,username,expires_at_utc_ms,is_banned,package_id FROM vouchers WHERE voucher_hash=?1 AND username=?2")
+    const voucher=await env.DB.prepare("SELECT v.id,v.tenant_id,v.username,v.expires_at_utc_ms,v.is_banned,v.package_id FROM vouchers v JOIN tenants t ON t.tenant_id=v.tenant_id AND t.status='active' WHERE v.voucher_hash=?1 AND v.username=?2")
       .bind(voucherHash,username).first<any>();
     if(!voucher||voucher.is_banned!==0||now>=voucher.expires_at_utc_ms) return reply({error:"invalid_voucher"},401,cors);
     const short=deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
-    const bound=await env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3 WHERE tenant_id=?4 AND id=?5 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3")
+    const bound=await env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3 WHERE tenant_id=?4 AND id=?5 AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL AND is_banned=0 AND expires_at_utc_ms>?3 AND EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id=?4 AND t.status='active')")
       .bind(deviceHash,short,now,voucher.tenant_id,voucher.id).run();
     if((bound.meta.changes??0)!==1) return reply({error:"voucher_already_activated"},409,cors);
     const token=randomHex(32), tokenHash=await pepperedHash(token,env.SESSION_SIGNING_SECRET);

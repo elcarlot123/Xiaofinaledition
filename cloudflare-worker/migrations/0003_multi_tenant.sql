@@ -1,7 +1,5 @@
 -- JOB 2: additive multi-tenant foundation.
 -- Apply only to a non-production D1 database after taking a backup and confirming the baseline.
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS tenants (
   tenant_id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE,
@@ -165,3 +163,24 @@ BEGIN SELECT RAISE(ABORT, 'session tenant_id required'); END;
 CREATE TRIGGER IF NOT EXISTS trg_package_tenant_required
 BEFORE INSERT ON voucher_packages WHEN NEW.tenant_id IS NULL
 BEGIN SELECT RAISE(ABORT, 'package tenant_id required'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_vouchers_tenant_exists
+BEFORE INSERT ON vouchers
+WHEN NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id)
+BEGIN SELECT RAISE(ABORT, 'unknown voucher tenant'); END;
+CREATE TRIGGER IF NOT EXISTS trg_sessions_tenant_exists
+BEFORE INSERT ON sessions
+WHEN NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id)
+BEGIN SELECT RAISE(ABORT, 'unknown session tenant'); END;
+CREATE TRIGGER IF NOT EXISTS trg_packages_tenant_exists
+BEFORE INSERT ON voucher_packages
+WHEN NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id)
+BEGIN SELECT RAISE(ABORT, 'unknown package tenant'); END;
+CREATE TRIGGER IF NOT EXISTS trg_migration_codes_tenant_exists
+BEFORE INSERT ON migration_codes
+WHEN NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id)
+BEGIN SELECT RAISE(ABORT, 'unknown migration-code tenant'); END;
+CREATE TRIGGER IF NOT EXISTS trg_idempotency_tenant_exists
+BEFORE INSERT ON voucher_idempotency
+WHEN NOT EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id = NEW.tenant_id)
+BEGIN SELECT RAISE(ABORT, 'unknown idempotency tenant'); END;
