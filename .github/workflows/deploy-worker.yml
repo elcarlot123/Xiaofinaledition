@@ -114,6 +114,7 @@ jobs:
             "tenant_providers",
             "tenant_models",
             "buyer_accounts",
+            "voucher_renewals",
           ];
           const missingMigrations = requiredMigrations.filter(name => !migrations.has(name));
           const missingTables = requiredTables.filter(name => !tables.has(name));
