@@ -1403,11 +1403,6 @@ class ChatViewModel(
             )
 
             run {
-                val buffer = StringBuilder()
-                var lastFlushMs = 0L
-                var currentModel = activeModel
-                var fallbackBadge: String? = null
-
                 val tenantSession = !snap.tenantId.isNullOrBlank()
                 val activeModel = snap.selectedModelId.takeIf { it.isNotBlank() }
                     ?: _tenantBuyerConfig.value?.defaultModel.orEmpty()
@@ -1432,6 +1427,11 @@ class ChatViewModel(
                         compactMode = snap.compactMode,
                     )
                 }
+
+                val buffer = StringBuilder()
+                var lastFlushMs = 0L
+                var currentModel = activeModel
+                var fallbackBadge: String? = null
 
                 stream.collect { event ->
                     when (event) {
