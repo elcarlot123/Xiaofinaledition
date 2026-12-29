@@ -861,14 +861,14 @@ class XiaoRobolectricIntegrationTest {
                     expiresAtUtcMs = 1_802_592_000_000L,
                 ),
             )
-            assertEquals(1, db.adminVoucherHistoryDao().observeHistory().first().size)
+            assertEquals(1, db.adminVoucherHistoryDao().observeHistory("seller_001").first().size)
             db.close()
 
             // Reopen the on-disk Room database to verify local history survives a close.
             db = Room.databaseBuilder(context, MultiAiDatabase::class.java, databaseName)
                 .allowMainThreadQueries()
                 .build()
-            val restored = db.adminVoucherHistoryDao().findByVoucherId(voucherId)
+            val restored = db.adminVoucherHistoryDao().findByVoucherId("seller_001", voucherId)
             assertNotNull(restored)
             assertEquals(encrypted, restored!!.encryptedVoucherCode)
             assertEquals(rawCode, store.decryptAdminVoucherCode(voucherId, restored.encryptedVoucherCode))
@@ -876,6 +876,55 @@ class XiaoRobolectricIntegrationTest {
         } finally {
             db.close()
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun `Admin voucher history is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.adminVoucherHistoryDao()
+        try {
+            fun entry(id: String, tenantId: String) =
+                com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                    voucherId = id,
+                    username = "buyer_$id",
+                    packageId = "pkg",
+                    packageName = "Package",
+                    durationDays = 30,
+                    voucherHint = "1234",
+                    encryptedVoucherCode = "ciphertext",
+                    createdAtUtcMs = 1_800_000_000_000L,
+                    expiresAtUtcMs = 1_802_592_000_000L,
+                    tenantId = tenantId,
+                )
+
+            dao.upsert(entry("voucher-a", "tenant-a"))
+            dao.upsert(entry("voucher-b", "tenant-b"))
+
+            assertEquals(
+                listOf("voucher-a"),
+                dao.observeHistory("tenant-a").first().map { it.voucherId },
+            )
+            assertEquals(
+                listOf("voucher-b"),
+                dao.observeHistory("tenant-b").first().map { it.voucherId },
+            )
+            assertNull(dao.findByVoucherId("tenant-a", "voucher-b"))
+
+            dao.deleteLocalEntry("tenant-a", "voucher-a")
+            assertTrue(dao.observeHistory("tenant-a").first().isEmpty())
+            assertEquals(
+                listOf("voucher-b"),
+                dao.observeHistory("tenant-b").first().map { it.voucherId },
+            )
+
+            dao.clearLocalHistory("tenant-b")
+            assertTrue(dao.observeHistory("tenant-b").first().isEmpty())
+        } finally {
+            db.close()
         }
     }
 
