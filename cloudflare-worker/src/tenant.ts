@@ -477,6 +477,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (defaults > 1) return reply({error:"only_one_default_model_allowed"},400,cors);
     if (fallbacks > 1) return reply({error:"only_one_fallback_model_allowed"},400,cors);
     if (b.models.some(m => m.is_default === true && m.is_fallback === true)) return reply({error:"default_and_fallback_must_be_different"},400,cors);
+    if (b.models.some(m => m.is_default === true && m.is_active === false)) return reply({error:"default_model_must_be_active"},400,cors);
     if (b.models.some(m => m.is_fallback === true && m.is_active === false)) return reply({error:"fallback_model_must_be_active"},400,cors);
     const statements: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId)];
     for (const m of b.models) {
@@ -726,7 +727,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b=await bodyJson<{model?:string;messages?:Array<{role:string;content:any}>;max_tokens?:number}>(req);
     const requestedModelId=typeof b?.model==="string"?b.model.trim():"";
-    if(requestedModelId.length>80||!Array.isArray(b?.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
+    if((b?.model!==undefined&&(typeof b.model!=="string"||b.model.length>80))||!Array.isArray(b?.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
     let imageCount=0, textBytes=0;
     for (const message of b.messages) {
       if (!message || !["system","user","assistant"].includes(message.role)) return reply({error:"invalid_message_role"},400,cors);
