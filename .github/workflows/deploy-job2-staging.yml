@@ -30,6 +30,13 @@ jobs:
           ref: ${{ inputs.source_branch }}
           path: job2-source
 
+      - name: Apply reviewed staging-only Wrangler config
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f cloudflare-worker/wrangler.staging.toml
+          cp cloudflare-worker/wrangler.staging.toml job2-source/cloudflare-worker/wrangler.staging.toml
+
       - name: Verify source branch and isolated staging configuration
         env:
           SOURCE_BRANCH: ${{ inputs.source_branch }}
