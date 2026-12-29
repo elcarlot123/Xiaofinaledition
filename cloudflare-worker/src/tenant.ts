@@ -668,11 +668,6 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       return reply({error:"activation_rate_limited",retry_after_seconds:rateLimit.retryAfterSeconds},429,{...cors,"Retry-After":String(rateLimit.retryAfterSeconds)});
     }
 
-    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
-    const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
-      .bind(nonce,now+5*60*1000).run();
-    if ((nonceResult.meta.changes ?? 0) !== 1) return reply({error:"nonce_replayed"},409,cors);
-
     const voucherHash = await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
     const additionalVoucher = await env.DB.prepare(
       `SELECT id,created_at_utc_ms,expires_at_utc_ms,is_banned,bound_device_hash,activated_at_utc_ms
@@ -713,6 +708,15 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         server_utc_ms:now,
       },200,cors);
     }
+
+    // Receipt lookup above must precede nonce reservation: if the original 200
+    // response was lost, the client retries with the same nonce. The persisted
+    // receipt proves this exact voucher/device renewal already committed, so return
+    // the original result without attempting a second consume/extend transaction.
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
+    const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
+      .bind(nonce,now+5*60*1000).run();
+    if ((nonceResult.meta.changes ?? 0) !== 1) return reply({error:"nonce_replayed"},409,cors);
 
     // Use the duration captured by the voucher's creation/expiry timestamps, not the
     // current package catalog value (which an Admin may have edited since issuing it).
