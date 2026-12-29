@@ -161,7 +161,7 @@ Activation request:
   "nonce": "unique-random-nonce"
 }
 ```
-A successful response contains `session_token`, `tenant_id`, `username`, `expires_at_utc_ms`, and `server_utc_ms`. A voucher already bound or expired is rejected.
+A successful response contains `session_token`, `tenant_id`, `username`, `expires_at_utc_ms`, and `server_utc_ms`. A voucher already bound or expired is rejected. Activation attempts are rate-limited to five attempts per username and ten per source IP in a rolling 15-minute window; a limited response uses HTTP `429`, `error: activation_rate_limited`, and `Retry-After`. This is an activation-abuse control, not a voucher-generation cooldown.
 
 Device migration:
 1. Seller Admin issues a code for an already-activated, eligible voucher using `POST /v2/admin/tenants/{tenant_id}/vouchers/{voucher_id}/migration-code`.
