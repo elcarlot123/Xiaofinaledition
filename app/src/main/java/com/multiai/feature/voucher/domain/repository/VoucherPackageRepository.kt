@@ -13,15 +13,23 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Coordinates local Room caching and optional Cloudflare Workers sync for voucher packages.
- * Never persists raw voucher codes, salts/peppers, HMAC secrets, or provider API keys.
+ * Coordinates tenant-scoped local Room caching and optional Cloudflare Workers sync.
+ * Package IDs are unique only inside a tenant. Never persists raw voucher codes,
+ * salts/peppers, HMAC secrets, or provider API keys.
  */
 class VoucherPackageRepository(
     private val dao: VoucherPackageDao,
     private val apiService: VoucherApiService,
 ) {
-    val activePackages: Flow<List<VoucherPackageEntity>> = dao.observeActivePackages()
-    val allPackages: Flow<List<VoucherPackageEntity>> = dao.observeAllPackages()
+    // Compatibility views are explicitly restricted to the legacy seller tenant.
+    val activePackages: Flow<List<VoucherPackageEntity>> = observeActivePackages(LEGACY_TENANT_ID)
+    val allPackages: Flow<List<VoucherPackageEntity>> = observeAllPackages(LEGACY_TENANT_ID)
+
+    fun observeActivePackages(tenantId: String): Flow<List<VoucherPackageEntity>> =
+        dao.observeActivePackages(requireTenantId(tenantId))
+
+    fun observeAllPackages(tenantId: String): Flow<List<VoucherPackageEntity>> =
+        dao.observeAllPackages(requireTenantId(tenantId))
 
     suspend fun upsertLocal(
         editingId: String?,
@@ -32,7 +40,11 @@ class VoucherPackageRepository(
         quotaNote: String,
         isActive: Boolean,
         sortOrder: Int,
+        tenantId: String = LEGACY_TENANT_ID,
     ): AppResult<VoucherPackageEntity> {
+        val cleanTenantId = runCatching { requireTenantId(tenantId) }.getOrElse {
+            return AppResult.Error("Tenant paket tidak valid.")
+        }
         val cleanName = name.trim()
         val cleanNote = quotaNote.trim()
         val cleanCurrency = currency.trim().uppercase(Locale.ROOT).ifEmpty { "IDR" }
@@ -63,34 +75,56 @@ class VoucherPackageRepository(
             isActive = isActive,
             sortOrder = sortOrder,
             updatedAtUtcMs = System.currentTimeMillis(),
+            tenantId = cleanTenantId,
         )
         dao.upsertPackage(entity)
         return AppResult.Success(entity)
     }
 
-    suspend fun toggleActive(packageId: String, active: Boolean) {
-        dao.setPackageActive(packageId, active, System.currentTimeMillis())
+    suspend fun toggleActive(packageId: String, active: Boolean, tenantId: String = LEGACY_TENANT_ID) {
+        dao.setPackageActive(requireTenantId(tenantId), packageId, active, System.currentTimeMillis())
     }
 
-    suspend fun deletePackage(packageId: String) {
-        dao.deletePackage(packageId)
+    suspend fun deletePackage(packageId: String, tenantId: String = LEGACY_TENANT_ID) {
+        dao.deletePackage(requireTenantId(tenantId), packageId)
     }
 
-    suspend fun refreshCatalogFromRelay(relayBaseUrl: String): AppResult<Int> {
+    suspend fun refreshCatalogFromRelay(
+        relayBaseUrl: String,
+        tenantId: String? = null,
+    ): AppResult<Int> {
         val cleanBase = relayBaseUrl.trim().trimEnd('/')
         if (!SecretRedactor.isSafeRelayBaseUrl(cleanBase)) {
             return AppResult.Error(
-                "Offline / Relay HTTPS belum terhubung. Daftar menampilkan paket lokal yang disimpan admin.",
+                "Offline / Relay HTTPS belum terhubung. Daftar menampilkan paket lokal tenant yang tersimpan.",
             )
         }
+
+        val scopedTenant = try {
+            tenantId?.takeIf { it.isNotBlank() }?.let(::requireTenantId) ?: LEGACY_TENANT_ID
+        } catch (_: IllegalArgumentException) {
+            return AppResult.Error("Tenant katalog tidak valid.")
+        }
+
         return try {
-            val res = apiService.getVoucherPackages("$cleanBase/v1/voucher/packages")
-            val activeEntities = res.packages.filter { it.isActive }.map { it.toEntity() }
-            dao.replaceActivePackages(activeEntities)
+            val activeEntities = if (tenantId.isNullOrBlank()) {
+                // Explicit legacy path only; it is stored in seller_001 and never mixed with tenant rows.
+                apiService.getVoucherPackages("$cleanBase/v1/voucher/packages")
+                    .packages
+                    .filter { it.isActive }
+                    .map { it.toEntity(scopedTenant) }
+            } else {
+                // Tenant buyer endpoint derives tenant ownership from the authenticated buyer session.
+                apiService.getTenantBuyerVoucherPackages("$cleanBase/v2/client/packages")
+                    .packages
+                    .filter { it.isActive }
+                    .map { it.toEntity(scopedTenant) }
+            }
+            dao.replaceActivePackages(scopedTenant, activeEntities)
             AppResult.Success(activeEntities.size)
         } catch (http: retrofit2.HttpException) {
             AppResult.Error(
-                "Gagal memuat katalog dari server (HTTP ${http.code()}). Data lokal tetap dipertahankan.",
+                "Gagal memuat katalog tenant dari server (HTTP ${http.code()}). Data lokal tetap dipertahankan.",
                 httpCode = http.code(),
             )
         } catch (io: java.io.IOException) {
@@ -109,7 +143,18 @@ class VoucherPackageRepository(
     suspend fun syncAllPackagesToRelay(
         relayBaseUrl: String,
         adminProofToken: String?,
+        tenantId: String = LEGACY_TENANT_ID,
     ): AppResult<Int> {
+        val cleanTenantId = try {
+            requireTenantId(tenantId)
+        } catch (_: IllegalArgumentException) {
+            return AppResult.Error("Tenant katalog tidak valid.")
+        }
+        if (cleanTenantId != LEGACY_TENANT_ID) {
+            return AppResult.Error(
+                "Sinkronisasi paket tenant wajib menggunakan endpoint Admin v2 tenant-scoped.",
+            )
+        }
         val cleanBase = relayBaseUrl.trim().trimEnd('/')
         if (!SecretRedactor.isSafeRelayBaseUrl(cleanBase)) {
             return AppResult.Error("Perubahan tersimpan lokal. Hubungkan Relay HTTPS untuk sinkronisasi server.")
@@ -118,13 +163,13 @@ class VoucherPackageRepository(
             return AppResult.Error("Token admin server belum aktif. Buka ulang gerbang HMAC setelah relay terhubung.", httpCode = 401)
         }
         return try {
-            val localList = dao.getAllPackagesSnapshot()
+            val localList = dao.getAllPackagesSnapshot(cleanTenantId)
             val res = apiService.saveAdminVoucherPackages(
                 endpointUrl = "$cleanBase/v1/admin/voucher-packages",
                 adminProofToken = adminProofToken,
                 request = SaveVoucherPackagesRequest(packages = localList.map { it.toDto() }),
             )
-            dao.replaceAllPackages(res.packages.map { it.toEntity() })
+            dao.replaceAllPackages(cleanTenantId, res.packages.map { it.toEntity(cleanTenantId) })
             AppResult.Success(res.saved)
         } catch (http: retrofit2.HttpException) {
             AppResult.Error("Sinkronisasi ditolak server (HTTP ${http.code()}).", httpCode = http.code())
@@ -133,11 +178,21 @@ class VoucherPackageRepository(
         }
     }
 
+    private fun requireTenantId(value: String): String {
+        val tenant = value.trim()
+        require(tenant.isNotEmpty() && tenant.length <= 128 && tenant.none { it.isISOControl() }) {
+            "Invalid tenant ID"
+        }
+        return tenant
+    }
+
     private fun containsForbiddenSecretShape(value: String): Boolean {
         return FORBIDDEN_SECRET_REGEX.containsMatchIn(value)
     }
 
     companion object {
+        const val LEGACY_TENANT_ID = "seller_001"
+
         private val FORBIDDEN_SECRET_REGEX = Regex(
             "(?i)(AIza[0-9A-Za-z\\-_]{20,}|sk-[A-Za-z0-9\\-_]{16,}|ghp_[A-Za-z0-9]{20,}|XIAO-[A-Z0-9]{4}-[A-Z0-9]{4}(?:-[A-Z0-9]{4})?)",
         )
@@ -151,7 +206,7 @@ class VoucherPackageRepository(
     }
 }
 
-private fun VoucherPackageDto.toEntity(): VoucherPackageEntity = VoucherPackageEntity(
+private fun VoucherPackageDto.toEntity(tenantId: String): VoucherPackageEntity = VoucherPackageEntity(
     id = id,
     name = name,
     durationDays = durationDays,
@@ -161,6 +216,7 @@ private fun VoucherPackageDto.toEntity(): VoucherPackageEntity = VoucherPackageE
     isActive = isActive,
     sortOrder = sortOrder,
     updatedAtUtcMs = updatedAtUtcMs,
+    tenantId = tenantId,
 )
 
 private fun VoucherPackageEntity.toDto(): VoucherPackageDto = VoucherPackageDto(
