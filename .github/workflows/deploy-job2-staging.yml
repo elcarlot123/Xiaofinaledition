@@ -1,0 +1,58 @@
+name: Deploy JOB2 staging Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: "JOB2 feature branch to deploy (must remain isolated from production)"
+        required: true
+        type: choice
+        options:
+          - feature/job2-multi-tenant-implementation
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-job2-staging-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout workflow definition
+        uses: actions/checkout@v4
+
+      - name: Checkout JOB2 source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_branch }}
+          path: job2-source
+
+      - name: Verify isolated staging configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ inputs.source_branch }}" = "feature/job2-multi-tenant-implementation"
+          test -f job2-source/cloudflare-worker/wrangler.staging.toml
+          grep -Fq 'name = "xiao-api-pro-relay-job2-staging"' job2-source/cloudflare-worker/wrangler.staging.toml
+          grep -Fq 'database_name = "xiaoapipro-job2-staging"' job2-source/cloudflare-worker/wrangler.staging.toml
+          grep -Fq 'database_id = "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"' job2-source/cloudflare-worker/wrangler.staging.toml
+          ! grep -Fq 'ee57f483-c436-42a6-8535-6df5287908ef' job2-source/cloudflare-worker/wrangler.staging.toml
+          ! grep -Fq 'database_name = "xiaoapipro"' job2-source/cloudflare-worker/wrangler.staging.toml
+          test -f job2-source/cloudflare-worker/src/index.ts
+
+      - name: Deploy isolated staging Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: job2-source/cloudflare-worker
+          command: deploy --config wrangler.staging.toml
+
+      - name: Verify staging Worker and D1 binding
+        shell: bash
+        run: |
+          curl --fail-with-body --silent --show-error --retry 8 --retry-all-errors --retry-delay 3 \
+            https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
