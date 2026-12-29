@@ -28,6 +28,10 @@ import com.multiai.core.network.model.TenantModelsResponse
 import com.multiai.core.network.model.TenantModelsMutationRequest
 import com.multiai.core.network.model.TenantModelsMutationResponse
 import com.multiai.core.network.model.TenantBuyerConfigResponse
+import com.multiai.core.network.model.TenantActivateVoucherRequest
+import com.multiai.core.network.model.TenantVoucherSessionResponse
+import com.multiai.core.network.model.TenantMigrateVoucherRequest
+import com.multiai.core.network.model.TenantAdminSessionResponse
 
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -126,6 +130,29 @@ interface VoucherApiService {
     suspend fun getTenantBuyerConfig(
         @Url endpointUrl: String,
     ): TenantBuyerConfigResponse
+
+    @GET
+    suspend fun validateTenantAdminSessionV2(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantAdminSessionResponse
+
+    @POST
+    suspend fun activateVoucherV2(
+        @Url endpointUrl: String,
+        @Body request: TenantActivateVoucherRequest,
+    ): TenantVoucherSessionResponse
+
+    @POST
+    suspend fun migrateDeviceV2(
+        @Url endpointUrl: String,
+        @Body request: TenantMigrateVoucherRequest,
+    ): TenantVoucherSessionResponse
+
+    @POST
+    suspend fun refreshVoucherV2(
+        @Url endpointUrl: String,
+    ): RefreshUtcResponse
 
     @POST
     suspend fun activateVoucher(
