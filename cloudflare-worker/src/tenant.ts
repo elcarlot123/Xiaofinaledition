@@ -762,14 +762,21 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
            WHERE session_hash=?4 AND tenant_id=?1 AND voucher_id=?2
              AND device_hash=?3 AND revoked=0 AND expires_at_utc_ms>?5 AND changes()=1`,
         ).bind(buyer.tenantId,buyer.voucherId,buyer.deviceHash,buyer.sessionHash,now),
-        // Persist a unique receipt so a retry can return success without extending twice.
+        // Persist the receipt as the batch's commit guard. D1 batch is atomic on SQL
+        // errors, but a zero-row UPDATE is not an error. If any preceding guarded
+        // UPDATE did not affect exactly one row, changes() is not 1 here; the NULL
+        // tenant_id violates NOT NULL and forces the entire batch to roll back.
+        // The expiry subquery is also NOT NULL, so a missing active voucher aborts.
         env.DB.prepare(
           `INSERT INTO voucher_renewals
             (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
-           SELECT ?1,?2,?3,?4,?5,v.expires_at_utc_ms,?6
-           FROM vouchers v
-           WHERE v.tenant_id=?1 AND v.id=?3 AND v.bound_device_hash=?4 AND v.is_banned=0
-             AND changes()=1`,
+           VALUES (
+             CASE WHEN changes()=1 THEN ?1 ELSE NULL END,
+             ?2,?3,?4,?5,
+             (SELECT expires_at_utc_ms FROM vouchers
+              WHERE tenant_id=?1 AND id=?3 AND bound_device_hash=?4 AND is_banned=0),
+             ?6
+           )`,
         ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId,buyer.deviceHash,extensionMs,now),
       ]);
     } catch {
