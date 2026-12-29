@@ -32,6 +32,7 @@ import com.multiai.core.network.model.TenantModelMappingDto
 import com.multiai.core.network.model.TenantModelResponseDto
 import com.multiai.core.network.model.TenantBuyerConfigResponse
 import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
+import com.multiai.core.network.model.TenantVoucherRenewRequest
 import com.multiai.core.network.model.VoucherPackageDto
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
@@ -1710,6 +1711,69 @@ class ChatViewModel(
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Voucher activation failed.")
             }
             _voucherSubmitting.value = false
+        }
+    }
+
+    fun renewVoucher(voucherCode: String) {
+        val snapshot = sessionStore.sessionState.value
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        val sessionToken = snapshot.sessionToken?.takeIf { it.isNotBlank() }
+        val tenantId = snapshot.tenantId?.takeIf { it.isNotBlank() }
+        val cleanCode = voucherCode.trim()
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            _voucherFeedback.value = "Hubungkan Relay HTTPS sebelum memperpanjang voucher."
+            return
+        }
+        if (sessionToken == null || tenantId == null) {
+            _voucherFeedback.value = "Sesi voucher aktif tidak ditemukan. Aktifkan voucher terlebih dahulu."
+            return
+        }
+        if (cleanCode.length !in 8..64) {
+            _voucherFeedback.value = "Kode voucher tambahan tidak valid."
+            return
+        }
+
+        viewModelScope.launch {
+            _voucherSubmitting.value = true
+            _voucherFeedback.value = null
+            try {
+                val response = voucherApiService.renewTenantVoucher(
+                    endpointUrl = "$relay/v2/vouchers/renew",
+                    request = TenantVoucherRenewRequest(
+                        voucherCode = cleanCode,
+                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                    ),
+                )
+                ServerClock.syncWithServerUtc(response.serverUtcMs)
+                if (!response.renewed || response.tenantId != tenantId ||
+                    response.extendedByMs <= 0L || response.expiresAtUtcMs <= response.serverUtcMs
+                ) {
+                    throw IllegalStateException("Server tidak mengonfirmasi perpanjangan voucher.")
+                }
+                sessionStore.updateVoucherExpiryIfSameSession(
+                    sessionToken = sessionToken,
+                    expiresAtUtcMs = response.expiresAtUtcMs,
+                )
+                refreshTenantBuyerConfig()
+                _voucherFeedback.value = if (response.replayed) {
+                    "Perpanjangan sebelumnya sudah berhasil. Masa aktif terbaru berhasil dipulihkan."
+                } else {
+                    "Masa aktif voucher berhasil ditambah berdasarkan durasi kode voucher baru."
+                }
+                _destination.value = AppDestination.CHAT
+            } catch (http: retrofit2.HttpException) {
+                _voucherFeedback.value = when (http.code()) {
+                    401 -> "Sesi voucher tidak aktif. Aktifkan voucher kembali."
+                    403 -> "Kode tambahan tidak valid, sudah digunakan, berbeda tenant, atau bukan milik username ini."
+                    409 -> "Perpanjangan berbenturan dengan permintaan lain. Periksa masa berlaku lalu coba ulang."
+                    429 -> "Terlalu banyak percobaan kode. Coba kembali setelah jeda keamanan."
+                    else -> "Perpanjangan voucher gagal (HTTP ${http.code()})."
+                }
+            } catch (t: Throwable) {
+                _voucherFeedback.value = SecretRedactor.redact(t.message ?: "Perpanjangan voucher gagal.")
+            } finally {
+                _voucherSubmitting.value = false
+            }
         }
     }
 
