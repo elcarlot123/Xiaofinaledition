@@ -1086,7 +1086,7 @@ class ChatViewModel(
         }
         if (pendingAdminVoucherRequest != null) {
             _adminVoucherCreationState.value = _adminVoucherCreationState.value.copy(
-                message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama atau Batalkan & Reset.",
+                message = "Masih ada permintaan voucher yang belum dipastikan. Gunakan Coba Lagi dengan kunci yang sama untuk mencegah voucher ganda.",
                 isError = true,
             )
             return
@@ -1394,6 +1394,7 @@ class ChatViewModel(
                             "package_changed" -> "Durasi paket berubah di server. Sinkronkan ulang katalog, lalu buat permintaan baru."
                             "package_inactive" -> "Paket sudah tidak aktif di server."
                             "package_not_found" -> "Paket belum tersedia di server. Sinkronkan katalog paket terlebih dahulu."
+                            "package_not_found_or_inactive" -> "Paket tenant belum tersedia atau tidak aktif. Sinkronkan katalog paket terlebih dahulu."
                             "idempotency_key_conflict" -> "Konflik kunci idempotensi. Jangan mengulang otomatis; periksa log server."
                             else -> "Server menolak permintaan voucher (HTTP " + http.code() + ")."
                         }
