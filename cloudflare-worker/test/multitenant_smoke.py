@@ -6,6 +6,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "schema.sql"
 MIGRATION = ROOT / "migrations" / "0003_multi_tenant.sql"
+BUYER_MIGRATION = ROOT / "migrations" / "0004_tenant_buyers.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -39,11 +40,14 @@ def run() -> None:
         (now + 30 * 86_400_000, now),
     )
     db.executescript(MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(BUYER_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
     assert db.execute("SELECT tenant_id FROM sessions WHERE session_hash='legacy-session'").fetchone()[0] == "seller_001"
     assert db.execute("SELECT tenant_id FROM voucher_packages WHERE id='legacy-pkg'").fetchone()[0] == "seller_001"
+    assert db.execute("SELECT buyer_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "legacy-user"
+    assert db.execute("SELECT username FROM buyer_accounts WHERE tenant_id='seller_001' AND buyer_id='legacy-user'").fetchone()[0] == "legacy-user"
     assert db.execute("SELECT expires_at_utc_ms FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == now + 30 * 86_400_000
 
     db.execute(
@@ -53,6 +57,13 @@ def run() -> None:
     db.execute(
         "INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('seller2-pkg','seller_002','Seller 2',7,5000,1)"
     )
+    db.execute(
+        """INSERT INTO vouchers(id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('seller2-voucher','seller_002','buyer-two','seller2-hash',?,0,?,'seller2-pkg')""",
+        (now + 7 * 86_400_000, now),
+    )
+    assert db.execute("SELECT buyer_id FROM vouchers WHERE id='seller2-voucher'").fetchone()[0] == "buyer-two"
+    assert db.execute("SELECT count(*) FROM buyer_accounts WHERE tenant_id='seller_002' AND username='buyer-two'").fetchone()[0] == 1
 
     # Cross-tenant package reference must be rejected even though both rows exist.
     expect_integrity_error(

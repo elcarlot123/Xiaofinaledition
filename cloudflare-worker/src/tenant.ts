@@ -146,6 +146,8 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!tenant) return reply({error:"tenant_not_found"},404,cors);
     let identity = await env.DB.prepare("SELECT admin_id FROM admin_identities WHERE username=?1").bind(username).first<{admin_id:string}>();
     let adminId = identity?.admin_id ?? crypto.randomUUID();
+    const existingMembership = await env.DB.prepare("SELECT 1 FROM tenant_admins WHERE tenant_id=?1 AND admin_id=?2").bind(tenantId,adminId).first();
+    if (existingMembership) return reply({error:"admin_already_assigned"},409,cors);
     const credential = randomHex(32);
     const envelope = await encryptAdminCredential(credential,env.ADMIN_CREDENTIAL_ENCRYPTION_KEY,tenantId,adminId);
     try {
@@ -255,6 +257,30 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   }
 
   const providerItem = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)$/);
+  if (providerItem && req.method === "PUT") {
+    const [,tenantId,providerId] = providerItem;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const current = await env.DB.prepare("SELECT provider_id FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId,providerId).first();
+    if (!current) return reply({error:"provider_not_found"},404,cors);
+    const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
+    const name = (b?.provider_name ?? "").trim();
+    const baseUrl = validBaseUrl(b?.base_url);
+    const token = (b?.api_token ?? "").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
+    const metadata = b?.metadata ?? {};
+    let metadataJson: string;
+    try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
+    catch { return reply({error:"invalid_provider_metadata"},400,cors); }
+    const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
+    await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
+      .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    await auditTenant(env,tenantId,"PROVIDER_UPDATED","Provider " + name + " updated");
+    return reply({provider:{provider_id:providerId,provider_name:name,base_url:baseUrl,status:"active"},token_stored:true},200,cors);
+  }
+
   if (providerItem && req.method === "DELETE") {
     const [,tenantId,providerId] = providerItem;
     const ctx = await tenantAdmin(req,env,tenantId);
@@ -333,6 +359,26 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     try { if(statements.length) await env.DB.batch(statements); } catch { return reply({error:"package_save_failed"},409,cors); }
     await auditTenant(env,tenantId,"PACKAGES_SYNC","Saved " + statements.length + " packages");
     return reply({saved:statements.length},200,cors);
+  }
+
+  const buyers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/buyers$/);
+  if (buyers && req.method === "GET") {
+    const tenantId = buyers[1];
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    const rows = await env.DB.prepare(
+      `SELECT b.buyer_id,b.username,b.created_at_utc_ms,
+        MAX(v.created_at_utc_ms) AS last_voucher_created_at_utc_ms,
+        COUNT(v.id) AS voucher_count,
+        SUM(CASE WHEN v.is_banned=1 THEN 1 ELSE 0 END) AS banned_voucher_count,
+        SUM(CASE WHEN v.expires_at_utc_ms>?2 AND v.is_banned=0 THEN 1 ELSE 0 END) AS valid_voucher_count
+       FROM buyer_accounts b LEFT JOIN vouchers v
+         ON v.tenant_id=b.tenant_id AND v.buyer_id=b.buyer_id
+       WHERE b.tenant_id=?1
+       GROUP BY b.tenant_id,b.buyer_id,b.username,b.created_at_utc_ms
+       ORDER BY b.created_at_utc_ms DESC LIMIT 500`,
+    ).bind(tenantId,now).all();
+    return reply({buyers:rows.results ?? []},200,cors);
   }
 
   const vouchers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers$/);
