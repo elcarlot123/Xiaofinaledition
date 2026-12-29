@@ -8,7 +8,7 @@ const adminToken = "a".repeat(64);
 const buyerToken = "b".repeat(64);
 const deviceHash = "c".repeat(64);
 
-function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null} = {}) {
+function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0} = {}) {
   return {
     prepare(sql) {
       return {
@@ -33,6 +33,9 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null} = {}
               return null;
             },
             async all() {
+              if (sql.includes("FROM activation_rate_limits")) {
+                return {results:args.map(key_hash=>({key_hash,window_started_at_utc_ms:now,attempt_count:activationAttempts}))};
+              }
               if (sql.includes("FROM voucher_packages")) {
                 return {results:[{id:args[0]+"-pkg",name:"Package",duration_days:30,is_active:1}]};
               }
@@ -172,4 +175,14 @@ test("Device migration consumes its one-time code only after the tenant voucher 
   assert.match(batches[0][2].sql,/INSERT INTO sessions/);
   assert.match(batches[0][2].sql,/WHERE changes\(\)=1/);
   assert.match(batches[0][3].sql,/UPDATE sessions SET revoked=1/);
+});
+
+test("Multi-tenant voucher activation enforces username/IP abuse limits", async () => {
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/activate",{
+    method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":deviceHash,"CF-Connecting-IP":"203.0.113.10"},
+    body:JSON.stringify({username:"buyer",voucher_code:"XIAO-ABCD-EFGH",nonce:"nonce-value-activation"}),
+  }),env(fakeDb({activationAttempts:6})),cors,now);
+  assert.equal(response.status,429);
+  const body=await response.json();
+  assert.equal(body.error,"activation_rate_limited");
 });
