@@ -40,6 +40,12 @@ def run() -> None:
         VALUES('legacy-session','legacy-voucher','old-device',?,0,?)""",
         (now + 30 * 86_400_000, now),
     )
+    db.execute(
+        """INSERT INTO voucher_idempotency
+        (idempotency_key,request_hash,status,voucher_id,voucher_hint,package_id,response_status,encrypted_response,created_at_utc_ms,ciphertext_expires_at_utc_ms)
+        VALUES('legacy-idem','legacy-request','completed','legacy-voucher','hint','legacy-pkg',201,'encrypted',?,?)""",
+        (now, now + 900_000),
+    )
     db.executescript(MIGRATION.read_text(encoding="utf-8"))
     db.executescript(BUYER_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(HARDENING_MIGRATION.read_text(encoding="utf-8"))
@@ -139,6 +145,16 @@ def run() -> None:
         (now,),
     ).fetchone()
     assert replay is None
+    expect_integrity_error(
+        db,
+        "UPDATE migration_codes SET voucher_id='seller2-voucher' WHERE code_hash='move-code'",
+        (),
+    )
+    expect_integrity_error(
+        db,
+        "UPDATE voucher_idempotency SET package_id='seller2-pkg' WHERE idempotency_key='legacy-idem'",
+        (),
+    )
     rebound = db.execute(
         """UPDATE vouchers SET bound_device_hash='new-device',device_fingerprint_short='newfp'
            WHERE tenant_id='seller_001' AND id='legacy-voucher'

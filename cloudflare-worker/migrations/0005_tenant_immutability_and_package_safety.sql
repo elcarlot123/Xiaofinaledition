@@ -83,3 +83,18 @@ CREATE TRIGGER IF NOT EXISTS trg_buyer_accounts_identity_immutable
 BEFORE UPDATE OF tenant_id,buyer_id ON buyer_accounts
 WHEN NEW.tenant_id IS NOT OLD.tenant_id OR NEW.buyer_id IS NOT OLD.buyer_id
 BEGIN SELECT RAISE(ABORT,'buyer identity is immutable'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_idempotency_voucher_tenant_update
+BEFORE UPDATE OF tenant_id,voucher_id ON voucher_idempotency
+WHEN NOT EXISTS (SELECT 1 FROM vouchers v WHERE v.tenant_id=NEW.tenant_id AND v.id=NEW.voucher_id)
+BEGIN SELECT RAISE(ABORT,'idempotency voucher tenant mismatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_idempotency_package_tenant_update
+BEFORE UPDATE OF tenant_id,package_id ON voucher_idempotency
+WHEN NOT EXISTS (SELECT 1 FROM voucher_packages p WHERE p.tenant_id=NEW.tenant_id AND p.id=NEW.package_id)
+BEGIN SELECT RAISE(ABORT,'idempotency package tenant mismatch'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_migration_code_voucher_tenant_update
+BEFORE UPDATE OF tenant_id,voucher_id ON migration_codes
+WHEN NOT EXISTS (SELECT 1 FROM vouchers v WHERE v.tenant_id=NEW.tenant_id AND v.id=NEW.voucher_id)
+BEGIN SELECT RAISE(ABORT,'migration voucher tenant mismatch'); END;
