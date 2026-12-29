@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.multiai.core.database.dao.AdminVoucherHistoryDao
 import com.multiai.core.database.dao.ChatDao
 import com.multiai.core.database.dao.VoucherPackageDao
+import com.multiai.core.database.entity.AdminVoucherHistoryEntity
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
@@ -18,13 +20,15 @@ import com.multiai.core.database.migration.DatabaseMigrations
         MessageEntity::class,
         PromptPresetEntity::class,
         VoucherPackageEntity::class,
+        AdminVoucherHistoryEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class MultiAiDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
     abstract fun voucherPackageDao(): VoucherPackageDao
+    abstract fun adminVoucherHistoryDao(): AdminVoucherHistoryDao
 
     companion object {
         const val DB_NAME = "xiao_api_pro.db"

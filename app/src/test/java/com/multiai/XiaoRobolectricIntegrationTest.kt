@@ -690,6 +690,53 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
+    fun `Admin voucher history persists encrypted codes across Room reopen`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "admin-voucher-history-test.db"
+        context.deleteDatabase(databaseName)
+        val store = EncryptedSessionStore(context)
+        val voucherId = "voucher-history-001"
+        val rawCode = "XIAO-TEST-ABCD-9876"
+        val encrypted = store.encryptAdminVoucherCode(voucherId, rawCode)
+        assertNotNull(encrypted)
+        assertFalse(encrypted!!.contains(rawCode))
+
+        var db = Room.databaseBuilder(context, MultiAiDatabase::class.java, databaseName)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            db.adminVoucherHistoryDao().upsert(
+                com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                    voucherId = voucherId,
+                    username = "buyer_test",
+                    packageId = "pkg_30",
+                    packageName = "Pro 30 Days",
+                    durationDays = 30,
+                    voucherHint = "9876",
+                    encryptedVoucherCode = encrypted,
+                    createdAtUtcMs = 1_800_000_000_000L,
+                    expiresAtUtcMs = 1_802_592_000_000L,
+                ),
+            )
+            assertEquals(1, db.adminVoucherHistoryDao().observeHistory().first().size)
+            db.close()
+
+            // Reopen the on-disk Room database to verify local history survives a close.
+            db = Room.databaseBuilder(context, MultiAiDatabase::class.java, databaseName)
+                .allowMainThreadQueries()
+                .build()
+            val restored = db.adminVoucherHistoryDao().findByVoucherId(voucherId)
+            assertNotNull(restored)
+            assertEquals(encrypted, restored!!.encryptedVoucherCode)
+            assertEquals(rawCode, store.decryptAdminVoucherCode(voucherId, restored.encryptedVoucherCode))
+            assertNull(store.decryptAdminVoucherCode("another-voucher-id", restored.encryptedVoucherCode))
+        } finally {
+            db.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
     fun `ChatViewModel forwards packageId to ActivationScreen and clears it on direct activation`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
@@ -717,6 +764,7 @@ class XiaoRobolectricIntegrationTest {
             relaySseClient = sseClient,
             voucherApiService = dummyApi,
             voucherPackageRepository = repo,
+            adminVoucherHistoryDao = db.adminVoucherHistoryDao(),
         )
         try {
             val pkg = com.multiai.core.database.entity.VoucherPackageEntity(
@@ -788,6 +836,7 @@ class XiaoRobolectricIntegrationTest {
             relaySseClient = sseClient,
             voucherApiService = dummyApi,
             voucherPackageRepository = repo,
+            adminVoucherHistoryDao = db.adminVoucherHistoryDao(),
         )
         val verifier = AdminGateVerifier { AdminGateVerifier.sha256Hex("BuildTimeSecret#99") }
         try {

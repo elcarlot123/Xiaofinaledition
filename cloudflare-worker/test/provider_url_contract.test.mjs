@@ -2,39 +2,46 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { validateProviderBaseUrl } from "../src/tenant.ts";
 
-const allowlist = "api.zephrouter.com,relay.example.net";
-
-test("accepts HTTPS provider URLs on an exact allowlisted hostname", () => {
-  assert.equal(validateProviderBaseUrl("https://api.zephrouter.com/v1", allowlist), "https://api.zephrouter.com/v1");
+test("accepts administrator-configured public HTTPS provider hosts without a platform allowlist", () => {
+  assert.equal(
+    validateProviderBaseUrl("https://gateway.vendor.net/v1"),
+    "https://gateway.vendor.net/v1",
+  );
 });
 
-test("rejects hosts not present in the exact allowlist", () => {
-  assert.equal(validateProviderBaseUrl("https://evil.example/v1", allowlist), null);
-  assert.equal(validateProviderBaseUrl("https://api.zephrouter.com.evil.example/v1", allowlist), null);
+test("legacy allowlist input does not force a single provider hostname", () => {
+  assert.equal(
+    validateProviderBaseUrl("https://custom-provider.example.org/v1", "api.zephrouter.com"),
+    "https://custom-provider.example.org/v1",
+  );
+});
+
+test("accepts and normalizes a trailing DNS dot while removing query and fragment data", () => {
+  assert.equal(
+    validateProviderBaseUrl("https://gateway.vendor.net./v1?token=must-not-leak#fragment"),
+    "https://gateway.vendor.net/v1",
+  );
 });
 
 test("rejects insecure schemes, URL credentials, and nonstandard ports", () => {
-  assert.equal(validateProviderBaseUrl("http://api.zephrouter.com/v1", allowlist), null);
-  assert.equal(validateProviderBaseUrl("https://user:pass@api.zephrouter.com/v1", allowlist), null);
-  assert.equal(validateProviderBaseUrl("https://api.zephrouter.com:8443/v1", allowlist), null);
+  assert.equal(validateProviderBaseUrl("http://gateway.vendor.net/v1"), null);
+  assert.equal(validateProviderBaseUrl("https://user:pass@gateway.vendor.net/v1"), null);
+  assert.equal(validateProviderBaseUrl("https://gateway.vendor.net:8443/v1"), null);
 });
 
-test("rejects local, private, link-local, and metadata targets", () => {
-  const localAllowlist = "localhost,127.0.0.1,10.0.0.2,192.168.1.2,169.254.169.254,metadata.google.internal";
-  for (const host of ["localhost", "127.0.0.1", "10.0.0.2", "192.168.1.2", "169.254.169.254", "metadata.google.internal"]) {
-    assert.equal(validateProviderBaseUrl("https://" + host + "/v1", localAllowlist), null, host);
+test("rejects literal IP addresses and non-public/local DNS suffixes", () => {
+  for (const host of [
+    "127.0.0.1", "10.0.0.2", "192.168.1.2", "169.254.169.254",
+    "[::1]", "localhost", "db.internal", "service.local", "host.test",
+    "service.invalid", "private.home", "server.lan", "metadata.google.internal",
+  ]) {
+    assert.equal(validateProviderBaseUrl("https://" + host + "/v1"), null, host);
   }
 });
 
-test("rejects wildcard allowlist entries and malformed URLs", () => {
-  assert.equal(validateProviderBaseUrl("https://sub.relay.example.net/v1", "*.relay.example.net"), null);
-  assert.equal(validateProviderBaseUrl("not a URL", allowlist), null);
-  assert.equal(validateProviderBaseUrl("https://api.zephrouter.com/v1", undefined), null);
-});
-
-test("strips query and fragment components before returning the outbound base URL", () => {
-  assert.equal(
-    validateProviderBaseUrl("https://api.zephrouter.com/v1?token=should-not-leak#fragment", allowlist),
-    "https://api.zephrouter.com/v1",
-  );
+test("rejects malformed, single-label, and wildcard-style hostnames", () => {
+  assert.equal(validateProviderBaseUrl("not a URL"), null);
+  assert.equal(validateProviderBaseUrl("https://database/v1"), null);
+  assert.equal(validateProviderBaseUrl("https://*.vendor.net/v1"), null);
+  assert.equal(validateProviderBaseUrl("https://gateway..vendor.net/v1"), null);
 });

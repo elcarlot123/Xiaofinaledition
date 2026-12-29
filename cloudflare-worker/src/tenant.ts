@@ -19,10 +19,8 @@ export interface TenantEnv {
   VOUCHER_RECOVERY_KEY?: string;
   PROVIDER_ENCRYPTION_ROOT?: string;
   ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
-  PROVIDER_HOST_ALLOWLIST?: string;
   ZEPHROUTER_API_KEY?: string;
   ZEPHROUTER_BASE_URL?: string;
-  DEFAULT_MODEL?: string;
 }
 
 const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
@@ -74,23 +72,69 @@ function reply(body: unknown, status = 200, headers: Record<string, string> = {}
 async function bodyJson<T>(req: Request): Promise<T | null> {
   try { return await req.json<T>(); } catch { return null; }
 }
-export function validateProviderBaseUrl(value: unknown, allowlistRaw?: string): string | null {
-  if (typeof value !== "string" || value.length > 300 || typeof allowlistRaw !== "string") return null;
+/**
+ * Validate a tenant-admin supplied public provider URL.
+ *
+ * Provider hosts are configured per tenant; they are not restricted to a
+ * platform-wide ZephRouter hostname allowlist. Literal IPs and reserved
+ * local/internal DNS suffixes are rejected here. Cloudflare Workers' egress
+ * network rejects DNS resolutions to private/loopback/link-local addresses,
+ * and every provider fetch must use redirect:"manual" so a public provider
+ * cannot redirect the request to an internal target.
+ */
+export function validateProviderBaseUrl(value: unknown, _legacyAllowlistRaw?: string): string | null {
+  if (typeof value !== "string" || value.length > 300) return null;
   try {
     const u = new URL(value);
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
-    const allowedHosts = allowlistRaw.split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
-    if (!allowedHosts.includes(host)) return null;
+    const validHostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))+$/;
+    const reservedSuffixes = [
+      ".localhost", ".local", ".internal", ".test", ".invalid", ".example",
+      ".home", ".lan", ".corp", ".intranet", ".onion", ".arpa", ".localdomain",
+    ];
     if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443")) return null;
-    if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-        host.endsWith(".internal") || host.endsWith(".test") || host.endsWith(".invalid") ||
-        host === "metadata.google.internal" || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
-    if (host === "0.0.0.0" || host === "127.0.0.1" || host === "169.254.169.254" ||
-        /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) return null;
+    if (!host || host.length > 253 || !validHostname.test(host) || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
+    if (reservedSuffixes.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))) return null;
+    if (host === "metadata.google.internal") return null;
+    u.hostname = host;
     u.hash = "";
     u.search = "";
     return u.toString().replace(/\/$/, "");
   } catch { return null; }
+}
+
+async function readJsonResponseLimited(response: Response, maxBytes = 1_048_576): Promise<unknown | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    try { reader.releaseLock(); } catch { /* stream already cancelled */ }
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch {
+    return null;
+  }
 }
 async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean> {
   const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
@@ -161,8 +205,8 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
 
   if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
     if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
-    if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY) return reply({error:"legacy_provider_secrets_missing"},503,cors);
-    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1", env.PROVIDER_HOST_ALLOWLIST);
+    if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY || !env.ZEPHROUTER_BASE_URL) return reply({error:"legacy_provider_secrets_missing"},503,cors);
+    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL);
     if (!baseUrl) return reply({error:"legacy_provider_url_invalid"},400,cors);
     const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(LEGACY_TENANT).first();
     if (!tenant) return reply({error:"legacy_tenant_missing"},409,cors);
@@ -282,7 +326,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    const baseUrl = validateProviderBaseUrl(b?.base_url);
     const token = (b?.api_token ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
@@ -309,16 +353,21 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!current) return reply({error:"provider_not_found"},404,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
-    const token = (b?.api_token ?? "").trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
+    const baseUrl = validateProviderBaseUrl(b?.base_url);
+    const token = typeof b?.api_token === "string" ? b.api_token.trim() : "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || (token.length > 0 && (token.length < 8 || token.length > 4096))) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
     let metadataJson: string;
     try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
     catch { return reply({error:"invalid_provider_metadata"},400,cors); }
-    const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
-    await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
-      .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    if (token) {
+      const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
+      await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
+        .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    } else {
+      await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,metadata_json=?3,status='active',updated_at_utc_ms=?4 WHERE tenant_id=?5 AND provider_id=?6")
+        .bind(name,baseUrl,metadataJson,now,tenantId,providerId).run();
+    }
     await auditTenant(env,tenantId,"PROVIDER_UPDATED","Provider " + name + " updated");
     return reply({provider:{provider_id:providerId,provider_name:name,base_url:baseUrl,status:"active"},token_stored:true},200,cors);
   }
@@ -337,17 +386,77 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   const providerTest = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/test$/);
   if (providerTest && req.method === "POST") {
     const [,tenantId,providerId] = providerTest;
-    if (!(await tenantAdmin(req,env,tenantId))) return reply({error:"tenant_admin_required"},403,cors);
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
     if (!p) return reply({error:"provider_not_found"},404,cors);
-    const safeBaseUrl = validateProviderBaseUrl(p.base_url, env.PROVIDER_HOST_ALLOWLIST);
-    if (!safeBaseUrl) return reply({error:"provider_host_not_allowlisted"},503,cors);
+    const safeBaseUrl = validateProviderBaseUrl(p.base_url);
+    if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
     const token = await decryptTenantSecret({ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version);
     try {
-      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token},redirect:"manual"});
+      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token,Accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+      if (response.status >= 300 && response.status < 400) return reply({reachable:false,error:"provider_redirect_blocked"},502,cors);
       return reply({reachable:response.ok,status:response.status},200,cors);
     } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
+  }
+
+  const providerDiscover = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/discover-models$/);
+  if (providerDiscover && req.method === "POST") {
+    const [,tenantId,providerId] = providerDiscover;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const provider = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
+      .bind(tenantId,providerId).first<any>();
+    if (!provider) return reply({error:"provider_not_found"},404,cors);
+    const safeBaseUrl = validateProviderBaseUrl(provider.base_url);
+    if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
+    let token: string;
+    try {
+      token = await decryptTenantSecret(
+        {ciphertext:provider.token_ciphertext,nonce:provider.token_nonce,tag:provider.token_tag},
+        env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,provider.key_version,
+      );
+    } catch {
+      return reply({error:"provider_credential_unavailable"},503,cors);
+    }
+    try {
+      const response = await fetch(safeBaseUrl + "/models",{
+        method:"GET",
+        headers:{Authorization:"Bearer " + token,Accept:"application/json"},
+        redirect:"manual",
+        signal:AbortSignal.timeout(10000),
+      });
+      if (response.status >= 300 && response.status < 400) return reply({error:"provider_redirect_blocked"},502,cors);
+      if (!response.ok) return reply({error:"provider_model_discovery_failed",provider_status:response.status},502,cors);
+      const payload = await readJsonResponseLimited(response);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) return reply({error:"provider_model_catalog_invalid"},502,cors);
+      const record = payload as Record<string,unknown>;
+      const rawModels = Array.isArray(record.data) ? record.data : Array.isArray(record.models) ? record.models : null;
+      if (!rawModels) return reply({error:"provider_model_catalog_invalid"},502,cors);
+      const unique = new Map<string,{upstream_model_id:string;display_name:string}>();
+      let inspected = 0;
+      for (const item of rawModels) {
+        if (inspected >= 100) break;
+        inspected += 1;
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const model = item as Record<string,unknown>;
+        const modelId = typeof model.id === "string" ? model.id.trim() : "";
+        if (!/^[\x21-\x7e]{1,160}$/.test(modelId) || unique.has(modelId)) continue;
+        const displayCandidate = typeof model.name === "string" ? model.name :
+          typeof model.display_name === "string" ? model.display_name : modelId;
+        const displayName = displayCandidate.trim().slice(0,80) || modelId;
+        unique.set(modelId,{upstream_model_id:modelId,display_name:displayName});
+        if (unique.size >= 100) break;
+      }
+      if (unique.size === 0) return reply({error:"provider_model_catalog_empty"},502,cors);
+      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>inspected},200,cors);
+    } catch {
+      return reply({error:"provider_model_discovery_failed"},502,cors);
+    }
   }
 
   const models = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/models$/);
@@ -356,25 +465,30 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const ctx = await tenantAdmin(req,env,tenantId);
     if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
     if (req.method === "GET") {
-      const rows = await env.DB.prepare("SELECT public_model_id,provider_id,display_name,is_default,is_active,sort_order FROM tenant_models WHERE tenant_id=?1 ORDER BY sort_order")
+      const rows = await env.DB.prepare("SELECT public_model_id,provider_id,display_name,is_default,is_fallback,is_active,sort_order FROM tenant_models WHERE tenant_id=?1 ORDER BY sort_order")
         .bind(tenantId).all();
       return reply({models:rows.results ?? []},200,cors);
     }
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
-    const b = await bodyJson<{models?:Array<{public_model_id?:string;provider_id?:string;upstream_model_id?:string;display_name?:string;is_default?:boolean;is_active?:boolean;sort_order?:number}>}>(req);
+    const b = await bodyJson<{models?:Array<{public_model_id?:string;provider_id?:string;upstream_model_id?:string;display_name?:string;is_default?:boolean;is_fallback?:boolean;is_active?:boolean;sort_order?:number}>}>(req);
     if (!b?.models || !Array.isArray(b.models) || b.models.length > 100) return reply({error:"invalid_models"},400,cors);
-    const statements: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId)];
     const defaults = b.models.filter(m => m.is_default === true).length;
+    const fallbacks = b.models.filter(m => m.is_fallback === true).length;
     if (defaults > 1) return reply({error:"only_one_default_model_allowed"},400,cors);
+    if (fallbacks > 1) return reply({error:"only_one_fallback_model_allowed"},400,cors);
+    if (b.models.some(m => m.is_default === true && m.is_fallback === true)) return reply({error:"default_and_fallback_must_be_different"},400,cors);
+    if (b.models.some(m => m.is_default === true && m.is_active === false)) return reply({error:"default_model_must_be_active"},400,cors);
+    if (b.models.some(m => m.is_fallback === true && m.is_active === false)) return reply({error:"fallback_model_must_be_active"},400,cors);
+    const statements: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId)];
     for (const m of b.models) {
       const publicId=(m.public_model_id ?? "").trim(), providerId=(m.provider_id ?? "").trim();
       const upstream=(m.upstream_model_id ?? "").trim(), display=(m.display_name ?? "").trim();
       if (!/^[a-zA-Z0-9._-]{1,80}$/.test(publicId) || !providerId || !upstream || upstream.length>160 || !display || display.length>80) return reply({error:"invalid_model"},400,cors);
-      statements.push(env.DB.prepare("INSERT INTO tenant_models (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)")
-        .bind(tenantId,publicId,providerId,upstream,display,m.is_default?1:0,m.is_active===false?0:1,Number.isInteger(m.sort_order)?m.sort_order:0,now));
+      statements.push(env.DB.prepare("INSERT INTO tenant_models (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)")
+        .bind(tenantId,publicId,providerId,upstream,display,m.is_default?1:0,m.is_fallback?1:0,m.is_active===false?0:1,Number.isInteger(m.sort_order)?m.sort_order:0,now));
     }
     try { await env.DB.batch(statements); } catch { return reply({error:"model_provider_tenant_mismatch"},409,cors); }
-    return reply({saved:b.models.length},200,cors);
+    return reply({saved:b.models.length,default_model:b.models.find(m=>m.is_default===true)?.public_model_id ?? null,fallback_model:b.models.find(m=>m.is_fallback===true)?.public_model_id ?? null},200,cors);
   }
 
   const packages = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/packages$/);
@@ -599,9 +713,12 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const buyer=await getBuyer(req,env);
     if(!buyer) return reply({error:"unauthorized"},401,cors);
     const tenant=await env.DB.prepare("SELECT slug,display_name FROM tenants WHERE tenant_id=?1 AND status='active'").bind(buyer.tenantId).first<any>();
-    const rows=await env.DB.prepare("SELECT public_model_id,display_name,is_default,sort_order FROM tenant_models WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
+    const rows=await env.DB.prepare("SELECT public_model_id,display_name,is_default,is_fallback,sort_order FROM tenant_models WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
       .bind(buyer.tenantId).all<any>();
-    return reply(path==="/v2/client/config"?{tenant,models:rows.results??[]}:{models:rows.results??[]},200,cors);
+    const models=rows.results??[];
+    const defaultModel=models.find((item:any)=>item.is_default===1)?.public_model_id??null;
+    const fallbackModel=models.find((item:any)=>item.is_fallback===1)?.public_model_id??null;
+    return reply(path==="/v2/client/config"?{tenant,models,default_model:defaultModel,fallback_model:fallbackModel}:{models,default_model:defaultModel,fallback_model:fallbackModel},200,cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {
@@ -609,7 +726,8 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!buyer) return reply({error:"unauthorized"},401,cors);
     if(!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b=await bodyJson<{model?:string;messages?:Array<{role:string;content:any}>;max_tokens?:number}>(req);
-    if(!b?.model||b.model.length>80||!Array.isArray(b.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
+    const requestedModelId=typeof b?.model==="string"?b.model.trim():"";
+    if((b?.model!==undefined&&(typeof b.model!=="string"||b.model.length>80))||!Array.isArray(b?.messages)||b.messages.length===0||b.messages.length>100) return reply({error:"invalid_chat_payload"},400,cors);
     let imageCount=0, textBytes=0;
     for (const message of b.messages) {
       if (!message || !["system","user","assistant"].includes(message.role)) return reply({error:"invalid_message_role"},400,cors);
@@ -629,22 +747,74 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       } else return reply({error:"invalid_message_content"},400,cors);
     }
     if (imageCount > 4 || textBytes > 1024*1024 || new TextEncoder().encode(JSON.stringify(b)).length > 9*1024*1024) return reply({error:"chat_payload_too_large"},413,cors);
-    const model=await env.DB.prepare(
-      `SELECT m.upstream_model_id,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+
+    const modelSql=`SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
        FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
-       WHERE m.tenant_id=?1 AND m.public_model_id=?2 AND m.is_active=1 AND p.status='active'`,
-    ).bind(buyer.tenantId,b.model).first<any>();
-    if(!model) return reply({error:"model_not_allowed"},403,cors);
-    const token=await decryptTenantSecret({ciphertext:model.token_ciphertext,nonce:model.token_nonce,tag:model.token_tag},env.PROVIDER_ENCRYPTION_ROOT,buyer.tenantId,model.provider_id,model.key_version);
-    const base=validateProviderBaseUrl(model.base_url, env.PROVIDER_HOST_ALLOWLIST);
-    if(!base) return reply({error:"provider_configuration_invalid"},503,cors);
+       WHERE m.tenant_id=?1 AND m.public_model_id=?2 AND m.is_active=1 AND p.status='active'`;
+    const model=requestedModelId
+      ? await env.DB.prepare(modelSql).bind(buyer.tenantId,requestedModelId).first<any>()
+      : await env.DB.prepare(`SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+          FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
+          WHERE m.tenant_id=?1 AND m.is_default=1 AND m.is_active=1 AND p.status='active' LIMIT 1`).bind(buyer.tenantId).first<any>();
+    if(!model) return reply({error:requestedModelId?"model_not_allowed":"default_model_not_configured"},requestedModelId?403:409,cors);
+
     const maxTokens=Math.max(1,Math.min(Number.isInteger(b.max_tokens)?Number(b.max_tokens):2048,4096));
-    let upstream:Response;
-    try {
-      upstream=await fetch(base+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify({model:model.upstream_model_id,messages:b.messages,stream:true,max_tokens:maxTokens}),redirect:"manual"});
-    } catch { return reply({error:"provider_unreachable"},502,cors); }
-    if(!upstream.ok||!upstream.body) return reply({error:"provider_error",status:upstream.status},502,cors);
-    return new Response(upstream.body,{status:200,headers:{"Content-Type":"text/event-stream; charset=utf-8","Cache-Control":"no-cache",...cors}});
+    const providerRequest=async(candidate:any):Promise<{response:Response|null;networkError:boolean}>=>{
+      const base=validateProviderBaseUrl(candidate.base_url);
+      if(!base) return {response:null,networkError:false};
+      let token:string;
+      try {
+        token=await decryptTenantSecret({ciphertext:candidate.token_ciphertext,nonce:candidate.token_nonce,tag:candidate.token_tag},env.PROVIDER_ENCRYPTION_ROOT!,buyer.tenantId,candidate.provider_id,candidate.key_version);
+      } catch {
+        return {response:null,networkError:false};
+      }
+      try {
+        const response=await fetch(base+"/chat/completions",{
+          method:"POST",
+          headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},
+          body:JSON.stringify({model:candidate.upstream_model_id,messages:b.messages,stream:true,max_tokens:maxTokens}),
+          redirect:"manual",
+          signal:AbortSignal.timeout(30000),
+        });
+        return {response,networkError:false};
+      } catch {
+        return {response:null,networkError:true};
+      }
+    };
+
+    const primary=await providerRequest(model);
+    const primaryResponse=primary.response;
+    const retryable=primary.networkError || !!primaryResponse && (primaryResponse.status===429 || primaryResponse.status>=500);
+    let activeResponse=primaryResponse;
+    let activeModelId=model.public_model_id;
+    let fallbackFrom:string|null=null;
+    let failureStatus=primaryResponse?.status??502;
+    if(retryable){
+      const fallback=await env.DB.prepare(
+        `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+         FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
+         WHERE m.tenant_id=?1 AND m.is_fallback=1 AND m.is_active=1 AND p.status='active' AND m.public_model_id<>?2 LIMIT 1`,
+      ).bind(buyer.tenantId,model.public_model_id).first<any>();
+      if(fallback){
+        const fallbackResult=await providerRequest(fallback);
+        if(fallbackResult.response?.ok&&fallbackResult.response.body){
+          activeResponse=fallbackResult.response;
+          activeModelId=fallback.public_model_id;
+          fallbackFrom=model.public_model_id;
+        }else if(fallbackResult.response){
+          failureStatus=fallbackResult.response.status;
+        }
+      }
+    }
+    if(!activeResponse?.ok||!activeResponse.body) return reply({error:retryable?"provider_unavailable":"provider_error",status:failureStatus},502,cors);
+    const responseHeaders:Record<string,string>={
+      "Content-Type":"text/event-stream; charset=utf-8",
+      "Cache-Control":"no-cache",
+      "X-Xiao-Active-Model":activeModelId,
+      ...cors,
+    };
+    if(fallbackFrom) responseHeaders["X-Xiao-Fallback-From"]=fallbackFrom;
+    return new Response(activeResponse.body,{status:200,headers:responseHeaders});
   }
 
   return null;

@@ -98,6 +98,46 @@ class EncryptedSessionStore(context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Encrypts a generated Admin voucher code for local Room history.
+     *
+     * The voucher ID is authenticated as AES-GCM additional data so ciphertext
+     * copied to another history row cannot be decrypted under a different ID.
+     * The raw code is never returned to the persistence layer.
+     */
+    fun encryptAdminVoucherCode(voucherId: String, voucherCode: String): String? {
+        if (voucherId.isBlank() || voucherId.length > 128 || voucherCode.isBlank() || voucherCode.length > 128) {
+            return null
+        }
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            cipher.updateAAD(("xiao-admin-voucher:" + voucherId).toByteArray(Charsets.UTF_8))
+            val encrypted = cipher.doFinal(voucherCode.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+            val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+            "v1:$ivB64:$dataB64"
+        }.getOrNull()
+    }
+
+    /**
+     * Decrypts an Admin voucher history code only for an authenticated local Admin view.
+     * The caller must gate this method behind the currently active Admin session.
+     */
+    fun decryptAdminVoucherCode(voucherId: String, encryptedPayload: String?): String? {
+        if (voucherId.isBlank() || encryptedPayload.isNullOrBlank()) return null
+        return runCatching {
+            val parts = encryptedPayload.split(":")
+            if (parts.size != 3 || parts[0] != "v1") return null
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val data = Base64.decode(parts[2], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            cipher.updateAAD(("xiao-admin-voucher:" + voucherId).toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
     private fun readSnapshot(): SessionSnapshot {
         val expRaw = prefs.getLong(K_EXPIRES_UTC, -1L)
         return SessionSnapshot(

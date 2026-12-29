@@ -4,10 +4,7 @@ compatibility_date = "2026-01-15"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-DEFAULT_MODEL = "zr/qwen3-coder-30b"
-FALLBACK_MODEL = "zr/deepseek-v4.1-flash"
 ALLOWED_ORIGIN = "https://staging.invalid"
-PROVIDER_HOST_ALLOWLIST = "api.zephrouter.com"
 
 [[d1_databases]]
 binding = "DB"

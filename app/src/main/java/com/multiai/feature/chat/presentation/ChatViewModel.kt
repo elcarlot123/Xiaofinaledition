@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.common.time.ServerClock
+import com.multiai.core.database.dao.AdminVoucherHistoryDao
 import com.multiai.core.database.dao.ChatDao
+import com.multiai.core.database.entity.AdminVoucherHistoryEntity
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
@@ -13,6 +15,7 @@ import com.multiai.core.network.api.VoucherApiService
 import com.multiai.core.network.client.RelaySseClient
 import com.multiai.core.network.model.ActivateVoucherRequest
 import com.multiai.core.network.model.CreateAdminVoucherRequest
+import com.multiai.core.network.model.CreateAdminVoucherResponse
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.network.model.AdminVerifyRequest
 import com.multiai.core.network.model.MigrateDeviceRequest
@@ -68,6 +71,7 @@ class ChatViewModel(
     private val relaySseClient: RelaySseClient,
     private val voucherApiService: VoucherApiService,
     val voucherPackageRepository: com.multiai.feature.voucher.domain.repository.VoucherPackageRepository,
+    private val adminVoucherHistoryDao: AdminVoucherHistoryDao,
 ) : ViewModel() {
 
     private val _searchQuery = MutableStateFlow("")
@@ -113,6 +117,14 @@ class ChatViewModel(
 
     private val _adminVoucherCreationState = MutableStateFlow(AdminVoucherCreationState())
     val adminVoucherCreationState: StateFlow<AdminVoucherCreationState> = _adminVoucherCreationState.asStateFlow()
+
+    val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
+        adminVoucherHistoryDao.observeHistory()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _revealedVoucherCodes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val revealedVoucherCodes: StateFlow<Map<String, String>> = _revealedVoucherCodes.asStateFlow()
+
     private var pendingAdminVoucherRequest: PendingAdminVoucherRequest? = null
 
     val allAdminPackages: StateFlow<List<com.multiai.core.database.entity.VoucherPackageEntity>> =
@@ -354,11 +366,16 @@ class ChatViewModel(
     }
 
     private fun clearAdminVoucherCodeFromMemory() {
+        _revealedVoucherCodes.value = emptyMap()
         val current = _adminVoucherCreationState.value
         if (current.voucherCode != null) {
             _adminVoucherCreationState.value = current.copy(
                 voucherCode = null,
-                message = "Kode voucher dibersihkan dari memori. Kembali ke Admin Settings dan gunakan Pulihkan dengan kunci yang sama dalam 15 menit jika belum disalin.",
+                message = if (pendingAdminVoucherRequest == null) {
+                    "Kode voucher disembunyikan dari memori. Kode terenkripsi tetap tersedia di Riwayat Voucher Admin."
+                } else {
+                    "Kode voucher disembunyikan dari memori. Permintaan yang belum tersimpan masih dapat dipulihkan dalam jendela server 15 menit."
+                },
                 canRetry = pendingAdminVoucherRequest != null,
                 isPending = pendingAdminVoucherRequest != null,
             )
@@ -488,6 +505,7 @@ class ChatViewModel(
             _isAdminUnlocked.value = false
             _adminProofToken.value = null
             pendingAdminVoucherRequest = null
+            _revealedVoucherCodes.value = emptyMap()
             _adminVoucherCreationState.value = AdminVoucherCreationState()
             _destination.value = AppDestination.CHAT
             _toastMessage.value = when {
@@ -647,6 +665,60 @@ class ChatViewModel(
         )
     }
 
+    fun revealAdminVoucherCode(voucherId: String) {
+        if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
+        viewModelScope.launch {
+            val entry = adminVoucherHistoryDao.findByVoucherId(voucherId) ?: return@launch
+            val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
+            if (code.isNullOrBlank()) {
+                _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
+                return@launch
+            }
+            _revealedVoucherCodes.update { it + (voucherId to code) }
+        }
+    }
+
+    fun hideAdminVoucherCode(voucherId: String) {
+        _revealedVoucherCodes.update { it - voucherId }
+    }
+
+    fun deleteAdminVoucherHistoryEntry(voucherId: String) {
+        viewModelScope.launch {
+            adminVoucherHistoryDao.deleteLocalEntry(voucherId)
+            _revealedVoucherCodes.update { it - voucherId }
+            _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
+        }
+    }
+
+    private suspend fun persistAdminVoucherHistory(
+        response: CreateAdminVoucherResponse,
+        pending: PendingAdminVoucherRequest,
+    ): Boolean {
+        val code = response.voucherCode?.takeIf { it.isNotBlank() } ?: return false
+        val createdAt = response.createdAtUtcMs?.takeIf { it > 0L } ?: return false
+        val expiresAt = response.expiresAtUtcMs?.takeIf { it > createdAt } ?: return false
+        val selectedPackage = allAdminPackages.value.firstOrNull { it.id == pending.packageId }
+        val durationDays = response.durationDays?.takeIf { it in 1..3650 }
+            ?: selectedPackage?.durationDays?.takeIf { it in 1..3650 }
+            ?: return false
+        val voucherId = response.voucherId.takeIf { it.isNotBlank() } ?: return false
+        val encryptedCode = sessionStore.encryptAdminVoucherCode(voucherId, code) ?: return false
+        adminVoucherHistoryDao.upsert(
+            AdminVoucherHistoryEntity(
+                voucherId = voucherId,
+                username = response.username?.takeIf { it.isNotBlank() } ?: pending.username,
+                packageId = response.packageId?.takeIf { it.isNotBlank() } ?: pending.packageId,
+                packageName = response.packageName?.takeIf { it.isNotBlank() } ?: selectedPackage?.name ?: pending.packageId,
+                durationDays = durationDays,
+                voucherHint = response.voucherHint?.takeIf { it.isNotBlank() } ?: code.takeLast(4),
+                encryptedVoucherCode = encryptedCode,
+                createdAtUtcMs = createdAt,
+                expiresAtUtcMs = expiresAt,
+            ),
+        )
+        return true
+    }
+
     private fun submitAdminVoucherRequest(pending: PendingAdminVoucherRequest) {
         val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
         if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
@@ -678,6 +750,14 @@ class ChatViewModel(
                     request = CreateAdminVoucherRequest(username = pending.username, packageId = pending.packageId),
                 )
                 if (pendingAdminVoucherRequest != pending) return@launch
+                val historySaved = if (!response.recoveryExpired && !response.voucherCode.isNullOrBlank()) {
+                    runCatching { persistAdminVoucherHistory(response, pending) }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!historySaved && !response.recoveryExpired && !response.voucherCode.isNullOrBlank()) {
+                    _toastMessage.value = "Voucher dibuat tetapi riwayat lokal terenkripsi gagal disimpan. Salin kode sekarang."
+                }
                 if (response.recoveryExpired || response.voucherCode.isNullOrBlank()) {
                     pendingAdminVoucherRequest = null
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
@@ -686,17 +766,26 @@ class ChatViewModel(
                         voucherHint = response.voucherHint,
                         recoveryExpired = true,
                     )
-                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                } else if (!historySaved) {
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
-                        message = "Voucher berhasil dibuat ketika Admin Settings tidak terbuka. Kode tidak disimpan di memori; kembali ke Admin Settings dan tekan Pulihkan dengan kunci yang sama dalam 15 menit.",
+                        message = "Voucher berhasil dibuat tetapi riwayat terenkripsi gagal disimpan. Salin kode sekarang; jika terputus, pemulihan server hanya tersedia 15 menit.",
+                        voucherCode = response.voucherCode,
                         voucherId = response.voucherId,
                         voucherHint = response.voucherHint,
                         canRetry = true,
                         isPending = true,
                     )
-                } else {
+                } else if (_destination.value != AppDestination.ADMIN_SETTINGS || !_isAdminUnlocked.value) {
+                    pendingAdminVoucherRequest = null
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
-                        message = "Voucher berhasil dibuat. Salin dan simpan kode ini sekarang; kode hanya ditampilkan sementara di memori aplikasi.",
+                        message = "Voucher berhasil dibuat dan riwayat terenkripsi tersimpan. Buka kembali Admin Settings setelah verifikasi untuk menampilkan kode dari Riwayat Voucher Admin.",
+                        voucherId = response.voucherId,
+                        voucherHint = response.voucherHint,
+                    )
+                } else {
+                    pendingAdminVoucherRequest = null
+                    _adminVoucherCreationState.value = AdminVoucherCreationState(
+                        message = "Voucher berhasil dibuat dan disimpan terenkripsi di Riwayat Voucher Admin. Salin kode sekarang; tampilan kode saat ini hanya sementara.",
                         voucherCode = response.voucherCode,
                         voucherId = response.voucherId,
                         voucherHint = response.voucherHint,
@@ -1109,6 +1198,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         pendingAdminVoucherRequest = null
+        _revealedVoucherCodes.value = emptyMap()
         _adminVoucherCreationState.value = AdminVoucherCreationState()
         _adminProofToken.value = null
         super.onCleared()

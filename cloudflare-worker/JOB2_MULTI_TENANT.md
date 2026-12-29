@@ -13,10 +13,10 @@ Configure these values in the Cloudflare Worker environment. Never commit actual
 
 - `PROVIDER_ENCRYPTION_ROOT`: 32 random bytes as 64 hex characters.
 - `ADMIN_CREDENTIAL_ENCRYPTION_KEY`: a different 32 random bytes as 64 hex characters.
-- `PROVIDER_HOST_ALLOWLIST`: comma-separated exact hostnames approved by the Platform Owner, with no scheme, path, wildcard, or port. For example: `api.example.com,relay.example.net`.
-- Keep `ADMIN_HMAC_SECRET`, `SESSION_SIGNING_SECRET`, `VOUCHER_PEPPER`, and `VOUCHER_RECOVERY_KEY` independent.
+- Do not configure a single-provider `PROVIDER_HOST_ALLOWLIST` as the provider policy. Provider hosts are entered by each tenant Admin and are validated as public HTTPS origins at request time.
+- Keep `ADMIN_HMAC_SECRET`, `SESSION_SIGNING_SECRET`, `VOUCHER_PEPPER`, `VOUCHER_RECOVERY_KEY`, `PROVIDER_ENCRYPTION_ROOT`, and `ADMIN_CREDENTIAL_ENCRYPTION_KEY` independent.
 
-Both legacy `/v1/chat/stream` and tenant-routed provider calls validate the outbound base URL against `PROVIDER_HOST_ALLOWLIST` at request time and use manual redirect handling. The legacy `/v1/voucher/migrate` route consumes the migration code in the same D1 batch as voucher rebind and session issuance; a failed rebind cannot burn the code. Provider Base URLs must use HTTPS and their hostname must exactly match an entry in `PROVIDER_HOST_ALLOWLIST`. Private/local IP literals, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected. A hostname not on the Platform Owner allowlist cannot be used for provider CRUD, provider tests, or chat routing. Update the allowlist only after verifying the provider host out of band.
+Tenant provider Base URLs must use HTTPS on port 443, contain no URL credentials, and use a public DNS hostname (not an IP literal or reserved local/internal suffix). The Worker rejects unsafe names and every provider request uses manual redirect handling; Cloudflare Workers' outbound network must also reject DNS resolutions to private, loopback, and link-local addresses. Keep the live DNS-rebinding test in the staging acceptance suite. Do not add an allowlist that limits all tenants to ZephRouter or another single provider. The legacy `/v1/chat/stream` path is compatibility-only; JOB 5 must move Android chat to the authenticated tenant `/v2/chat/completions` contract before the legacy global provider path can be retired. The legacy `/v1/voucher/migrate` route consumes its migration code in the same D1 batch as voucher rebind and session issuance; a failed rebind cannot burn the code.
 
 ## Implemented /v2 endpoint groups
 - Platform tenant provisioning: `GET/POST /v2/platform/tenants`, Seller Admin provisioning: `POST /v2/platform/tenants/:tenantId/admins`.
@@ -36,6 +36,7 @@ Apply in order to a backed-up staging database:
 4. `migrations/0005_tenant_immutability_and_package_safety.sql`.
 5. `migrations/0006_tenant_scoped_package_ids.sql` (rebuilds `voucher_packages` with `PRIMARY KEY (tenant_id,id)`).
 6. `migrations/0007_tenant_integrity_and_idempotency.sql` (makes idempotency keys tenant-local and closes missing tenant-reference integrity gaps).
+7. `migrations/0008_tenant_model_fallback.sql` (adds optional tenant-scoped fallback model selection and DB constraints).
 
 Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
 
@@ -45,6 +46,8 @@ From the repository root:
 - `npx tsx --test cloudflare-worker/test/crypto_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs`
+- `npx tsx --test cloudflare-worker/test/provider_discovery_contract.test.mjs`
+- `npx tsx --test cloudflare-worker/test/tenant_model_selection_contract.test.mjs`
 - `npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types cloudflare-worker/src/index.ts cloudflare-worker/src/tenant.ts cloudflare-worker/src/crypto.ts`
 - `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-check --config cloudflare-worker/wrangler.toml`
 

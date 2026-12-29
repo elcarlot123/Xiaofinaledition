@@ -20,9 +20,6 @@ export interface Env {
   VOUCHER_RECOVERY_KEY?: string;
   PROVIDER_ENCRYPTION_ROOT?: string;
   ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
-  PROVIDER_HOST_ALLOWLIST?: string;
-  DEFAULT_MODEL: string;
-  FALLBACK_MODEL: string;
   ALLOWED_ORIGIN?: string;
 }
 
@@ -220,13 +217,12 @@ async function callUpstreamStream(
   maxTokens: number,
   env: Env,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
-  const baseUrl = validateProviderBaseUrl(
-    env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1",
-    env.PROVIDER_HOST_ALLOWLIST,
-  );
-  if (!baseUrl) return { ok: false, status: 503, body: null, provider: "openai" };
-  const apiKey = env.ZEPHROUTER_API_KEY || "";
-  const targetModel = model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
+  const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL);
+  const apiKey = (env.ZEPHROUTER_API_KEY ?? "").trim();
+  const targetModel = model.trim();
+  if (!baseUrl || !apiKey || !targetModel) {
+    return { ok: false, status: 503, body: null, provider: "openai" };
+  }
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
@@ -793,23 +789,19 @@ export default {
         } catch {
           return json({ error: "provider_decryption_failed" }, 503, cors);
         }
-      } else if (!env.ZEPHROUTER_API_KEY) {
-        return json({ error: "ZephRouter API key is not configured" }, 503, cors);
+      } else {
+        // Do not silently route to a global/default ZephRouter credential.
+        // Legacy streaming is available only after an explicit legacy-provider import.
+        return json({ error: "provider_not_configured" }, 503, cors);
       }
 
-      const requestedModel = body.model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
-      const fallbackModel = env.FALLBACK_MODEL || "zr/deepseek-v4.1-flash";
+      const requestedModel = typeof body.model === "string" ? body.model.trim() : "";
+      if (!requestedModel || requestedModel.length > 160) return json({ error: "model_required" }, 400, cors);
       const maxTokens = Math.min(body.max_tokens ?? (body.compact_mode ? 512 : 2048), 4096);
 
       let activeModel = requestedModel;
-      let fallbackFrom: string | null = null;
-      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, relayEnv);
-
-      if ((!upstream.ok || !upstream.body) && (upstream.status === 429 || upstream.status >= 500) && fallbackModel !== requestedModel) {
-        fallbackFrom = requestedModel;
-        activeModel = fallbackModel;
-        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, relayEnv);
-      }
+      const fallbackFrom: string | null = null;
+      const upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, relayEnv);
 
       if (!upstream.ok || !upstream.body) {
         return json({ error: `Upstream relay status ${upstream.status}` }, upstream.status === 429 ? 429 : 502, cors);
