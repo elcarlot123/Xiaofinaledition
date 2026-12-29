@@ -104,8 +104,43 @@ object DatabaseMigrations {
      */
     val MIGRATION_4_5: Migration = object : Migration(4, 5) {
         override fun migrate(db: SupportSQLiteDatabase) {
+            // Rebuild the table to make tenant_id part of the primary key.
+            // This prevents a colliding voucher ID from one tenant replacing another tenant's row.
             db.execSQL(
-                "ALTER TABLE `admin_voucher_history` ADD COLUMN `tenant_id` TEXT NOT NULL DEFAULT 'seller_001'",
+                """
+                CREATE TABLE `admin_voucher_history_new` (
+                    `voucher_id` TEXT NOT NULL,
+                    `username` TEXT NOT NULL,
+                    `package_id` TEXT NOT NULL,
+                    `package_name` TEXT NOT NULL,
+                    `duration_days` INTEGER NOT NULL,
+                    `voucher_hint` TEXT NOT NULL,
+                    `encrypted_voucher_code` TEXT NOT NULL,
+                    `created_at_utc_ms` INTEGER NOT NULL,
+                    `expires_at_utc_ms` INTEGER NOT NULL,
+                    `tenant_id` TEXT NOT NULL DEFAULT 'seller_001',
+                    PRIMARY KEY(`tenant_id`, `voucher_id`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                INSERT INTO `admin_voucher_history_new` (
+                    `voucher_id`, `username`, `package_id`, `package_name`,
+                    `duration_days`, `voucher_hint`, `encrypted_voucher_code`,
+                    `created_at_utc_ms`, `expires_at_utc_ms`, `tenant_id`
+                )
+                SELECT
+                    `voucher_id`, `username`, `package_id`, `package_name`,
+                    `duration_days`, `voucher_hint`, `encrypted_voucher_code`,
+                    `created_at_utc_ms`, `expires_at_utc_ms`, `tenant_id`
+                FROM `admin_voucher_history`
+                """.trimIndent(),
+            )
+            db.execSQL("DROP TABLE `admin_voucher_history`")
+            db.execSQL("ALTER TABLE `admin_voucher_history_new` RENAME TO `admin_voucher_history`")
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_admin_voucher_history_created_at_utc_ms` ON `admin_voucher_history` (`created_at_utc_ms`)",
             )
             db.execSQL(
                 "CREATE INDEX IF NOT EXISTS `index_admin_voucher_history_tenant_id_created_at_utc_ms` ON `admin_voucher_history` (`tenant_id`, `created_at_utc_ms`)",
