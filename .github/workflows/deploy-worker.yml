@@ -24,7 +24,7 @@ jobs:
 
       - name: Require explicit production confirmation
         env:
-          CONFIRM_PRODUCTION_DEPLOY: \${{ inputs.confirm_production_deploy }}
+          CONFIRM_PRODUCTION_DEPLOY: ${{ inputs.confirm_production_deploy }}
         shell: bash
         run: |
           set -euo pipefail
@@ -44,7 +44,7 @@ jobs:
       - name: Deploy Worker via Wrangler
         uses: cloudflare/wrangler-action@v3
         with:
-          apiToken: \${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: \${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: cloudflare-worker
           command: deploy
