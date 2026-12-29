@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -80,7 +79,6 @@ import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.common.time.ServerClock
 import com.multiai.core.database.entity.MessageEntity
-import com.multiai.core.database.entity.PromptPresetEntity
 import com.multiai.core.database.entity.ThreadEntity
 import com.multiai.core.designsystem.components.CapsuleComposer
 import com.multiai.feature.chat.attachments.ChatAttachment
@@ -103,7 +101,6 @@ fun ChatScreen(
     activeThreadId: String?,
     messages: List<MessageEntity>,
     pinnedMessages: List<MessageEntity>,
-    presets: List<PromptPresetEntity>,
     searchQuery: String,
     composerText: String,
     streamingMessageId: String?,
@@ -655,11 +652,9 @@ fun ChatScreen(
                     }
 
                     if (messages.isEmpty()) {
-                        EmptyCanvasHero(
+                        WelcomeScreen(
                             selectedModel = session.selectedModelId,
                             relayLive = relayLive,
-                            presets = presets.take(3),
-                            onSelectPreset = { onComposerChange(it.prompt) },
                             modifier = Modifier.weight(1f),
                         )
                     } else {
@@ -694,104 +689,6 @@ fun ChatScreen(
     }
 
 }
-
-@Composable
-private fun EmptyCanvasHero(
-    selectedModel: String,
-    relayLive: Boolean,
-    presets: List<PromptPresetEntity>,
-    onSelectPreset: (PromptPresetEntity) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.xiao_ic_foreground)
-    } else {
-        null
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        AsyncImage(
-            model = R.drawable.xiao_ic_foreground,
-            contentDescription = stringResource(R.string.app_name),
-            placeholder = previewPainter,
-            error = previewPainter,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(20.dp),
-                ),
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "肖 Api Pro",
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = if (relayLive) {
-                "Relay connected • Routing via $selectedModel"
-            } else {
-                "Zero provider keys in APK • Ready to link HTTPS relay"
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(22.dp))
-        Column(
-            modifier = Modifier.widthIn(max = 420.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            presets.forEach { preset ->
-                Surface(
-                    onClick = { onSelectPreset(preset) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
-                            shape = RoundedCornerShape(14.dp),
-                        )
-                        .testTag("hero_preset_${preset.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = preset.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = preset.prompt,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 
 @Composable
 private fun VoucherGatedComposer(
