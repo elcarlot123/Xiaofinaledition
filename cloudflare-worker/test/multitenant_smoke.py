@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Offline SQLite/D1-compatible multi-tenant migration and isolation smoke tests."""
+from pathlib import Path
+import sqlite3
+
+ROOT = Path(__file__).resolve().parents[1]
+SCHEMA = ROOT / "schema.sql"
+MIGRATION = ROOT / "migrations" / "0003_multi_tenant.sql"
+
+
+def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
+    try:
+        db.execute(sql, args)
+    except sqlite3.IntegrityError:
+        return
+    raise AssertionError("Expected tenant isolation constraint to reject cross-tenant row")
+
+
+def run() -> None:
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript(SCHEMA.read_text(encoding="utf-8"))
+
+    # Simulate existing production-shaped legacy records before the additive migration.
+    now = 1_800_000_000_000
+    db.execute(
+        "INSERT INTO voucher_packages(id,name,duration_days,price_idr,is_active) VALUES('legacy-pkg','Legacy',30,10000,1)"
+    )
+    db.execute(
+        """INSERT INTO vouchers
+        (id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+        VALUES('legacy-voucher','legacy-user','legacy-hash',?,0,?,'legacy-pkg')""",
+        (now + 30 * 86_400_000, now),
+    )
+    db.execute(
+        """INSERT INTO sessions
+        (session_hash,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms)
+        VALUES('legacy-session','legacy-voucher','a'*64,?,0,?)""",
+        (now + 30 * 86_400_000, now),
+    )
+    db.executescript(MIGRATION.read_text(encoding="utf-8"))
+
+    # Legacy data is mapped to the first seller without changing its identifiers or expiry.
+    assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
+    assert db.execute("SELECT tenant_id FROM sessions WHERE session_hash='legacy-session'").fetchone()[0] == "seller_001"
+    assert db.execute("SELECT tenant_id FROM voucher_packages WHERE id='legacy-pkg'").fetchone()[0] == "seller_001"
+    assert db.execute("SELECT expires_at_utc_ms FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == now + 30 * 86_400_000
+
+    db.execute(
+        "INSERT INTO tenants(tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms) VALUES('seller_002','seller-two','Seller Two','active',?,?)",
+        (now, now),
+    )
+    db.execute(
+        "INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('seller2-pkg','seller_002','Seller 2',7,5000,1)"
+    )
+
+    # Cross-tenant package reference must be rejected even though both rows exist.
+    expect_integrity_error(
+        db,
+        """INSERT INTO vouchers(id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('cross-voucher','seller_002','u2','cross-hash',?,0,?,'legacy-pkg')""",
+        (now + 100000, now),
+    )
+    # Cross-tenant session-to-voucher reference must be rejected.
+    expect_integrity_error(
+        db,
+        """INSERT INTO sessions(session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('cross-session','seller_002','legacy-voucher',?, ?,0,?)""",
+        ("b" * 64, now + 100000, now),
+    )
+    # Idempotency records cannot refer to another seller's package.
+    expect_integrity_error(
+        db,
+        """INSERT INTO voucher_idempotency
+           (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,created_at_utc_ms,ciphertext_expires_at_utc_ms)
+           VALUES('cross-idem','seller_002','h','completed','v','hint','legacy-pkg',201,?,?)""",
+        (now, now + 900000),
+    )
+
+    # Provider/model composite FK blocks a model from pointing at another tenant's provider.
+    db.execute(
+        """INSERT INTO tenant_providers
+        (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms)
+        VALUES('provider-1','seller_001','ZephRouter','https://api.zephrouter.com/v1','cipher','nonce','tag',1,'{}','active',?,?)""",
+        (now, now),
+    )
+    expect_integrity_error(
+        db,
+        """INSERT INTO tenant_models
+        (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms)
+        VALUES('seller_002','public-model','provider-1','upstream','Model',0,1,0,?,?)""",
+        (now, now),
+    )
+
+    # Memberships and credential rows are tenant-scoped.
+    db.execute("INSERT INTO admin_identities(admin_id,username,status,created_at_utc_ms,updated_at_utc_ms) VALUES('admin-1','seller-admin','active',?,?)", (now, now))
+    db.execute("INSERT INTO tenant_admins(tenant_id,admin_id,role,status,created_at_utc_ms) VALUES('seller_002','admin-1','admin','active',?)", (now,))
+    db.execute(
+        """INSERT INTO tenant_admin_credentials(tenant_id,admin_id,credential_ciphertext,credential_nonce,credential_tag,key_version,updated_at_utc_ms)
+           VALUES('seller_002','admin-1','cipher','nonce','tag',1,?)""",
+        (now,),
+    )
+    assert db.execute("SELECT count(*) FROM tenant_admin_credentials WHERE tenant_id='seller_001'").fetchone()[0] == 0
+
+    # Disabled tenant is represented explicitly and can be denied by the Worker resolver.
+    db.execute("UPDATE tenants SET status='disabled' WHERE tenant_id='seller_002'")
+    assert db.execute("SELECT status FROM tenants WHERE tenant_id='seller_002'").fetchone()[0] == "disabled"
+
+    print("PASS: legacy mapping, tenant/package isolation, session isolation, provider/model isolation, admin credential scoping.")
+    db.close()
+
+
+if __name__ == "__main__":
+    run()

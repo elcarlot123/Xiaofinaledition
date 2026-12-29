@@ -127,3 +127,113 @@ export async function decryptRecoveryPayload(
   );
   return recoveryDecoder.decode(plaintext);
 }
+
+
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+}
+
+async function deriveProviderKey(rootHex: string, tenantId: string, providerId: string): Promise<CryptoKey> {
+  const root = await crypto.subtle.importKey("raw", hexToBytes(rootHex), "HKDF", false, ["deriveKey"]);
+  const salt = enc.encode("xiao-provider-salt:v1:" + tenantId);
+  const info = enc.encode("xiao/provider-api-token/v1/" + tenantId + "/" + providerId);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt, info },
+    root,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+export interface AesGcmEnvelope {
+  ciphertext: string;
+  nonce: string;
+  tag: string;
+}
+
+/** Encrypts a provider API token with a tenant/provider scoped HKDF-derived AES-256-GCM key. */
+export async function encryptTenantSecret(
+  plaintext: string,
+  rootHex: string,
+  tenantId: string,
+  providerId: string,
+  keyVersion = 1,
+): Promise<AesGcmEnvelope> {
+  if (!tenantId || !providerId || !plaintext) throw new Error("Missing provider encryption input.");
+  const key = await deriveProviderKey(rootHex, tenantId, providerId);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const aad = enc.encode("xiao-provider-token:v1:" + tenantId + ":" + providerId + ":" + keyVersion);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    key,
+    enc.encode(plaintext),
+  ));
+  const split = sealed.length - 16;
+  return {
+    ciphertext: bytesToBase64(sealed.slice(0, split)),
+    nonce: bytesToBase64(nonce),
+    tag: bytesToBase64(sealed.slice(split)),
+  };
+}
+
+export async function decryptTenantSecret(
+  envelope: AesGcmEnvelope,
+  rootHex: string,
+  tenantId: string,
+  providerId: string,
+  keyVersion = 1,
+): Promise<string> {
+  const key = await deriveProviderKey(rootHex, tenantId, providerId);
+  const aad = enc.encode("xiao-provider-token:v1:" + tenantId + ":" + providerId + ":" + keyVersion);
+  const sealed = new Uint8Array([
+    ...decodeBase64(envelope.ciphertext),
+    ...decodeBase64(envelope.tag),
+  ]);
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: decodeBase64(envelope.nonce), additionalData: aad, tagLength: 128 },
+    key,
+    sealed,
+  );
+  return new TextDecoder().decode(plain);
+}
+
+/** Dedicated-key AES-256-GCM envelope for per-tenant Admin HMAC credentials. */
+export async function encryptAdminCredential(
+  plaintext: string,
+  keyHex: string,
+  tenantId: string,
+  adminId: string,
+): Promise<AesGcmEnvelope> {
+  const key = await crypto.subtle.importKey("raw", hexToBytes(keyHex), { name: "AES-GCM" }, false, ["encrypt"]);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const aad = enc.encode("xiao-admin-credential:v1:" + tenantId + ":" + adminId);
+  const sealed = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: nonce, additionalData: aad, tagLength: 128 },
+    key,
+    enc.encode(plaintext),
+  ));
+  return {
+    ciphertext: bytesToBase64(sealed.slice(0, -16)),
+    nonce: bytesToBase64(nonce),
+    tag: bytesToBase64(sealed.slice(-16)),
+  };
+}
+
+export async function decryptAdminCredential(
+  envelope: AesGcmEnvelope,
+  keyHex: string,
+  tenantId: string,
+  adminId: string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", hexToBytes(keyHex), { name: "AES-GCM" }, false, ["decrypt"]);
+  const aad = enc.encode("xiao-admin-credential:v1:" + tenantId + ":" + adminId);
+  const sealed = new Uint8Array([...decodeBase64(envelope.ciphertext), ...decodeBase64(envelope.tag)]);
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: decodeBase64(envelope.nonce), additionalData: aad, tagLength: 128 },
+    key,
+    sealed,
+  );
+  return new TextDecoder().decode(plain);
+}
