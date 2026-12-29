@@ -74,23 +74,68 @@ function reply(body: unknown, status = 200, headers: Record<string, string> = {}
 async function bodyJson<T>(req: Request): Promise<T | null> {
   try { return await req.json<T>(); } catch { return null; }
 }
-export function validateProviderBaseUrl(value: unknown, allowlistRaw?: string): string | null {
-  if (typeof value !== "string" || value.length > 300 || typeof allowlistRaw !== "string") return null;
+/**
+ * Validate a tenant-admin supplied public provider URL.
+ *
+ * Provider hosts are configured per tenant; they are not restricted to a
+ * platform-wide ZephRouter hostname allowlist. Literal IPs and reserved
+ * local/internal DNS suffixes are rejected here. Cloudflare Workers' egress
+ * network rejects DNS resolutions to private/loopback/link-local addresses,
+ * and every provider fetch must use redirect:"manual" so a public provider
+ * cannot redirect the request to an internal target.
+ */
+export function validateProviderBaseUrl(value: unknown, _legacyAllowlistRaw?: string): string | null {
+  if (typeof value !== "string" || value.length > 300) return null;
   try {
     const u = new URL(value);
     const host = u.hostname.toLowerCase().replace(/\.$/, "");
-    const allowedHosts = allowlistRaw.split(",").map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
-    if (!allowedHosts.includes(host)) return null;
+    const validHostname = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))+$/;
+    const reservedSuffixes = [
+      ".localhost", ".local", ".internal", ".test", ".invalid", ".example",
+      ".home", ".lan", ".corp", ".intranet", ".onion", ".arpa", ".localdomain",
+    ];
     if (u.protocol !== "https:" || u.username || u.password || (u.port && u.port !== "443")) return null;
-    if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-        host.endsWith(".internal") || host.endsWith(".test") || host.endsWith(".invalid") ||
-        host === "metadata.google.internal" || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
-    if (host === "0.0.0.0" || host === "127.0.0.1" || host === "169.254.169.254" ||
-        /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host)) return null;
+    if (!host || host.length > 253 || !validHostname.test(host) || /^[0-9.]+$/.test(host) || host.includes(":")) return null;
+    if (reservedSuffixes.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix))) return null;
+    if (host === "metadata.google.internal") return null;
     u.hash = "";
     u.search = "";
     return u.toString().replace(/\/$/, "");
   } catch { return null; }
+}
+
+async function readJsonResponseLimited(response: Response, maxBytes = 1_048_576): Promise<unknown | null> {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    try { reader.releaseLock(); } catch { /* stream already cancelled */ }
+  }
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch {
+    return null;
+  }
 }
 async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean> {
   const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
@@ -282,7 +327,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    const baseUrl = validateProviderBaseUrl(b?.base_url);
     const token = (b?.api_token ?? "").trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
@@ -309,16 +354,21 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!current) return reply({error:"provider_not_found"},404,cors);
     const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
     const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url, env.PROVIDER_HOST_ALLOWLIST);
-    const token = (b?.api_token ?? "").trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
+    const baseUrl = validateProviderBaseUrl(b?.base_url);
+    const token = typeof b?.api_token === "string" ? b.api_token.trim() : "";
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || (token.length > 0 && (token.length < 8 || token.length > 4096))) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
     let metadataJson: string;
     try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
     catch { return reply({error:"invalid_provider_metadata"},400,cors); }
-    const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
-    await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
-      .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    if (token) {
+      const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);
+      await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=1,metadata_json=?6,status='active',updated_at_utc_ms=?7 WHERE tenant_id=?8 AND provider_id=?9")
+        .bind(name,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,metadataJson,now,tenantId,providerId).run();
+    } else {
+      await env.DB.prepare("UPDATE tenant_providers SET provider_name=?1,base_url=?2,metadata_json=?3,status='active',updated_at_utc_ms=?4 WHERE tenant_id=?5 AND provider_id=?6")
+        .bind(name,baseUrl,metadataJson,now,tenantId,providerId).run();
+    }
     await auditTenant(env,tenantId,"PROVIDER_UPDATED","Provider " + name + " updated");
     return reply({provider:{provider_id:providerId,provider_name:name,base_url:baseUrl,status:"active"},token_stored:true},200,cors);
   }
@@ -341,13 +391,68 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
     if (!p) return reply({error:"provider_not_found"},404,cors);
-    const safeBaseUrl = validateProviderBaseUrl(p.base_url, env.PROVIDER_HOST_ALLOWLIST);
-    if (!safeBaseUrl) return reply({error:"provider_host_not_allowlisted"},503,cors);
+    const safeBaseUrl = validateProviderBaseUrl(p.base_url);
+    if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
     const token = await decryptTenantSecret({ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version);
     try {
-      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token},redirect:"manual"});
+      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token,Accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(10000)});
+      if (response.status >= 300 && response.status < 400) return reply({reachable:false,error:"provider_redirect_blocked"},502,cors);
       return reply({reachable:response.ok,status:response.status},200,cors);
     } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
+  }
+
+  const providerDiscover = path.match(/^\\/v2\\/admin\\/tenants\\/([^/]+)\\/providers\\/([^/]+)\\/discover-models$/);
+  if (providerDiscover && req.method === "POST") {
+    const [,tenantId,providerId] = providerDiscover;
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
+    if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
+    const provider = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
+      .bind(tenantId,providerId).first<any>();
+    if (!provider) return reply({error:"provider_not_found"},404,cors);
+    const safeBaseUrl = validateProviderBaseUrl(provider.base_url);
+    if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
+    let token: string;
+    try {
+      token = await decryptTenantSecret(
+        {ciphertext:provider.token_ciphertext,nonce:provider.token_nonce,tag:provider.token_tag},
+        env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,provider.key_version,
+      );
+    } catch {
+      return reply({error:"provider_credential_unavailable"},503,cors);
+    }
+    try {
+      const response = await fetch(safeBaseUrl + "/models",{
+        method:"GET",
+        headers:{Authorization:"Bearer " + token,Accept:"application/json"},
+        redirect:"manual",
+        signal:AbortSignal.timeout(10000),
+      });
+      if (response.status >= 300 && response.status < 400) return reply({error:"provider_redirect_blocked"},502,cors);
+      if (!response.ok) return reply({error:"provider_model_discovery_failed",provider_status:response.status},502,cors);
+      const payload = await readJsonResponseLimited(response);
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) return reply({error:"provider_model_catalog_invalid"},502,cors);
+      const record = payload as Record<string,unknown>;
+      const rawModels = Array.isArray(record.data) ? record.data : Array.isArray(record.models) ? record.models : null;
+      if (!rawModels) return reply({error:"provider_model_catalog_invalid"},502,cors);
+      const unique = new Map<string,{upstream_model_id:string;display_name:string}>();
+      for (const item of rawModels) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const model = item as Record<string,unknown>;
+        const modelId = typeof model.id === "string" ? model.id.trim() : "";
+        if (!/^[\\x21-\\x7e]{1,160}$/.test(modelId) || unique.has(modelId)) continue;
+        const displayCandidate = typeof model.name === "string" ? model.name :
+          typeof model.display_name === "string" ? model.display_name : modelId;
+        const displayName = displayCandidate.trim().slice(0,80) || modelId;
+        unique.set(modelId,{upstream_model_id:modelId,display_name:displayName});
+        if (unique.size >= 100) break;
+      }
+      if (unique.size === 0) return reply({error:"provider_model_catalog_empty"},502,cors);
+      return reply({provider_id:providerId,models:[...unique.values()],total_available:rawModels.length,truncated:rawModels.length>unique.size},200,cors);
+    } catch {
+      return reply({error:"provider_model_discovery_failed"},502,cors);
+    }
   }
 
   const models = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/models$/);
@@ -636,7 +741,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     ).bind(buyer.tenantId,b.model).first<any>();
     if(!model) return reply({error:"model_not_allowed"},403,cors);
     const token=await decryptTenantSecret({ciphertext:model.token_ciphertext,nonce:model.token_nonce,tag:model.token_tag},env.PROVIDER_ENCRYPTION_ROOT,buyer.tenantId,model.provider_id,model.key_version);
-    const base=validateProviderBaseUrl(model.base_url, env.PROVIDER_HOST_ALLOWLIST);
+    const base=validateProviderBaseUrl(model.base_url);
     if(!base) return reply({error:"provider_configuration_invalid"},503,cors);
     const maxTokens=Math.max(1,Math.min(Number.isInteger(b.max_tokens)?Number(b.max_tokens):2048,4096));
     let upstream:Response;
