@@ -19,10 +19,8 @@ export interface TenantEnv {
   VOUCHER_RECOVERY_KEY?: string;
   PROVIDER_ENCRYPTION_ROOT?: string;
   ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
-  PROVIDER_HOST_ALLOWLIST?: string;
   ZEPHROUTER_API_KEY?: string;
   ZEPHROUTER_BASE_URL?: string;
-  DEFAULT_MODEL?: string;
 }
 
 const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
@@ -206,8 +204,8 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
 
   if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
     if (!(await platformAuthorized(req, env))) return reply({error:"platform_admin_required"},401,cors);
-    if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY) return reply({error:"legacy_provider_secrets_missing"},503,cors);
-    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1", env.PROVIDER_HOST_ALLOWLIST);
+    if (!env.PROVIDER_ENCRYPTION_ROOT || !env.ZEPHROUTER_API_KEY || !env.ZEPHROUTER_BASE_URL) return reply({error:"legacy_provider_secrets_missing"},503,cors);
+    const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL);
     if (!baseUrl) return reply({error:"legacy_provider_url_invalid"},400,cors);
     const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(LEGACY_TENANT).first();
     if (!tenant) return reply({error:"legacy_tenant_missing"},409,cors);
