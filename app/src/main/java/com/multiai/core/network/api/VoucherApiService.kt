@@ -37,6 +37,7 @@ import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
 import com.multiai.core.network.model.TenantVoucherPackagesMutationResponse
 import com.multiai.core.network.model.TenantVouchersResponse
 import com.multiai.core.network.model.TenantVoucherRefreshResponse
+import com.multiai.core.network.model.TenantClientVoucherPackagesResponse
 
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -204,6 +205,11 @@ interface VoucherApiService {
         @Url endpointUrl: String,
         @Body request: MigrateDeviceRequest,
     ): ActivateVoucherResponse
+
+    @GET
+    suspend fun getTenantBuyerVoucherPackages(
+        @Url endpointUrl: String,
+    ): TenantClientVoucherPackagesResponse
 
     @GET
     suspend fun getVoucherPackages(
