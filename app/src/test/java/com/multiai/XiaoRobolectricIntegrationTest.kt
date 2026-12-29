@@ -833,6 +833,98 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
+    fun `Room v4 to v5 migration assigns legacy tenant and supports duplicate voucher ids across tenants`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "admin-voucher-history-v4-migration-test.db"
+        context.deleteDatabase(databaseName)
+
+        val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(databaseName)
+                .callback(
+                    object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(4) {
+                        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE `admin_voucher_history` (
+                                    `voucher_id` TEXT NOT NULL,
+                                    `username` TEXT NOT NULL,
+                                    `package_id` TEXT NOT NULL,
+                                    `package_name` TEXT NOT NULL,
+                                    `duration_days` INTEGER NOT NULL,
+                                    `voucher_hint` TEXT NOT NULL,
+                                    `encrypted_voucher_code` TEXT NOT NULL,
+                                    `created_at_utc_ms` INTEGER NOT NULL,
+                                    `expires_at_utc_ms` INTEGER NOT NULL,
+                                    PRIMARY KEY(`voucher_id`)
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                INSERT INTO `admin_voucher_history` VALUES (
+                                    'voucher-shared', 'legacy-buyer', 'pkg-old', 'Legacy package',
+                                    30, '9876', 'ciphertext-v4', 1800000000000, 1802592000000
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(
+                            db: androidx.sqlite.db.SupportSQLiteDatabase,
+                            oldVersion: Int,
+                            newVersion: Int,
+                        ) = Unit
+                    },
+                )
+                .build(),
+        )
+
+        try {
+            val db = helper.writableDatabase
+            com.multiai.core.database.migration.DatabaseMigrations.MIGRATION_4_5.migrate(db)
+
+            db.query(
+                "SELECT tenant_id, encrypted_voucher_code FROM admin_voucher_history WHERE voucher_id = ?",
+                arrayOf("voucher-shared"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("seller_001", cursor.getString(0))
+                assertEquals("ciphertext-v4", cursor.getString(1))
+            }
+
+            val duplicate = android.content.ContentValues().apply {
+                put("voucher_id", "voucher-shared")
+                put("username", "tenant-buyer")
+                put("package_id", "pkg-new")
+                put("package_name", "Tenant package")
+                put("duration_days", 60)
+                put("voucher_hint", "4321")
+                put("encrypted_voucher_code", "ciphertext-tenant-b")
+                put("created_at_utc_ms", 1800000000001L)
+                put("expires_at_utc_ms", 1805184000000L)
+                put("tenant_id", "tenant-b")
+            }
+            db.insert(
+                "admin_voucher_history",
+                android.database.sqlite.SQLiteDatabase.CONFLICT_ABORT,
+                duplicate,
+            )
+
+            db.query(
+                "SELECT COUNT(*) FROM admin_voucher_history WHERE voucher_id = ?",
+                arrayOf("voucher-shared"),
+            ).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(2, cursor.getInt(0))
+            }
+        } finally {
+            helper.close()
+            context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
     fun `Admin voucher history persists encrypted codes across Room reopen`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val databaseName = "admin-voucher-history-test.db"
