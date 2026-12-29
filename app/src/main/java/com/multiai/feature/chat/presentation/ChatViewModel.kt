@@ -693,9 +693,9 @@ class ChatViewModel(
         val code = response.voucherCode?.takeIf { it.isNotBlank() } ?: return false
         val createdAt = response.createdAtUtcMs?.takeIf { it > 0L } ?: return false
         val expiresAt = response.expiresAtUtcMs?.takeIf { it > createdAt } ?: return false
-        val package = allAdminPackages.value.firstOrNull { it.id == pending.packageId }
+        val selectedPackage = allAdminPackages.value.firstOrNull { it.id == pending.packageId }
         val durationDays = response.durationDays?.takeIf { it in 1..3650 }
-            ?: package?.durationDays?.takeIf { it in 1..3650 }
+            ?: selectedPackage?.durationDays?.takeIf { it in 1..3650 }
             ?: return false
         val voucherId = response.voucherId.takeIf { it.isNotBlank() } ?: return false
         val encryptedCode = sessionStore.encryptAdminVoucherCode(voucherId, code) ?: return false
@@ -704,7 +704,7 @@ class ChatViewModel(
                 voucherId = voucherId,
                 username = response.username?.takeIf { it.isNotBlank() } ?: pending.username,
                 packageId = response.packageId?.takeIf { it.isNotBlank() } ?: pending.packageId,
-                packageName = response.packageName?.takeIf { it.isNotBlank() } ?: package?.name ?: pending.packageId,
+                packageName = response.packageName?.takeIf { it.isNotBlank() } ?: selectedPackage?.name ?: pending.packageId,
                 durationDays = durationDays,
                 voucherHint = response.voucherHint?.takeIf { it.isNotBlank() } ?: code.takeLast(4),
                 encryptedVoucherCode = encryptedCode,
@@ -772,7 +772,7 @@ class ChatViewModel(
                     )
                 } else {
                     _adminVoucherCreationState.value = AdminVoucherCreationState(
-                        message = "Voucher berhasil dibuat. Salin dan simpan kode ini sekarang; kode hanya ditampilkan sementara di memori aplikasi.",
+                        message = "Voucher berhasil dibuat dan disimpan terenkripsi di Riwayat Voucher Admin. Salin kode sekarang; tampilan kode saat ini hanya sementara.",
                         voucherCode = response.voucherCode,
                         voucherId = response.voucherId,
                         voucherHint = response.voucherHint,
