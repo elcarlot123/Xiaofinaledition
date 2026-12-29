@@ -176,3 +176,15 @@ Exact observed baseline:
 - Android fake `VoucherApiService` now implements the new `renewTenantVoucher` method to keep unit-test compilation complete.
 - Renewal remains restricted to a live buyer session; expired/hard-locked sessions require a separate recovery design and are not supported by this endpoint.
 
+
+
+## 2026-12-29 — Final CI evidence refreshed
+
+- PR #36 hotfix current head `6b8f66b99d8895523e709ebf47586ebe599aee89`: Android CI run `52494308133` completed **success**. It passed unit tests/lint, assembled one Debug APK, verified one artifact and uploaded it. Workflow remains unmerged; automatic deploy is still active on `main` until the safety PR is merged.
+- PR #39 voucher renewal candidate current head `d2cd764389b5dbe0aa4951ae53adb16cb1a1d920`: Worker CI run `52494512134` and rerun `52494555202` completed **success**. Android CI run `52494512158` and rerun `52494555180` completed **success**; JDK 21, security source scan, unit tests/lint, single Debug APK assemble, one-artifact verification and upload all passed.
+- Debug APK artifact from Android CI: `xiao-api-pro-debug-universal`, artifact ID `18132829820`, SHA-256 `7653e6c66ddf87e0b595fbac566e1d48562451654a2406861c46f6a19830c76d`. Debug artifact only; not a signed Release APK.
+- PR #39 remains open, unmerged and mergeable. Do not infer staging or live HTTP E2E from these CI results.
+- JOB6 branch workflow CI after copying the strengthened deploy workflow: Worker CI run `52494707931` completed **success**. Android CI run `52494707979` was queued at this checkpoint.
+- Production live D1 has not changed; migration 0001 is still the only recorded migration. The new deploy preflight is therefore expected to block dispatch until an approved migration plan is completed and verified.
+- No production deploy, D1 write/migration, production secret update, rollback, or PR merge occurred.
+
