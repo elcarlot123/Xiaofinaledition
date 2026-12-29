@@ -16,7 +16,7 @@ Configure these values in the Cloudflare Worker environment. Never commit actual
 - `PROVIDER_HOST_ALLOWLIST`: comma-separated exact hostnames approved by the Platform Owner, with no scheme, path, wildcard, or port. For example: `api.example.com,relay.example.net`.
 - Keep `ADMIN_HMAC_SECRET`, `SESSION_SIGNING_SECRET`, `VOUCHER_PEPPER`, and `VOUCHER_RECOVERY_KEY` independent.
 
-Provider Base URLs must use HTTPS and their hostname must exactly match an entry in `PROVIDER_HOST_ALLOWLIST`. Private/local IP literals, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected. A hostname not on the Platform Owner allowlist cannot be used for provider CRUD, provider tests, or chat routing. Update the allowlist only after verifying the provider host out of band.
+Both legacy `/v1/chat/stream` and tenant-routed provider calls validate the outbound base URL against `PROVIDER_HOST_ALLOWLIST` at request time and use manual redirect handling. Provider Base URLs must use HTTPS and their hostname must exactly match an entry in `PROVIDER_HOST_ALLOWLIST`. Private/local IP literals, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected. A hostname not on the Platform Owner allowlist cannot be used for provider CRUD, provider tests, or chat routing. Update the allowlist only after verifying the provider host out of band.
 
 ## Implemented /v2 endpoint groups
 - Platform tenant provisioning: `GET/POST /v2/platform/tenants`, Seller Admin provisioning: `POST /v2/platform/tenants/:tenantId/admins`.
@@ -35,6 +35,7 @@ Apply in order to a backed-up staging database:
 3. `migrations/0004_tenant_buyers.sql`.
 4. `migrations/0005_tenant_immutability_and_package_safety.sql`.
 5. `migrations/0006_tenant_scoped_package_ids.sql` (rebuilds `voucher_packages` with `PRIMARY KEY (tenant_id,id)`).
+6. `migrations/0007_tenant_integrity_and_idempotency.sql` (makes idempotency keys tenant-local and closes missing tenant-reference integrity gaps).
 
 Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
 
@@ -43,10 +44,11 @@ From the repository root:
 - `python3 cloudflare-worker/test/multitenant_smoke.py`
 - `npx tsx --test cloudflare-worker/test/crypto_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs`
+- `npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs`
 - `npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types cloudflare-worker/src/index.ts cloudflare-worker/src/tenant.ts cloudflare-worker/src/crypto.ts`
 - `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-check --config cloudflare-worker/wrangler.toml`
 
-The dry-run bundles the Worker only; it is not a deployment. Use `wrangler.staging.toml` for the isolated staging D1 database; it is separate from the production `wrangler.toml`. The staging config intentionally contains no production secrets or provider host allowlist. Configure independent staging secrets and an approved provider hostname before any staging deployment. CI dry-runs both production and staging configs without deploying, then runs the type-check, D1-compatible migration/isolation test, cryptographic contract tests and tenant route contract tests.
+The dry-run bundles the Worker only; it is not a deployment. Use `wrangler.staging.toml` for the isolated staging D1 database; it is separate from the production `wrangler.toml`. The staging config intentionally contains no production secrets. Configure independent staging secrets and an approved provider hostname before any staging deployment. CI dry-runs both production and staging configs without deploying, then runs the type-check, D1-compatible migration/isolation test, cryptographic contract tests and tenant route contract tests.
 
 ## Safety boundary
 The JOB 2 feature branch is not deployed. Production D1 is not migrated. The Android APK and UI are unchanged. No merge to `main` is performed by this work.

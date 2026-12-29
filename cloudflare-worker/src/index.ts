@@ -8,7 +8,7 @@ import {
   shortFingerprint,
   timingSafeEqualHex,
 } from "./crypto";
-import { handleTenantRoutes } from "./tenant";
+import { handleTenantRoutes, validateProviderBaseUrl } from "./tenant";
 
 export interface Env {
   DB: D1Database;
@@ -220,12 +220,17 @@ async function callUpstreamStream(
   maxTokens: number,
   env: Env,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
-  const baseUrl = (env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1").replace(/\/+$/, "");
+  const baseUrl = validateProviderBaseUrl(
+    env.ZEPHROUTER_BASE_URL || "https://api.zephrouter.com/v1",
+    env.PROVIDER_HOST_ALLOWLIST,
+  );
+  if (!baseUrl) return { ok: false, status: 503, body: null, provider: "openai" };
   const apiKey = env.ZEPHROUTER_API_KEY || "";
   const targetModel = model || env.DEFAULT_MODEL || "zr/qwen3-coder-30b";
 
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: "POST",
+    redirect: "manual",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
@@ -373,13 +378,6 @@ export default {
       }
 
       const shortFp = shortFingerprint(deviceHash);
-      const consumedMigration = await env.DB
-        .prepare("UPDATE migration_codes SET used = 1 WHERE tenant_id = 'seller_001' AND code_hash = ?1 AND used = 0 AND expires_at_utc_ms > ?2 RETURNING voucher_id")
-        .bind(codeHash, now)
-        .first<{ voucher_id: string }>();
-      if (!consumedMigration || consumedMigration.voucher_id !== voucher.id) {
-        return json({ error: "Invalid, expired, or already-used migration code" }, 403, cors);
-      }
       const rawSession = randomHex(32);
       const sessionHash = await pepperedHash(rawSession, env.SESSION_SIGNING_SECRET);
       let migrationBatch: D1Result[];
@@ -387,6 +385,8 @@ export default {
         migrationBatch = await env.DB.batch([
           env.DB.prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE tenant_id = 'seller_001' AND id = ?3 AND bound_device_hash IS NOT NULL AND bound_device_hash <> ?1 AND is_banned=0 AND expires_at_utc_ms>?4 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id = 'seller_001' AND status = 'active')")
             .bind(deviceHash, shortFp, voucher.id, now),
+          env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id='seller_001' AND code_hash=?1 AND voucher_id=?2 AND used=0 AND expires_at_utc_ms>?3 AND changes()=1")
+            .bind(codeHash, voucher.id, now),
           env.DB.prepare("INSERT INTO sessions (session_hash, tenant_id, voucher_id, device_hash, expires_at_utc_ms, revoked, created_at_utc_ms) SELECT ?1, 'seller_001', ?2, ?3, ?4, 0, ?5 WHERE changes()=1")
             .bind(sessionHash, voucher.id, deviceHash, voucher.expires_at_utc_ms, now),
           env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id='seller_001' AND voucher_id=?1 AND session_hash<>?2 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?2 AND revoked=0)")
@@ -395,8 +395,12 @@ export default {
       } catch {
         return json({ error: "Device migration failed" }, 503, cors);
       }
-      if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 || (migrationBatch[1]?.meta?.changes ?? 0) !== 1) {
-        return json({ error: "Voucher could not be migrated" }, 409, cors);
+      if (
+        (migrationBatch[0]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[1]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[2]?.meta?.changes ?? 0) !== 1
+      ) {
+        return json({ error: "Invalid, expired, already-used, or ineligible migration code" }, 409, cors);
       }
 
       await audit(env.DB, "DEVICE_MIGRATE", deviceHash, `Migrated ${voucher.username}`, now);

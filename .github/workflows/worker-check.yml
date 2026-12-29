@@ -50,3 +50,6 @@ jobs:
 
       - name: Run Worker tenant route contract tests
         run: npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs
+
+      - name: Run provider URL security contract tests
+        run: npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs

@@ -9,6 +9,7 @@ MIGRATION = ROOT / "migrations" / "0003_multi_tenant.sql"
 BUYER_MIGRATION = ROOT / "migrations" / "0004_tenant_buyers.sql"
 HARDENING_MIGRATION = ROOT / "migrations" / "0005_tenant_immutability_and_package_safety.sql"
 PACKAGE_KEY_MIGRATION = ROOT / "migrations" / "0006_tenant_scoped_package_ids.sql"
+INTEGRITY_MIGRATION = ROOT / "migrations" / "0007_tenant_integrity_and_idempotency.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -51,6 +52,7 @@ def run() -> None:
     db.executescript(BUYER_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(HARDENING_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(PACKAGE_KEY_MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(INTEGRITY_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
@@ -88,6 +90,47 @@ def run() -> None:
     db.execute("INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('basic','seller_001','A Basic',30,10000,1)")
     db.execute("INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('basic','seller_002','B Basic',7,5000,1)")
     assert db.execute("SELECT count(*) FROM voucher_packages WHERE id='basic'").fetchone()[0] == 2
+
+    # Idempotency keys are unique within a tenant, not globally.
+    db.execute(
+        """INSERT INTO voucher_idempotency
+           (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,created_at_utc_ms,ciphertext_expires_at_utc_ms)
+           VALUES('shared-key','seller_001','request-a','completed','legacy-voucher','hint-a','basic',201,?,?)""",
+        (now, now + 900000),
+    )
+    db.execute(
+        """INSERT INTO voucher_idempotency
+           (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,created_at_utc_ms,ciphertext_expires_at_utc_ms)
+           VALUES('shared-key','seller_002','request-b','completed','seller2-voucher','hint-b','basic',201,?,?)""",
+        (now, now + 900000),
+    )
+    assert db.execute("SELECT count(*) FROM voucher_idempotency WHERE idempotency_key='shared-key'").fetchone()[0] == 2
+
+    # Cross-tenant voucher references and invalid Seller Admin sessions are rejected.
+    expect_integrity_error(
+        db,
+        """INSERT INTO voucher_idempotency
+           (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,created_at_utc_ms,ciphertext_expires_at_utc_ms)
+           VALUES('bad-voucher-ref','seller_002','h','completed','legacy-voucher','hint','seller2-pkg',201,?,?)""",
+        (now, now + 900000),
+    )
+    expect_integrity_error(
+        db,
+        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('bad-admin-session','seller_001','admin-1',?,0,?)""",
+        (now + 100000, now),
+    )
+    db.execute(
+        """INSERT INTO admin_sessions(token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms)
+           VALUES('valid-admin-session','seller_002','admin-1',?,0,?)""",
+        (now + 100000, now),
+    )
+    expect_integrity_error(
+        db,
+        "INSERT INTO audit_logs(id,tenant_id,event_type,actor_fingerprint,detail,created_at_utc_ms) VALUES('bad-audit','unknown-tenant','TEST','admin','x',?)",
+        (now,),
+    )
+    expect_integrity_error(db, "DELETE FROM tenants WHERE tenant_id='seller_002'", ())
     db.execute(
         """INSERT INTO vouchers(id,tenant_id,username,buyer_id,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
            VALUES('basic-voucher-a','seller_001','legacy-user','legacy-user','basic-hash-a',?,0,?,'basic')""",
