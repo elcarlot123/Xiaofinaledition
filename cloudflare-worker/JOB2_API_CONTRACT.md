@@ -90,6 +90,7 @@ All paths below are tenant-scoped. Except for the platform endpoints and authent
 | GET | `/v2/admin/tenants/{tenant_id}/buyers` | List tenant buyers and voucher counts | Tenant admin |
 | GET | `/v2/admin/tenants/{tenant_id}/vouchers` | List tenant vouchers | Tenant admin |
 | POST | `/v2/admin/tenants/{tenant_id}/vouchers` | Generate voucher | owner/admin/operator |
+| POST | `/v2/admin/tenants/{tenant_id}/vouchers/{voucher_id}/migration-code` | Issue one-time 15-minute device migration code | owner/admin/operator |
 
 Provider create/replace request:
 ```json
@@ -100,7 +101,7 @@ Provider create/replace request:
   "metadata": {}
 }
 ```
-Provider Base URL must be HTTPS and its exact hostname must be included in `PROVIDER_HOST_ALLOWLIST`. The API returns provider metadata and `token_stored`, never plaintext token.
+Provider Base URL must be HTTPS and its exact hostname must be included in `PROVIDER_HOST_ALLOWLIST`. The API returns provider metadata and `token_stored`, never plaintext token. The allowlist is a platform-controlled, comma-separated list of exact hostnames; wildcards, unlisted hosts, private/local literal IPs, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected.
 
 Model mapping PUT request:
 ```json
@@ -133,7 +134,7 @@ Package PUT request:
   }]
 }
 ```
-Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility.
+Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Legacy package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
 
 Voucher generation:
 - Header: `Idempotency-Key` (16–64 characters: letters, digits, dot, underscore, hyphen).
@@ -146,6 +147,8 @@ Voucher generation:
 | Method | Path | Purpose | Required headers |
 |---|---|---|---|
 | POST | `/v2/vouchers/activate` | One-time voucher activation | `X-Device-ID` (64 hex) |
+| POST | `/v2/vouchers/refresh` | Refresh/validate existing buyer session | `Authorization: Bearer <session_token>`, `X-Device-ID` |
+| POST | `/v2/vouchers/migrate` | One-time voucher device migration | `X-Device-ID` (64 hex) |
 | GET | `/v2/client/config` | Tenant config and enabled models | `Authorization: Bearer <session_token>`, `X-Device-ID` |
 | GET | `/v2/models` | Enabled public model list | `Authorization: Bearer <session_token>`, `X-Device-ID` |
 | POST | `/v2/chat/completions` | Tenant-routed streaming chat | `Authorization: Bearer <session_token>`, `X-Device-ID` |
@@ -159,6 +162,15 @@ Activation request:
 }
 ```
 A successful response contains `session_token`, `tenant_id`, `username`, `expires_at_utc_ms`, and `server_utc_ms`. A voucher already bound or expired is rejected.
+
+Device migration:
+1. Seller Admin issues a code for an already-activated, eligible voucher using `POST /v2/admin/tenants/{tenant_id}/vouchers/{voucher_id}/migration-code`.
+2. The code is shown once, expires after 15 minutes, and issuing a replacement invalidates previous unused codes for that voucher.
+3. The new device calls `POST /v2/vouchers/migrate` with `{"username":"buyer-name","migration_code":"XIAO-MIG-...","nonce":"unique-random-nonce"}` and its new 64-hex `X-Device-ID`.
+4. The code is consumed once, the voucher is rebound, previous buyer sessions are revoked, and a new session token is returned. Voucher expiry is not extended.
+
+`POST /v2/vouchers/refresh` validates the current session/device binding and returns server time and the unchanged voucher expiry. Buyer tenant identity always comes from the authenticated session; a caller-supplied `tenant_id` is ignored.
+
 
 Chat request uses an OpenAI-compatible JSON body:
 ```json
