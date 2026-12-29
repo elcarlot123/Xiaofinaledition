@@ -91,6 +91,7 @@ All paths below are tenant-scoped. Except for the platform endpoints and authent
 | PUT | `/v2/admin/tenants/{tenant_id}/models` | Replace model mappings (max 100) | owner/admin/operator |
 | GET | `/v2/admin/tenants/{tenant_id}/packages` | List packages | Tenant admin |
 | PUT | `/v2/admin/tenants/{tenant_id}/packages` | Replace/sync packages (max 50) | owner/admin/operator |
+| GET | `/v2/client/packages` | Read active packages for authenticated buyer tenant | `Authorization: Bearer <session_token>`, `X-Device-ID`
 | GET | `/v2/admin/tenants/{tenant_id}/buyers` | List tenant buyers and voucher counts | Tenant admin |
 | GET | `/v2/admin/tenants/{tenant_id}/vouchers` | List tenant vouchers | Tenant admin |
 | POST | `/v2/admin/tenants/{tenant_id}/vouchers` | Generate voucher | owner/admin/operator |
@@ -139,6 +140,8 @@ Package PUT request:
 }
 ```
 Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Package IDs are unique within a tenant, not globally; different sellers may both use IDs such as `basic` and `premium`. Package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
+
+Package GET/PUT responses include `packages` and `server_utc_ms`; each package's `is_active` field is a JSON boolean. PUT additionally returns `saved`. `GET /v2/client/packages` returns only active packages for the tenant derived from the authenticated buyer session; caller-supplied tenant identifiers are ignored.
 
 Voucher generation:
 - Header: `Idempotency-Key` (16–64 characters: letters, digits, dot, underscore, hyphen).
