@@ -21,6 +21,8 @@ import com.multiai.core.network.model.AdminVerifyRequest
 import com.multiai.core.network.model.TenantAdminChallengeRequest
 import com.multiai.core.network.model.TenantAdminChallengeResponse
 import com.multiai.core.network.model.TenantAdminVerifyRequest
+import com.multiai.core.network.model.TenantActivateVoucherRequest
+import com.multiai.core.network.model.TenantMigrateVoucherRequest
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
 import com.multiai.core.network.model.RelayChatMessageDto
@@ -266,13 +268,19 @@ class ChatViewModel(
         voucherRefreshJob = viewModelScope.launch {
             repeat(MAX_VOUCHER_REFRESH_ATTEMPTS) { attempt ->
                 try {
-                    val res = voucherApiService.refreshUtcAndStatus(
-                        endpointUrl = "$relay/v1/voucher/refresh",
-                        request = RefreshUtcRequest(
-                            nonce = UUID.randomUUID().toString().replace("-", "").take(24),
-                            clientTimestampMs = ServerClock.nowUtcMs(),
-                        ),
-                    )
+                    val res = if (!snap.tenantId.isNullOrBlank()) {
+                        voucherApiService.refreshVoucherV2(
+                            endpointUrl = "$relay/v2/vouchers/refresh",
+                        )
+                    } else {
+                        voucherApiService.refreshUtcAndStatus(
+                            endpointUrl = "$relay/v1/voucher/refresh",
+                            request = RefreshUtcRequest(
+                                nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                                clientTimestampMs = ServerClock.nowUtcMs(),
+                            ),
+                        )
+                    }
                     if (res.serverUtcMs <= 0L) {
                         throw IllegalStateException("Relay returned an invalid server time.")
                     }
@@ -1204,24 +1212,24 @@ class ChatViewModel(
             _voucherSubmitting.value = true
             _voucherFeedback.value = null
             runCatching {
-                val res = voucherApiService.activateVoucher(
-                    endpointUrl = "$relay/v1/voucher/activate",
-                    request = ActivateVoucherRequest(
+                val res = voucherApiService.activateVoucherV2(
+                    endpointUrl = "$relay/v2/vouchers/activate",
+                    request = TenantActivateVoucherRequest(
                         username = username.trim(),
                         voucherCode = voucherCode.trim(),
                         nonce = UUID.randomUUID().toString().replace("-", "").take(24),
-                        clientTimestampMs = ServerClock.nowUtcMs(),
                     ),
                 )
                 ServerClock.syncWithServerUtc(res.serverUtcMs)
                 sessionStore.saveVoucherSession(
                     sessionToken = res.sessionToken,
                     username = res.username,
-                    voucherHint = res.voucherHint,
+                    voucherHint = res.voucherHint ?: "ACTIVE",
                     expiresAtUtcMs = res.expiresAtUtcMs,
+                    tenantId = res.tenantId,
                 )
-                _voucherFeedback.value = "Voucher bound to device ${res.deviceFingerprintShort}."
-                _destination.value = AppDestination.CHAT
+                refreshTenantBuyerConfig()
+                _voucherFeedback.value = "Voucher berhasil diaktifkan dan terikat pada perangkat ini."                _destination.value = AppDestination.CHAT
             }.onFailure { err ->
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Voucher activation failed.")
             }
@@ -1239,24 +1247,24 @@ class ChatViewModel(
             _voucherSubmitting.value = true
             _voucherFeedback.value = null
             runCatching {
-                val res = voucherApiService.migrateDevice(
-                    endpointUrl = "$relay/v1/voucher/migrate",
-                    request = MigrateDeviceRequest(
+                val res = voucherApiService.migrateDeviceV2(
+                    endpointUrl = "$relay/v2/vouchers/migrate",
+                    request = TenantMigrateVoucherRequest(
                         username = username.trim(),
                         migrationCode = migrationCode.trim(),
                         nonce = UUID.randomUUID().toString().replace("-", "").take(24),
-                        clientTimestampMs = ServerClock.nowUtcMs(),
                     ),
                 )
                 ServerClock.syncWithServerUtc(res.serverUtcMs)
                 sessionStore.saveVoucherSession(
                     sessionToken = res.sessionToken,
                     username = res.username,
-                    voucherHint = res.voucherHint,
+                    voucherHint = res.voucherHint ?: "MIGRATED",
                     expiresAtUtcMs = res.expiresAtUtcMs,
+                    tenantId = res.tenantId,
                 )
-                _voucherFeedback.value = "Device migrated cleanly to ${res.deviceFingerprintShort}."
-                _destination.value = AppDestination.CHAT
+                refreshTenantBuyerConfig()
+                _voucherFeedback.value = "Voucher berhasil dipindahkan ke perangkat baru."                _destination.value = AppDestination.CHAT
             }.onFailure { err ->
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Device migration failed.")
             }
