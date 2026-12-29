@@ -1115,6 +1115,6 @@ class ChatViewModel(
     }
 
     companion object {
-        const val STREAM_THROTTLE_MS = 60L
+        const val STREAM_THROTTLE_MS = 100L
     }
 }
