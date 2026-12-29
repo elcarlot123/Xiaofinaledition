@@ -152,3 +152,27 @@ Exact observed baseline:
 - This confirms production schema drift against the deployed tenant-aware Worker. Production remains **NO-GO**.
 - No production migration, deployment, secret update, or rollback was performed. Do not attempt production migrations until baseline row counts, schema compatibility, backup/restore, and staging HTTP E2E are established and the owner gives separate explicit authorization.
 
+
+
+## 2026-12-29 — Production deploy guard strengthened
+
+### Production deployment control
+- Focused safety PR #36: https://github.com/elcarlot123/Xiaofinaledition/pull/36
+- Hotfix branch head: `6b8f66b99d8895523e709ebf47586ebe599aee89`.
+- Exact workflow re-read from the branch confirms: `push` trigger absent; `workflow_dispatch` only; exact `DEPLOY_PRODUCTION` confirmation required; job assigned to GitHub Environment `production`; read-only contents permission; checkout does not persist credentials.
+- Added fail-closed, read-only remote D1 preflight using Wrangler. It requires applied migrations 0001 and 0003–0009, including the voucher renewal receipt migration 0009. It blocks the production deploy if the D1 migration ledger query fails or any required entry is missing.
+- Android CI for the latest hotfix head: run `52494308133` PASS (JDK 21, unit tests/lint, one APK assemble and artifact verification). No Worker deployment or D1 write is run by this CI.
+- PR #36 remains open and unmerged. Required reviewers must still be configured on the GitHub `production` Environment by an administrator.
+- The D1 preflight is intentionally expected to fail against current production because live D1 only reports migration 0001. The production Worker deploy is therefore blocked until the tenant schema has been safely migrated and verified.
+
+### JOB 6 consistency
+- The identical protected manual-only workflow and D1 migration preflight have also been copied to `feature/job6-security-integration-qa` at commit `f53ccb6332ca69968740d67ab38146099846f790`, so PR #30 does not carry a weaker production deploy workflow.
+- PR #30 remains a draft and must not be treated as production authorization or release approval.
+
+### Voucher renewal follow-on
+- Renewal implementation is in PR #39: https://github.com/elcarlot123/Xiaofinaledition/pull/39
+- Branch `feature/voucher-renewal-same-device-verified`, head `d2cd764389b5dbe0aa4951ae53adb16cb1a1d920`.
+- Worker CI run `52494512134` and Android CI run `52494512158` are in progress at this checkpoint. Older Worker CI run `52493832265` passed before the small Android mock fix; use the newer full PR run as final acceptance evidence.
+- Android fake `VoucherApiService` now implements the new `renewTenantVoucher` method to keep unit-test compilation complete.
+- Renewal remains restricted to a live buyer session; expired/hard-locked sessions require a separate recovery design and are not supported by this endpoint.
+
