@@ -68,7 +68,7 @@ jobs:
             --command "SELECT name FROM d1_migrations ORDER BY name;" \
             > "$RUNNER_TEMP/production-d1-migrations.json"
           npx wrangler d1 execute xiaoapipro --remote --json \
-            --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tenants','tenant_admins','tenant_providers','tenant_models','buyer_accounts','voucher_renewals') ORDER BY name;" \
+            --command "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tenants','admin_identities','tenant_admins','tenant_admin_credentials','tenant_admin_challenges','tenant_providers','tenant_models','buyer_accounts') ORDER BY name;" \
             > "$RUNNER_TEMP/production-d1-tables.json"
 
           node --input-type=commonjs <<'NODE'
