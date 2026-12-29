@@ -219,4 +219,4 @@ Clients should branch on the stable `error` code, not the human-readable message
 - Test database-level cross-tenant references for package, voucher/session, provider/model, and buyer/voucher.
 - Test challenge replay, session expiry/revocation, provider token tampering, and provider allowlist rejection.
 - Do not run migrations against production or deploy the Worker as part of JOB 2 implementation.
-- Current Worker CORS allow-methods must be checked by web clients when using provider DELETE; native Android clients are not subject to browser CORS.
+- Worker CORS explicitly allows DELETE for browser-based provider management; native Android clients are not subject to browser CORS.

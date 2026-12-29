@@ -38,7 +38,7 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   if (allowed && origin === allowed) {
     return {
       "Access-Control-Allow-Origin": allowed,
-      "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App, Idempotency-Key",
       Vary: "Origin",
     };
