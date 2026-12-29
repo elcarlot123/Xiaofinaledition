@@ -6,6 +6,7 @@ import com.multiai.core.common.result.AppResult
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.security.storage.EncryptedSessionStore
 import com.multiai.feature.voucher.domain.repository.VoucherPackageRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.launch
  * State holder for the buyer-facing voucher package picker screen.
  * Room observations and server refreshes are always scoped to the authenticated buyer tenant.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class VoucherPackageCatalogViewModel(
     private val repository: VoucherPackageRepository,
     private val sessionStore: EncryptedSessionStore,
