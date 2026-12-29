@@ -140,6 +140,7 @@ data class TenantPublicModelDto(
 data class TenantModelResponseDto(
     @Json(name = "public_model_id") val publicModelId: String,
     @Json(name = "provider_id") val providerId: String,
+    @Json(name = "upstream_model_id") val upstreamModelId: String,
     @Json(name = "display_name") val displayName: String,
     @Json(name = "is_default") val isDefault: Int,
     @Json(name = "is_fallback") val isFallback: Int,
