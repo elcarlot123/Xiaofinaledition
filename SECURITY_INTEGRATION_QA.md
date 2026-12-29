@@ -1,0 +1,122 @@
+# XIAO AI — JOB 6 SECURITY, INTEGRATION & FINAL QA MATRIX
+
+Checkpoint: 2026-12-29
+Branch: `feature/job6-security-integration-qa`
+Acceptance status: **BLOCKED / NOT RELEASE READY**
+
+This document separates tests already evidenced in earlier checkpoints from tests that must be rerun against the current stacked JOB 3–5 candidate. A green build, unit test, Wrangler dry-run, or historical staging run is not a substitute for current-version staging HTTP E2E or physical Android runtime verification.
+
+## Safety / deployment boundary
+
+- No production Worker, production D1, production secret, or production deployment is authorized by this branch.
+- Production D1 schema drift is currently confirmed: production Worker version 21 is active, but production D1 still records only migration 0001 and lacks the tenant schema. Do not deploy, migrate, rotate secrets, or rollback production.
+- Staging Worker/D1 must be re-identified before testing. Historical identifiers were Worker `xiao-api-pro-relay-job2-staging` and D1 `xiaoapipro-job2-staging` (`ea644ead-d6ae-4bc1-81e0-aa35e41b38e6`); verify live bindings again before any staging action.
+- Staging workflow is now manual-only and requires the exact `DEPLOY_STAGING` confirmation. It applies pending staging migrations and deploys the current JOB2 candidate before live tests. It has not been dispatched in this session; staging remains on its prior version and migration 0008 is still unapplied.
+
+## Evidence carried forward (historical, not current-candidate acceptance)
+
+| Test | Historical result | Evidence scope | Current JOB 6 disposition |
+|---|---|---|---|
+| Concurrent voucher activation | PASS | Real staging D1 / conditional update race, exactly one activation won ([1,0]) | RERUN against current Worker + D1 |
+| Two-tenant buyer HTTP authorization | PASS | Real staging Worker/D1, tenant separation, wrong-device and unauthenticated requests denied | RERUN against current Worker + D1 |
+| DNS rebinding | PASS | Real staging Worker, 12 hosts, private answers blocked; 7 private resolutions rejected, no upstream HTTP 200 | RERUN against current Worker version |
+| Worker TypeScript / Wrangler dry-run | PASS | GitHub Actions CI on earlier JOB 3/4 commits | RERUN on current JOB 6 head |
+| Provider URL / model discovery / model fallback contract tests | PASS | Unit/contract tests on JOB 3/4 branches | RERUN on current head |
+| Android Room encrypted voucher history + Debug APK | PASS | Robolectric/CI on JOB 4 head | RERUN on current combined head |
+
+## Current acceptance matrix
+
+Status vocabulary:
+- `PASS-HISTORICAL`: test evidence exists, but is not against the current combined candidate.
+- `PASS-CURRENT`: test passed against the exact current candidate SHA and required environment.
+- `NOT RUN`: no qualifying evidence yet.
+- `BLOCKED`: required system, credentials, or environment not available/approved.
+- `FAIL`: test ran and failed.
+
+| Area | Test | Required test level | Current status | Acceptance evidence required |
+|---|---|---|---|---|
+| Database | Migrations 0003–0008 apply cleanly | Isolated D1 + staging D1 | PASS-HISTORICAL / NOT RUN current staging | Migration logs, schema snapshot, foreign_key_check |
+| Database | Foreign key integrity | Isolated D1 + staging D1 | PASS-HISTORICAL / NOT RUN current staging | Empty `PRAGMA foreign_key_check` |
+| Tenant | Two independent tenant rows/credentials/models | Staging D1 | PASS-HISTORICAL | Current tenant-scoped DB query proof |
+| Tenant | Wrong-tenant Admin session and provider CRUD denied | Staging HTTP | NOT RUN | HTTP negative tests for every mutation/read path |
+| Tenant | Wrong-tenant buyer config/chat denied | Staging HTTP | PASS-HISTORICAL | Rerun with current provider/model migration |
+| Voucher | Concurrent activation race | Staging D1 real concurrency | PASS-HISTORICAL | Exactly one conditional update/activation succeeds |
+| Voucher | Single Device ID binding; second device rejected | Staging HTTP | PASS-HISTORICAL (activation path) | Current request/response trace |
+| Voucher | Create/activate/migrate/recovery/refresh lifecycle | Staging HTTP + Android runtime | PARTIAL / NOT RUN current staging | PR #32 integrates Android v2 Admin voucher create/list/package sync and buyer refresh. Revalidate against staging; local Room history/package data still needs tenant scoping. Refresh revalidates and returns unchanged expiry; it does not extend TTL. |
+| Voucher | TTL starts at creation time | Staging HTTP + DB | NOT RUN current combined candidate | Created/expires timestamps and elapsed-time assertion |
+| Admin | HMAC timestamp, nonce, replay and revocation | Staging HTTP | NOT RUN current combined candidate | Replayed nonce denied; revoked session denied |
+| Admin | 30-day session, no Device ID coupling | Staging HTTP | NOT RUN current combined candidate | Session works across device IDs; expires/revokes by server |
+| Provider | Credential ciphertext and tenant isolation | Unit + staging D1/HTTP | PASS-HISTORICAL unit; NOT RUN current staging | Ciphertext-only DB row; wrong tenant can't decrypt/use credential |
+| Provider | Real provider connection and dynamic discovery | Real admin-entered credential + staging Worker | BLOCKED | Requires Admin to enter valid provider Base URL/API token; do not fabricate |
+| Provider | SSRF/private IP/link-local/redirect | Unit + staging egress/live DNS rebinding | PASS-HISTORICAL for earlier Worker; NOT RUN current | Current Worker DNS-rebinding/redirect proof and zero upstream private hit |
+| Chat | Tenant SSE streaming/default/fallback/vision | Unit + staging HTTP | PASS-HISTORICAL contract only; NOT RUN current HTTP | SSE trace, same-tenant fallback only, JSON vision payload |
+| Android | Room voucher history encrypted at rest and tenant-isolated | Robolectric + migration test | PASS-HISTORICAL encryption; tenant scope pending main | PR #33 proposes schema v5 tenant_id migration and DAO isolation; reconcile with PR #32 and rerun on main candidate |
+| Android | Tenant package catalog/history isolation | Room + Android runtime | BLOCKED | Local voucher package table/catalog and Admin history in main still need tenant_id scoping; buyer catalog still needs v2 `/v2/client/packages` integration |\n| Android | Manual provider setup and model selector | Android runtime | NOT RUN | Install/run and exercise Admin UI with actual test tenant/provider |
+| Android | Buyer activation/migration/session persistence | Android runtime + staging HTTP | NOT RUN | Real device install logs and HTTP traces |
+| Android | Attachment preview and persisted thumbnail/document cards | Android runtime + Room | BLOCKED / NOT IMPLEMENTED | Message attachment metadata/content must survive process restart |
+| Android | PDF/DOCX extraction | Unit/instrumentation + runtime | PARTIAL / NOT RUN current | Representative PDF and DOCX files, text extraction assertion |
+| Android | Voice-to-text editable-before-send flow | Android runtime | NOT IMPLEMENTED | Permission, recognition result, edit, then explicit send |
+| Build | Debug APK | GitHub Actions | PASS-HISTORICAL | Current candidate artifact and exact SHA |
+| Build | Release APK | GitHub Actions | NOT RUN | Signed-config-safe Release build; no private signing key exposed |
+| Security | APK/source secret scanning | CI + built APK inspection | PASS-HISTORICAL source scan | Current candidate scan of source and APK contents |
+| E2E | Android ↔ backend HTTP E2E | Physical/emulated Android + staging Worker/D1 | NOT RUN | Trace across activation, provider config, model discovery, chat stream |
+| Governance | Production isolation / no deployment | Read-only Cloudflare + workflow review | PASS-HISTORICAL guard review; current recheck required | Confirm PR workflows do not deploy production |
+
+## Known contract gaps that block acceptance
+
+1. Buyer refresh: Worker v2 exposes `POST /v2/vouchers/refresh`, and PR #32 now integrates it in Android. It revalidates the current buyer session/device binding and returns the unchanged voucher expiry; it does not extend voucher TTL. Current staging HTTP E2E is still required.
+2. Tenant Admin voucher management: PR #32 now integrates tenant-scoped v2 voucher list/create and package sync in Android. Remaining gaps are local package catalog tenant scoping, buyer package catalog migration from `/v1/voucher/packages` to `/v2/client/packages`, and Room Admin voucher history tenant isolation. PR #33 contains the proposed history migration/DAO fix but must be reconciled with PR #32 before merging.
+3. Provider real-world verification: requires a real credential configured by an authorized Admin; no secret may be invented, checked in, or embedded in the APK.
+4. Android attachment persistence and voice-to-text remain incomplete.
+5. Production D1 schema drift prevents production release readiness. No production schema/deploy action may be taken without a separate explicit approval.
+
+## GO / NO-GO decision
+
+**NO-GO for merge as project completion, production deployment, and release APK.**
+
+Permitted next work:
+- Fix source and tests on feature branches.
+- Run CI, isolated tests, and approved staging validation after re-verifying the live staging resources and secret independence.
+- Update this file with immutable commit SHA, exact workflow run IDs, environment scope, and test result.
+
+Do not change any `NOT RUN`, `BLOCKED`, or `PASS-HISTORICAL` entry to `PASS-CURRENT` without matching evidence for the exact combined candidate SHA.
+
+
+## 2026-12-29 — Baseline recheck after JOB 5 merge
+
+Exact observed baseline:
+- Main: `2e8a388d4cd2a9c8b193a97b1dae0d7e16089def` (PR #32 merge; includes PR #31).
+- JOB 6 branch at last verified checkpoint: `bcdbd4dabf6c108b6e8408f070ff41fd5a147de9`; it must be reconciled with main `2e8a388d4cd2a9c8b193a97b1dae0d7e16089def` before final CI.
+- PR #30 remains open (not Draft); this QA branch has not been merged.
+
+### Production deployment governance finding
+
+- Production workflow run #20: `52490160678`, push event for PR #31 merge commit `6ca7f099243dedf8a66f2f452e967e86f9497681`.
+- Previous SHA: `025ce8891d20cc3884debd964c72e6a626fb7932`.
+- `CONFIRM_PRODUCTION_DEPLOY` was empty, but the workflow selected deployment because Worker source changed.
+- `Deploy Worker via Wrangler` completed successfully.
+- Cloudflare read-only inspection shows production Worker version 21, version ID `1bc0e584-5c84-4c83-8d56-c8531cd6ff7e`, active at 100%.
+- This was an automatic push-triggered production deployment, not a manually confirmed workflow dispatch. No production action was performed by this QA branch.
+
+### Current production D1 and Worker binding evidence
+
+- Production D1 `xiaoapipro` (`ee57f483-c436-42a6-8535-6df5287908ef`) still records only `0001_add_voucher_generator_idempotency.sql`; tenant tables such as `tenants`, `tenant_admins`, `tenant_providers`, and `tenant_models` are absent.
+- Production Worker is bound to that production D1.
+- Read-only Worker settings show secret binding names `ADMIN_HMAC_SECRET`, `SESSION_SIGNING_SECRET`, `VOUCHER_PEPPER`, `VOUCHER_RECOVERY_KEY`, and legacy `ZEPHROUTER_API_KEY`. `PROVIDER_ENCRYPTION_ROOT` and `ADMIN_CREDENTIAL_ENCRYPTION_KEY` were not present in the returned secret binding list. Secret values were not read.
+- `PRAGMA foreign_key_check` returned zero rows, but this does not compensate for missing tenant migrations.
+- Production remains **NO-GO**. Do not migrate, redeploy, rotate secrets, or rollback without separate explicit approval.
+
+### Current staging evidence
+
+- Staging Worker `xiao-api-pro-relay-job2-staging` is version 12.
+- Staging D1 `xiaoapipro-job2-staging` (`ea644ead-d6ae-4bc1-81e0-aa35e41b38e6`) records migrations 0003–0007; migration 0008 is absent.
+- Staging `PRAGMA foreign_key_check` returned zero rows.
+- Staging Worker settings currently expose no secret bindings required for provider encryption. The staging Wrangler file and live Worker vars are not fully aligned.
+- PR #31 updated the staging workflow to manual-only, added `DEPLOY_STAGING` confirmation, migration application, candidate deployment, and removed the ZephRouter-only allowlist/secret requirement. The workflow has not been dispatched; staging Worker remains version 12 and D1 still lacks migration 0008.
+
+### JOB 6 branch safety change
+
+- The JOB 6 branch contains a manual-only production deployment workflow with required `DEPLOY_PRODUCTION` confirmation; `main` still has the automatic `push` trigger because PR #30 remains unmerged.
+- The manual-only production workflow change has not yet been merged to `main`; the production workflow remains push-triggered there. The latest PR #30 branch must complete CI after reconciliation.
+- This safety change is not on `main`; it has not changed or deployed production.
+- The branch was reconciled with the latest main and PR #30 returned to a clean mergeable state. CI for the reconciled branch must finish before this change can be marked verified by CI.

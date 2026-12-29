@@ -1,6 +1,6 @@
 # JOB 5 — Android Tenant Integration Checkpoint
 
-Status: **Implementation in progress; draft PR CI and backend contract verification required.**
+Status: **Partially integrated; PR #32 adds Android tenant Admin voucher create/list/package sync and buyer refresh. Runtime acceptance and local Room/catalog tenant isolation remain open.**
 
 ## Identity and session storage
 
@@ -27,9 +27,10 @@ Status: **Implementation in progress; draft PR CI and backend contract verificat
 
 ## Still open
 
-- The Worker currently has verified v2 buyer activation/migration, buyer config and tenant chat endpoints. It does not yet expose a dedicated voucher session refresh/renewal route. Android therefore validates an active tenant session by requesting `/v2/client/config`; it does not pretend this extends the server session. A tenant refresh/renewal route remains a backend contract gap.
-- Buyer voucher history/migration recovery and Admin voucher creation still need full tenant API integration and HTTP E2E.
+- PR #32 integrates `POST /v2/vouchers/refresh`; it validates the current buyer session/device binding and returns server time plus the unchanged voucher expiry. It does not extend voucher TTL. This path still needs current staging HTTP E2E.
+- PR #32 moves tenant Admin voucher list/create and Admin package sync to tenant-scoped v2 endpoints. The buyer package catalog still uses legacy `/v1/voucher/packages`; migrate it to `/v2/client/packages` and scope the local package table/DAO by tenant.
 - The provider UI requires an actual Admin-provisioned tenant credential and provider key for a real connection/discovery test; no placeholder credential is used.
+- Local Admin voucher history is encrypted at rest, but the current main Room entity/DAO still does not include or filter by `tenant_id`. PR #33 proposes the schema v5 migration and DAO isolation; reconcile it with PR #32 and rerun Room migration tests before merge.
 - Existing attachment selection and PDF/DOCX extraction are not yet fully represented in sent-message history. Voice-to-text remains to be implemented.
 - Device/runtime Android tests, release build, APK secret scan and complete JOB 6 QA remain mandatory.
 - This branch is not deployed to staging or production by this checkpoint. Production is strictly out of scope.
