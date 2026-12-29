@@ -80,3 +80,43 @@ Permitted next work:
 - Update this file with immutable commit SHA, exact workflow run IDs, environment scope, and test result.
 
 Do not change any `NOT RUN`, `BLOCKED`, or `PASS-HISTORICAL` entry to `PASS-CURRENT` without matching evidence for the exact combined candidate SHA.
+
+
+## 2026-12-29 — Baseline recheck after JOB 5 merge
+
+Exact observed baseline:
+- Main: `025ce8891d20cc3884debd964c72e6a626fb7932` (PR #29 merge).
+- JOB 6 branch: `e9c54901e661e7fa5ef534c5171edb0d57d0addf`.
+- PR #30 remains open and Draft; this QA branch has not been merged.
+
+### Production deployment governance finding
+
+- Production workflow run #19: `52487147802`, push event for main commit `025ce8891d20cc3884debd964c72e6a626fb7932`.
+- Previous SHA: `634211d9318a4aaab7311add6cc1cca4f327a303`.
+- `CONFIRM_PRODUCTION_DEPLOY` was empty, but the workflow selected deployment because Worker source changed.
+- `Deploy Worker via Wrangler` completed successfully.
+- Cloudflare read-only inspection shows production Worker version 20, version ID `01c28554-34d8-40e0-a497-3e4ff6065ac6`, active at 100%.
+- This was an automatic push-triggered production deployment, not a manually confirmed workflow dispatch. No production action was performed by this QA branch.
+
+### Current production D1 and Worker binding evidence
+
+- Production D1 `xiaoapipro` (`ee57f483-c436-42a6-8535-6df5287908ef`) still records only `0001_add_voucher_generator_idempotency.sql`; tenant tables such as `tenants`, `tenant_admins`, `tenant_providers`, and `tenant_models` are absent.
+- Production Worker is bound to that production D1.
+- Read-only Worker settings show secret binding names `ADMIN_HMAC_SECRET`, `SESSION_SIGNING_SECRET`, `VOUCHER_PEPPER`, `VOUCHER_RECOVERY_KEY`, and legacy `ZEPHROUTER_API_KEY`. `PROVIDER_ENCRYPTION_ROOT` and `ADMIN_CREDENTIAL_ENCRYPTION_KEY` were not present in the returned secret binding list. Secret values were not read.
+- `PRAGMA foreign_key_check` returned zero rows, but this does not compensate for missing tenant migrations.
+- Production remains **NO-GO**. Do not migrate, redeploy, rotate secrets, or rollback without separate explicit approval.
+
+### Current staging evidence
+
+- Staging Worker `xiao-api-pro-relay-job2-staging` is version 12.
+- Staging D1 `xiaoapipro-job2-staging` (`ea644ead-d6ae-4bc1-81e0-aa35e41b38e6`) records migrations 0003–0007; migration 0008 is absent.
+- Staging `PRAGMA foreign_key_check` returned zero rows.
+- Staging Worker settings currently expose no secret bindings required for provider encryption. The staging Wrangler file and live Worker vars are not fully aligned.
+- The staging workflow/source pin still targets the old JOB 2 branch and contains a stale ZephRouter-only allowlist assertion. It is not a valid current JOB 3–6 staging acceptance path.
+
+### JOB 6 branch safety change
+
+- The JOB 6 branch now contains a manual-only production deployment workflow with a required `DEPLOY_PRODUCTION` confirmation input; the automatic `push` trigger has been removed on this feature branch.
+- YAML parsing, workflow trigger assertions, and embedded Bash syntax checks passed locally.
+- This safety change is not on `main`; it has not changed or deployed production.
+- The branch was reconciled with the latest main and PR #30 returned to a clean mergeable state. CI for the reconciled branch must finish before this change can be marked verified by CI.
