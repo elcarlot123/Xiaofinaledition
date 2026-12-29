@@ -518,27 +518,30 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       "SELECT id,username,expires_at_utc_ms,is_banned,bound_device_hash FROM vouchers WHERE tenant_id=?1 AND id=?2 AND username=?3",
     ).bind(migration.tenant_id,migration.voucher_id,username).first<{id:string;username:string;expires_at_utc_ms:number;is_banned:number;bound_device_hash:string|null}>();
     if (!voucher || voucher.is_banned !== 0 || voucher.expires_at_utc_ms <= now || !voucher.bound_device_hash) return reply({error:"voucher_not_eligible"},403,cors);
-    const consumed = await env.DB.prepare(
-      "UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND code_hash=?2 AND voucher_id=?3 AND used=0 AND expires_at_utc_ms>?4 RETURNING voucher_id",
-    ).bind(migration.tenant_id,codeHash,voucher.id,now).first<{voucher_id:string}>();
-    if (!consumed || consumed.voucher_id !== voucher.id) return reply({error:"migration_code_replayed"},409,cors);
     const shortFingerprint = deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
     const sessionToken = randomHex(32);
     const sessionHash = await pepperedHash(sessionToken,env.SESSION_SIGNING_SECRET);
     let migrationBatch: D1Result[];
     try {
+      // Consume the migration code only inside the same D1 batch as the device rebind.
+      // The first UPDATE is conditional on an unused, unexpired code; the next statement
+      // consumes that exact code only after the voucher row was successfully rebound.
       migrationBatch = await env.DB.batch([
-        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2 WHERE tenant_id=?3 AND id=?4 AND bound_device_hash IS NOT NULL AND bound_device_hash<>?1 AND is_banned=0 AND expires_at_utc_ms>?5 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id=?3 AND status='active')")
-          .bind(deviceHash,shortFingerprint,migration.tenant_id,voucher.id,now),
+        env.DB.prepare("UPDATE vouchers SET bound_device_hash=?1,device_fingerprint_short=?2 WHERE tenant_id=?3 AND id=?4 AND bound_device_hash IS NOT NULL AND bound_device_hash<>?1 AND is_banned=0 AND expires_at_utc_ms>?5 AND EXISTS (SELECT 1 FROM tenants WHERE tenant_id=?3 AND status='active') AND EXISTS (SELECT 1 FROM migration_codes WHERE tenant_id=?3 AND code_hash=?6 AND voucher_id=?4 AND used=0 AND expires_at_utc_ms>?5)")
+          .bind(deviceHash,shortFingerprint,migration.tenant_id,voucher.id,now,codeHash),
+        env.DB.prepare("UPDATE migration_codes SET used=1 WHERE tenant_id=?1 AND code_hash=?2 AND voucher_id=?3 AND used=0 AND expires_at_utc_ms>?4 AND changes()=1")
+          .bind(migration.tenant_id,codeHash,voucher.id,now),
         env.DB.prepare("INSERT INTO sessions (session_hash,tenant_id,voucher_id,device_hash,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,?5,0,?6 WHERE changes()=1")
           .bind(sessionHash,migration.tenant_id,voucher.id,deviceHash,voucher.expires_at_utc_ms,now),
-        env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1 AND voucher_id=?2 AND session_hash<>?3 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?3 AND revoked=0)")
+        env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1 AND voucher_id=?2 AND session_hash<>?3 AND revoked=0 AND EXISTS (SELECT 1 FROM sessions WHERE session_hash=?3 AND revoked=0)")
           .bind(migration.tenant_id,voucher.id,sessionHash),
       ]);
     } catch {
       return reply({error:"migration_session_issue_failed"},503,cors);
     }
-    if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 || (migrationBatch[1]?.meta?.changes ?? 0) !== 1) {
+    if ((migrationBatch[0]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[1]?.meta?.changes ?? 0) !== 1 ||
+        (migrationBatch[2]?.meta?.changes ?? 0) !== 1) {
       return reply({error:"voucher_rebind_failed"},409,cors);
     }
     await auditTenant(env,migration.tenant_id,"DEVICE_MIGRATE","Voucher device binding migrated for "+voucher.id);
