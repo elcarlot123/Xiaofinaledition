@@ -5,6 +5,7 @@ import com.multiai.core.network.api.ChatApiService
 import com.multiai.core.network.model.RelayChatMessageDto
 import com.multiai.core.network.model.RelayChatRequest
 import com.multiai.core.network.model.RelaySseDeltaDto
+import com.multiai.core.network.model.TenantOpenAiChatChunkDto
 import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -35,6 +36,109 @@ class RelaySseClient(
     }
 
     private val deltaAdapter = moshi.adapter(RelaySseDeltaDto::class.java)
+    private val tenantChunkAdapter = moshi.adapter(TenantOpenAiChatChunkDto::class.java)
+
+    /**
+     * Authenticated tenant-scoped OpenAI-compatible SSE. The bearer buyer session and
+     * Device ID are attached by DeviceAuthInterceptor. There is no global-provider fallback.
+     */
+    fun streamTenantChat(
+        relayBaseUrl: String,
+        modelId: String,
+        messages: List<RelayChatMessageDto>,
+        compactMode: Boolean,
+    ): Flow<StreamEvent> = flow {
+        val cleanBase = relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(cleanBase)) {
+            emit(StreamEvent.Failed("Relay endpoint is not configured or invalid."))
+            return@flow
+        }
+        if (modelId.isBlank()) {
+            emit(StreamEvent.Failed("Provider atau model tenant belum dikonfigurasi oleh Admin."))
+            return@flow
+        }
+        val request = RelayChatRequest(
+            model = modelId,
+            messages = messages,
+            stream = true,
+            compactMode = compactMode,
+            maxTokens = if (compactMode) 512 else 2048,
+        )
+        var body: ResponseBody? = null
+        try {
+            val response = chatApiService.streamTenantChatCompletion(
+                tenantChatEndpointUrl = "$cleanBase/v2/chat/completions",
+                request = request,
+            )
+            val activeModelHeader = response.headers()["X-Xiao-Active-Model"]
+            val fallbackFromHeader = response.headers()["X-Xiao-Fallback-From"]
+            if (!response.isSuccessful) {
+                val code = response.code()
+                val locked = code == 401 || code == 403
+                emit(
+                    StreamEvent.Failed(
+                        if (locked) "HTTP $code — tenant session tidak valid atau tidak berwenang."
+                        else "Tenant provider error HTTP $code.",
+                        isLockout = locked,
+                    ),
+                )
+                return@flow
+            }
+            body = response.body()
+            if (body == null) {
+                emit(StreamEvent.Failed("Tenant stream tidak mengembalikan response body."))
+                return@flow
+            }
+            val reader = body.byteStream().bufferedReader(Charsets.UTF_8)
+            var lastModel = activeModelHeader ?: modelId
+            while (currentCoroutineContext().isActive) {
+                val line = reader.readLine() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val payload = trimmed.removePrefix("data:").trim()
+                if (payload.isEmpty()) continue
+                if (payload == "[DONE]") {
+                    emit(StreamEvent.Completed(finalModel = lastModel))
+                    return@flow
+                }
+                val parsed = runCatching { tenantChunkAdapter.fromJson(payload) }.getOrNull()
+                if (parsed == null) {
+                    emit(StreamEvent.Failed("Respons SSE provider tidak valid."))
+                    return@flow
+                }
+                val errorMessage = parsed.error?.message
+                if (!errorMessage.isNullOrBlank()) {
+                    emit(StreamEvent.Failed(SecretRedactor.redact(errorMessage)))
+                    return@flow
+                }
+                val delta = parsed.choices.firstOrNull()?.delta?.content.orEmpty()
+                if (!parsed.model.isNullOrBlank()) lastModel = parsed.model
+                if (delta.isNotEmpty() || !fallbackFromHeader.isNullOrBlank()) {
+                    emit(
+                        StreamEvent.Token(
+                            delta = delta,
+                            activeModel = activeModelHeader ?: lastModel,
+                            fallbackFrom = fallbackFromHeader,
+                        ),
+                    )
+                }
+                if (parsed.choices.firstOrNull()?.finishReason != null) {
+                    emit(StreamEvent.Completed(finalModel = activeModelHeader ?: lastModel))
+                    return@flow
+                }
+            }
+            emit(StreamEvent.Completed(finalModel = activeModelHeader ?: lastModel))
+        } catch (http: retrofit2.HttpException) {
+            val code = http.code()
+            val locked = code == 401 || code == 403
+            emit(StreamEvent.Failed("Tenant HTTP $code.", isLockout = locked))
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            emit(StreamEvent.Failed(SecretRedactor.redact(t.message ?: "Tenant stream interrupted.")))
+        } finally {
+            runCatching { body?.close() }
+        }
+    }.flowOn(Dispatchers.IO)
 
     fun streamChat(
         relayBaseUrl: String,
