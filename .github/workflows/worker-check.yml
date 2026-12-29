@@ -57,5 +57,8 @@ jobs:
       - name: Run tenant provider discovery contract tests
         run: npx tsx --test cloudflare-worker/test/provider_discovery_contract.test.mjs
 
+      - name: Run tenant default and fallback model contract tests
+        run: npx tsx --test cloudflare-worker/test/tenant_model_selection_contract.test.mjs
+
       - name: Run legacy voucher migration contract tests
         run: npx tsx --test cloudflare-worker/test/legacy_migration_contract.test.mjs
