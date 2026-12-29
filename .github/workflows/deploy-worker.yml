@@ -1,6 +1,7 @@
 name: Deploy Cloudflare Worker
 
 on:
+  # Production deploys must never run automatically on pushes or merges.
   workflow_dispatch:
     inputs:
       confirm_production_deploy:
@@ -18,9 +19,14 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Configure required reviewers on the GitHub "production" environment.
+    environment: production
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Require explicit production confirmation
         env:
