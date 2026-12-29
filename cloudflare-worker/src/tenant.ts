@@ -682,10 +682,36 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       id:string;created_at_utc_ms:number;expires_at_utc_ms:number;is_banned:number;
       bound_device_hash:string|null;activated_at_utc_ms:number|null;
     }>();
-    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId || additionalVoucher.is_banned !== 0 ||
-        additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null ||
-        additionalVoucher.created_at_utc_ms > now || additionalVoucher.expires_at_utc_ms <= now) {
+    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId ||
+        additionalVoucher.is_banned !== 0 || additionalVoucher.created_at_utc_ms > now ||
+        additionalVoucher.expires_at_utc_ms <= now) {
       return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
+    }
+
+    // A retry after a lost response is idempotent only when this exact code was
+    // already consumed to extend this same active voucher on this same device.
+    if (additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
+      const receipt = await env.DB.prepare(
+        `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,v.expires_at_utc_ms
+         FROM voucher_renewals r
+         JOIN vouchers v ON v.tenant_id=r.tenant_id AND v.id=r.active_voucher_id
+         WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
+      ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId).first<{
+        active_voucher_id:string;device_hash:string;extended_by_ms:number;expires_at_utc_ms:number;
+      }>();
+      if (!receipt || receipt.device_hash !== buyer.deviceHash) {
+        return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
+      }
+      await clearActivationRateLimit(env,rateLimit.keys);
+      return reply({
+        renewed:true,
+        replayed:true,
+        tenant_id:buyer.tenantId,
+        expires_at_utc_ms:receipt.expires_at_utc_ms,
+        extended_by_ms:receipt.extended_by_ms,
+        consumed_voucher_hint:voucherCode.slice(-4),
+        server_utc_ms:now,
+      },200,cors);
     }
 
     // Use the duration captured by the voucher's creation/expiry timestamps, not the
@@ -706,6 +732,10 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
            WHERE tenant_id=?4 AND id=?5 AND voucher_hash=?6 AND username=?7
              AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL
              AND is_banned=0 AND created_at_utc_ms<=?3 AND expires_at_utc_ms>?3
+             AND NOT EXISTS (
+               SELECT 1 FROM voucher_renewals r
+               WHERE r.tenant_id=?4 AND r.consumed_voucher_id=?5
+             )
              AND EXISTS (
                SELECT 1 FROM sessions s JOIN vouchers current
                  ON current.tenant_id=s.tenant_id AND current.id=s.voucher_id
@@ -732,13 +762,23 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
            WHERE session_hash=?4 AND tenant_id=?1 AND voucher_id=?2
              AND device_hash=?3 AND revoked=0 AND expires_at_utc_ms>?5 AND changes()=1`,
         ).bind(buyer.tenantId,buyer.voucherId,buyer.deviceHash,buyer.sessionHash,now),
+        // Persist a unique receipt so a retry can return success without extending twice.
+        env.DB.prepare(
+          `INSERT INTO voucher_renewals
+            (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+           SELECT ?1,?2,?3,?4,?5,v.expires_at_utc_ms,?6
+           FROM vouchers v
+           WHERE v.tenant_id=?1 AND v.id=?3 AND v.bound_device_hash=?4 AND v.is_banned=0
+             AND changes()=1`,
+        ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId,buyer.deviceHash,extensionMs,now),
       ]);
     } catch {
       return reply({error:"voucher_renewal_failed"},503,cors);
     }
     if ((renewalBatch[0]?.meta?.changes ?? 0) !== 1 ||
         (renewalBatch[1]?.meta?.changes ?? 0) !== 1 ||
-        (renewalBatch[2]?.meta?.changes ?? 0) !== 1) {
+        (renewalBatch[2]?.meta?.changes ?? 0) !== 1 ||
+        (renewalBatch[3]?.meta?.changes ?? 0) !== 1) {
       return reply({error:"voucher_renewal_conflict"},409,cors);
     }
 
@@ -750,6 +790,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     await auditTenant(env,buyer.tenantId,"VOUCHER_RENEWED","Additional voucher "+additionalVoucher.id+" added "+extensionMs+"ms to active voucher "+buyer.voucherId);
     return reply({
       renewed:true,
+      replayed:false,
       tenant_id:buyer.tenantId,
       expires_at_utc_ms:updatedVoucher.expires_at_utc_ms,
       extended_by_ms:extensionMs,
