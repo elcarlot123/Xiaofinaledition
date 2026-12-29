@@ -13,7 +13,10 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "admin_voucher_history",
-    indices = [Index(value = ["created_at_utc_ms"])],
+    indices = [
+        Index(value = ["created_at_utc_ms"]),
+        Index(value = ["tenant_id", "created_at_utc_ms"]),
+    ],
 )
 data class AdminVoucherHistoryEntity(
     @PrimaryKey
@@ -36,4 +39,6 @@ data class AdminVoucherHistoryEntity(
     val createdAtUtcMs: Long,
     @ColumnInfo(name = "expires_at_utc_ms")
     val expiresAtUtcMs: Long,
+    @ColumnInfo(name = "tenant_id", defaultValue = "'seller_001'")
+    val tenantId: String = "seller_001",
 )
