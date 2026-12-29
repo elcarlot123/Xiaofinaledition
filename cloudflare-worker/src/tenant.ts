@@ -682,7 +682,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       id:string;created_at_utc_ms:number;expires_at_utc_ms:number;is_banned:number;
       bound_device_hash:string|null;activated_at_utc_ms:number|null;
     }>();
-    if (!additionalVoucher || additionalVoucher.is_banned !== 0 ||
+    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId || additionalVoucher.is_banned !== 0 ||
         additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null ||
         additionalVoucher.created_at_utc_ms > now || additionalVoucher.expires_at_utc_ms <= now) {
       return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
