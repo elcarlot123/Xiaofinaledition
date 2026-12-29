@@ -614,13 +614,6 @@ export default {
         });
       }
 
-      for (const p of normalized) {
-        const existing = await env.DB.prepare("SELECT 1 FROM voucher_packages WHERE tenant_id='seller_001' AND id=?1")
-          .bind(p.id).first();
-        if (existing) {
-          // Existing seller package IDs are tenant-local; the upsert below replaces this seller's row.
-        }
-      }
       const statements: D1PreparedStatement[] = [
         env.DB.prepare("UPDATE voucher_packages SET is_active=0 WHERE tenant_id = 'seller_001'"),
       ];
