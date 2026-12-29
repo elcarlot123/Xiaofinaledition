@@ -498,8 +498,9 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
     if (req.method === "GET") {
       const rows = await env.DB.prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 ORDER BY sort_order")
-        .bind(tenantId).all();
-      return reply({packages:rows.results ?? []},200,cors);
+        .bind(tenantId).all<any>();
+      const packages=(rows.results??[]).map((item:any)=>({...item,is_active:Number(item.is_active)===1}));
+      return reply({packages,server_utc_ms:now},200,cors);
     }
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     const b = await bodyJson<{packages?:Array<any>}>(req);
@@ -521,8 +522,11 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     }
     try { if(statements.length) await env.DB.batch(statements); } catch { return reply({error:"package_save_failed"},409,cors); }
     const savedCount=b.packages.length;
+    const rows=await env.DB.prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 ORDER BY sort_order")
+      .bind(tenantId).all<any>();
+    const savedPackages=(rows.results??[]).map((item:any)=>({...item,is_active:Number(item.is_active)===1}));
     await auditTenant(env,tenantId,"PACKAGES_SYNC","Saved " + savedCount + " packages");
-    return reply({saved:savedCount},200,cors);
+    return reply({saved:savedCount,packages:savedPackages,server_utc_ms:now},200,cors);
   }
 
   const buyers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/buyers$/);
@@ -719,6 +723,15 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const defaultModel=models.find((item:any)=>item.is_default===1)?.public_model_id??null;
     const fallbackModel=models.find((item:any)=>item.is_fallback===1)?.public_model_id??null;
     return reply(path==="/v2/client/config"?{tenant,models,default_model:defaultModel,fallback_model:fallbackModel}:{models,default_model:defaultModel,fallback_model:fallbackModel},200,cors);
+  }
+
+  if (path === "/v2/client/packages" && req.method === "GET") {
+    const buyer=await getBuyer(req,env);
+    if(!buyer) return reply({error:"unauthorized"},401,cors);
+    const rows=await env.DB.prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
+      .bind(buyer.tenantId).all<any>();
+    const packages=(rows.results??[]).map((item:any)=>({...item,is_active:Number(item.is_active)===1}));
+    return reply({packages,server_utc_ms:now},200,cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {

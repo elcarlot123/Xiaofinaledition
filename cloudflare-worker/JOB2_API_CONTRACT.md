@@ -68,6 +68,10 @@ Session endpoints:
 - `GET /v2/admin/session?tenant_id={tenant_id}` — returns `valid`, `tenant_id`, `admin_id`, and `role`.
 - `POST /v2/admin/logout` — revokes the Seller Admin session associated with `X-Admin-Proof`.
 
+
+
+The legacy import endpoint is compatibility-only: Android must not call it, no tenant requires it, and it must never establish an implicit/default provider. New provider configurations are entered explicitly by each tenant Admin through the provider CRUD endpoints.
+
 ## Seller Admin API
 
 All paths below are tenant-scoped. Except for the platform endpoints and authentication challenge/verify, send `X-Admin-Proof`.
@@ -77,7 +81,7 @@ All paths below are tenant-scoped. Except for the platform endpoints and authent
 | GET | `/v2/platform/tenants` | List tenants | Platform admin |
 | POST | `/v2/platform/tenants` | Create tenant | Platform admin |
 | POST | `/v2/platform/tenants/{tenant_id}/admins` | Provision Seller Admin | Platform admin |
-| POST | `/v2/platform/legacy-provider/import` | Import configured ZephRouter key into `seller_001` | Platform admin |
+| POST | `/v2/platform/legacy-provider/import` | Deprecated one-time legacy migration only; not part of normal tenant provisioning | Platform admin (legacy only) |
 | GET | `/v2/admin/tenants/{tenant_id}/providers` | List provider configs (no token) | Tenant admin |
 | POST | `/v2/admin/tenants/{tenant_id}/providers` | Create provider config | owner/admin/operator |
 | PUT | `/v2/admin/tenants/{tenant_id}/providers/{provider_id}` | Replace provider config and token | owner/admin/operator |
@@ -87,6 +91,7 @@ All paths below are tenant-scoped. Except for the platform endpoints and authent
 | PUT | `/v2/admin/tenants/{tenant_id}/models` | Replace model mappings (max 100) | owner/admin/operator |
 | GET | `/v2/admin/tenants/{tenant_id}/packages` | List packages | Tenant admin |
 | PUT | `/v2/admin/tenants/{tenant_id}/packages` | Replace/sync packages (max 50) | owner/admin/operator |
+| GET | `/v2/client/packages` | Read active packages for authenticated buyer tenant | `Authorization: Bearer <session_token>`, `X-Device-ID`
 | GET | `/v2/admin/tenants/{tenant_id}/buyers` | List tenant buyers and voucher counts | Tenant admin |
 | GET | `/v2/admin/tenants/{tenant_id}/vouchers` | List tenant vouchers | Tenant admin |
 | POST | `/v2/admin/tenants/{tenant_id}/vouchers` | Generate voucher | owner/admin/operator |
@@ -101,7 +106,7 @@ Provider create/replace request:
   "metadata": {}
 }
 ```
-Provider Base URL must be HTTPS and its exact hostname must be included in `PROVIDER_HOST_ALLOWLIST`. The API returns provider metadata and `token_stored`, never plaintext token. The allowlist is a platform-controlled, comma-separated list of exact hostnames; wildcards, unlisted hosts, private/local literal IPs, metadata hosts, credentials in URLs, nonstandard ports, and redirects are rejected.
+Provider Base URL is entered manually by the tenant Admin and must use HTTPS with a public hostname. There is no platform-wide single-host allowlist and no ZephRouter hostname requirement. The Worker rejects IP-literal/private/local targets, URL credentials, unsupported ports, malformed hosts, and redirects; DNS-rebinding protection must also be verified against the deployed Cloudflare egress path. The API returns provider metadata and `token_stored`, never plaintext token.
 
 Model mapping PUT request:
 ```json
@@ -135,6 +140,8 @@ Package PUT request:
 }
 ```
 Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Package IDs are unique within a tenant, not globally; different sellers may both use IDs such as `basic` and `premium`. Package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
+
+Package GET/PUT responses include `packages` and `server_utc_ms`; each package's `is_active` field is a JSON boolean. PUT additionally returns `saved`. `GET /v2/client/packages` returns only active packages for the tenant derived from the authenticated buyer session; caller-supplied tenant identifiers are ignored.
 
 Voucher generation:
 - Header: `Idempotency-Key` (16–64 characters: letters, digits, dot, underscore, hyphen).
@@ -229,6 +236,6 @@ Clients should branch on the stable `error` code, not the human-readable message
 - Never send `tenant_id` as proof of authorization; it is only a selector and the Worker verifies membership.
 - Test every tenant route using two tenants and two different Seller Admin memberships; a token from tenant A must receive a denial for tenant B.
 - Test database-level cross-tenant references for package, voucher/session, provider/model, and buyer/voucher.
-- Test challenge replay, session expiry/revocation, provider token tampering, and provider allowlist rejection.
+- Test challenge replay, session expiry/revocation, provider token tampering, and public HTTPS URL validation, private/internal target rejection, redirects, and DNS rebinding.
 - Do not run migrations against production or deploy the Worker as part of JOB 2 implementation.
 - Worker CORS explicitly allows DELETE for browser-based provider management; native Android clients are not subject to browser CORS.

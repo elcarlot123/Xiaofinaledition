@@ -86,6 +86,8 @@ test("Seller Admin can read packages in its own tenant", async () => {
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.packages[0].id,"seller_001-pkg");
+  assert.equal(body.packages[0].is_active,true);
+  assert.equal(body.server_utc_ms,now);
 });
 
 test("Buyer tenant is derived from session, not caller query parameters", async () => {
@@ -97,6 +99,29 @@ test("Buyer tenant is derived from session, not caller query parameters", async 
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.models[0].public_model_id,"seller_001-model");
+});
+
+test("Buyer package catalog is scoped to the authenticated tenant", async () => {
+  const db=fakeDb({buyerTenant:"seller_001"});
+  const request=new Request("https://worker.test/v2/client/packages?tenant_id=seller_002",{
+    method:"GET",headers:{Authorization:"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+  });
+  const response=await handleTenantRoutes(request,env(db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.packages[0].id,"seller_001-pkg");
+  assert.equal(body.packages[0].is_active,true);
+  assert.equal(body.server_utc_ms,now);
+});
+
+test("Unauthenticated buyer cannot read tenant package catalog", async () => {
+  const response=await handleTenantRoutes(
+    new Request("https://worker.test/v2/client/packages"),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(response.status,401);
 });
 
 test("Unauthenticated buyer cannot read model catalog", async () => {
@@ -136,6 +161,8 @@ test("Tenant package PUT deactivates omitted packages within a tenant-scoped bat
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.saved,0);
+  assert.equal(body.packages[0].is_active,true);
+  assert.equal(body.server_utc_ms,now);
   assert.equal(batchCalls.length,1);
   assert.match(batchCalls[0][0].sql,/UPDATE voucher_packages SET is_active=0,updated_at_utc_ms=\?1 WHERE tenant_id=\?2/);
   assert.deepEqual(batchCalls[0][0].args,[now,"seller_001"]);
