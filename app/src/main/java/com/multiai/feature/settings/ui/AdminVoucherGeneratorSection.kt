@@ -107,7 +107,7 @@ fun AdminVoucherGeneratorSection(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Kode dibuat server dan masa berlaku mulai dihitung sejak voucher dibuat. Kode mentah hanya ditampilkan sementara; masa pemulihan kode maksimal 15 menit.",
+                text = "Kode dibuat server dan masa berlaku mulai dihitung sejak voucher dibuat. Kode disimpan terenkripsi di Riwayat Voucher Admin pada perangkat; pemulihan server untuk permintaan yang terputus tetap maksimal 15 menit.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
