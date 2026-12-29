@@ -8,6 +8,7 @@ SCHEMA = ROOT / "schema.sql"
 MIGRATION = ROOT / "migrations" / "0003_multi_tenant.sql"
 BUYER_MIGRATION = ROOT / "migrations" / "0004_tenant_buyers.sql"
 HARDENING_MIGRATION = ROOT / "migrations" / "0005_tenant_immutability_and_package_safety.sql"
+PACKAGE_KEY_MIGRATION = ROOT / "migrations" / "0006_tenant_scoped_package_ids.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -49,6 +50,7 @@ def run() -> None:
     db.executescript(MIGRATION.read_text(encoding="utf-8"))
     db.executescript(BUYER_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(HARDENING_MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(PACKAGE_KEY_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
@@ -81,6 +83,21 @@ def run() -> None:
     )
     assert db.execute("SELECT buyer_id FROM vouchers WHERE id='seller2-voucher'").fetchone()[0] == "buyer-two"
     assert db.execute("SELECT count(*) FROM buyer_accounts WHERE tenant_id='seller_002' AND username='buyer-two'").fetchone()[0] == 1
+
+    # Package IDs are scoped to a tenant: different sellers can both define "basic".
+    db.execute("INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('basic','seller_001','A Basic',30,10000,1)")
+    db.execute("INSERT INTO voucher_packages(id,tenant_id,name,duration_days,price_idr,is_active) VALUES('basic','seller_002','B Basic',7,5000,1)")
+    assert db.execute("SELECT count(*) FROM voucher_packages WHERE id='basic'").fetchone()[0] == 2
+    db.execute(
+        """INSERT INTO vouchers(id,tenant_id,username,buyer_id,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('basic-voucher-a','seller_001','legacy-user','legacy-user','basic-hash-a',?,0,?,'basic')""",
+        (now + 30 * 86_400_000, now),
+    )
+    db.execute(
+        """INSERT INTO vouchers(id,tenant_id,username,buyer_id,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id)
+           VALUES('basic-voucher-b','seller_002','buyer-two','buyer-two','basic-hash-b',?,0,?,'basic')""",
+        (now + 7 * 86_400_000, now),
+    )
 
     # A voucher cannot be attached to a buyer identity owned by another seller.
     expect_integrity_error(
@@ -190,7 +207,7 @@ def run() -> None:
     db.execute("UPDATE tenants SET status='disabled' WHERE tenant_id='seller_002'")
     assert db.execute("SELECT status FROM tenants WHERE tenant_id='seller_002'").fetchone()[0] == "disabled"
 
-    print("PASS: legacy mapping, tenant/package isolation, session isolation, provider/model isolation, admin credential scoping.")
+    print("PASS: legacy mapping, tenant-local package IDs, tenant/package/buyer/session isolation, provider/model isolation, admin credential scoping.")
     db.close()
 
 
