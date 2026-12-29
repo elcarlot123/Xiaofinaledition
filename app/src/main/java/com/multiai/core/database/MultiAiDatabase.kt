@@ -22,7 +22,7 @@ import com.multiai.core.database.migration.DatabaseMigrations
         VoucherPackageEntity::class,
         AdminVoucherHistoryEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = true,
 )
 abstract class MultiAiDatabase : RoomDatabase() {
