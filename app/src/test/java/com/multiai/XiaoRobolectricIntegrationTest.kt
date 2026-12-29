@@ -664,7 +664,7 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
         val collectJob = launch(mainDispatcher) {
             vm.activePackages.collect {}
         }
