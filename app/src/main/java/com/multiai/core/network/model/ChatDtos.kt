@@ -27,3 +27,26 @@ data class RelaySseDeltaDto(
     val done: Boolean = false,
     val error: String? = null,
 )
+
+@JsonClass(generateAdapter = true)
+data class TenantOpenAiChatChunkDto(
+    val model: String? = null,
+    val choices: List<TenantOpenAiChoiceDto> = emptyList(),
+    val error: TenantOpenAiErrorDto? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantOpenAiChoiceDto(
+    val delta: TenantOpenAiDeltaDto? = null,
+    @Json(name = "finish_reason") val finishReason: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantOpenAiDeltaDto(
+    val content: String? = null,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantOpenAiErrorDto(
+    val message: String? = null,
+)
