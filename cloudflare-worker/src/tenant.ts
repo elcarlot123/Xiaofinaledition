@@ -677,24 +677,22 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       id:string;created_at_utc_ms:number;expires_at_utc_ms:number;is_banned:number;
       bound_device_hash:string|null;activated_at_utc_ms:number|null;
     }>();
-    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId ||
-        additionalVoucher.is_banned !== 0 || additionalVoucher.created_at_utc_ms > now ||
-        additionalVoucher.expires_at_utc_ms <= now) {
+    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId) {
       return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
     }
 
-    // A retry after a lost response is idempotent only when this exact code was
-    // already consumed to extend this same active voucher on this same device.
-    if (additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
-      const receipt = await env.DB.prepare(
-        `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,v.expires_at_utc_ms
-         FROM voucher_renewals r
-         JOIN vouchers v ON v.tenant_id=r.tenant_id AND v.id=r.active_voucher_id
-         WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
-      ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId).first<{
-        active_voucher_id:string;device_hash:string;extended_by_ms:number;expires_at_utc_ms:number;
-      }>();
-      if (!receipt || receipt.device_hash !== buyer.deviceHash) {
+    // Check the immutable renewal receipt before checking the consumed voucher's
+    // current expiry/state. A retry must return the original committed outcome even
+    // after the consumed voucher expires or its row is otherwise no longer reusable.
+    const receipt = await env.DB.prepare(
+      `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,r.expires_at_utc_ms
+       FROM voucher_renewals r
+       WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
+    ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId).first<{
+      active_voucher_id:string;device_hash:string;extended_by_ms:number;expires_at_utc_ms:number;
+    }>();
+    if (receipt) {
+      if (receipt.device_hash !== buyer.deviceHash) {
         return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
       }
       await clearActivationRateLimit(env,rateLimit.keys);
@@ -707,6 +705,12 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         consumed_voucher_hint:voucherCode.slice(-4),
         server_utc_ms:now,
       },200,cors);
+    }
+
+    if (additionalVoucher.is_banned !== 0 || additionalVoucher.created_at_utc_ms > now ||
+        additionalVoucher.expires_at_utc_ms <= now ||
+        additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
+      return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
     }
 
     // Receipt lookup above must precede nonce reservation: if the original 200
