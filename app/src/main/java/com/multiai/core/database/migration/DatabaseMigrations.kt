@@ -97,5 +97,21 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+    /**
+     * Migrates schema v4 -> v5:
+     * - Adds tenant ownership to locally persisted Admin voucher history.
+     * - Existing history is assigned to the legacy seller_001 tenant for compatibility.
+     */
+    val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE `admin_voucher_history` ADD COLUMN `tenant_id` TEXT NOT NULL DEFAULT 'seller_001'",
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_admin_voucher_history_tenant_id_created_at_utc_ms` ON `admin_voucher_history` (`tenant_id`, `created_at_utc_ms`)",
+            )
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }
