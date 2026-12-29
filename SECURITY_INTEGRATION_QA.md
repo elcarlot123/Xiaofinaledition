@@ -120,3 +120,35 @@ Exact observed baseline:
 - The manual-only production workflow change has not yet been merged to `main`; the production workflow remains push-triggered there. The latest PR #30 branch must complete CI after reconciliation.
 - This safety change is not on `main`; it has not changed or deployed production.
 - The branch was reconciled with the latest main and PR #30 returned to a clean mergeable state. CI for the reconciled branch must finish before this change can be marked verified by CI.
+
+
+## 2026-12-29 — Critical deploy hotfix and latest JOB 6 CI
+
+### Production deployment safety — current state
+
+- Main still contains the automatic `push: main` deployment trigger. This remains an active risk until the hotfix is merged.
+- Focused hotfix PR #36: https://github.com/elcarlot123/Xiaofinaledition/pull/36
+- Hotfix branch: `hotfix/disable-auto-production-deploy`
+- Hotfix head: `f22e713625eaa61a21ee309047b4abd627cec247`
+- Diff is one file only: `.github/workflows/deploy-worker.yml`.
+- The production `push` trigger is removed. The only event is `workflow_dispatch`, with required `DEPLOY_PRODUCTION` input and GitHub `production` Environment.
+- YAML parse passed; `workflow_dispatch` exists and `push` does not.
+- Android CI run `52491606778` completed successfully, including unit tests/lint, single-APK assemble and artifact verification. This CI does not execute a production deployment.
+- PR #36 is open and mergeable, not merged. Required reviewers for GitHub Environment `production` still need to be configured by a repository administrator before future deployment dispatch.
+
+### JOB 6 latest candidate CI
+
+- JOB 6 branch latest workflow alignment commit: `15ae22df6a88507183fa4162bfbbf82dfa872ecf`.
+- Worker CI run `52491936533`: PASS. It type-checked and bundled production/staging Worker configs without deployment, then passed local SQLite migration/isolation smoke tests, provider encryption, tenant routes, provider URL/SSRF policy contracts, dynamic model discovery, model fallback/default, and legacy voucher migration contract tests.
+- The migration/isolation log explicitly reports: `PASS: legacy mapping, tenant-local package IDs, tenant/package/buyer/session isolation, provider/model isolation, tenant default/fallback constraints, admin credential scoping.`
+- This is an offline SQLite compatibility test; it is not proof that migrations 0003–0008 have run on live staging or production D1.
+- Android CI run `52491936487` was still in progress at this checkpoint; do not mark the exact combined candidate fully green until it completes.
+- PR #30 remains open and mergeable. Its production workflow is now aligned with the manual-only protected workflow from PR #36, so it will not reintroduce the old push trigger or remove the environment gate.
+
+### Production D1 live read-only verification
+
+- Production D1 `xiaoapipro` still has only migration `0001_add_voucher_generator_idempotency.sql`.
+- The five tenant core tables `tenants`, `tenant_admins`, `tenant_providers`, `tenant_models`, and `buyer_accounts` are absent.
+- This confirms production schema drift against the deployed tenant-aware Worker. Production remains **NO-GO**.
+- No production migration, deployment, secret update, or rollback was performed. Do not attempt production migrations until baseline row counts, schema compatibility, backup/restore, and staging HTTP E2E are established and the owner gives separate explicit authorization.
+
