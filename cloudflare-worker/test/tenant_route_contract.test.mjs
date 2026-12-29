@@ -44,14 +44,7 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
               }
               return {results:[]};
             },
-            async run() {
-              if (sql.includes("INSERT OR IGNORE INTO used_nonces")) {
-                const nonce=args[0];
-                if (usedNonces.has(nonce)) return {meta:{changes:0}};
-                usedNonces.add(nonce);
-              }
-              return {meta:{changes:1}};
-            },
+          async run() { return {meta:{changes:1}}; },
           };
         },
       };
@@ -275,7 +268,14 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
               }
               return {results:[]};
             },
-            async run() { return {meta:{changes:1}}; },
+            async run() {
+              if (sql.includes("INSERT OR IGNORE INTO used_nonces")) {
+                const nonce=args[0];
+                if (usedNonces.has(nonce)) return {meta:{changes:0}};
+                usedNonces.add(nonce);
+              }
+              return {meta:{changes:1}};
+            },
           };
         },
       };
