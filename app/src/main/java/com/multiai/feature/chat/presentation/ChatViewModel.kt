@@ -223,8 +223,8 @@ class ChatViewModel(
                     endpointUrl = "$relay/v2/admin/session?tenant_id=${java.net.URLEncoder.encode(tenantId, Charsets.UTF_8.name())}",
                     adminProofToken = token,
                 )
-                status.valid && status.tenantId == tenantId &&
-                    snapshot.adminProofExpiresAtUtcMs?.let { it > ServerClock.nowUtcMs() } == true
+                // The Worker response is authoritative for session expiry/revocation.
+                status.valid && status.tenantId == tenantId
             } else {
                 val status = voucherApiService.validateAdminSession(
                     endpointUrl = "$relay/v1/admin/session",
@@ -368,14 +368,10 @@ class ChatViewModel(
         if (!SecretRedactor.isSafeRelayBaseUrl(relay) || cleanTenant.isBlank()) {
             return AppResult.Error("Relay atau Tenant ID belum valid.")
         }
-        when (val check = AdminGateVerifier().validateChallengeAndTagFormat(
-            challengeHex = challenge.challengeHex,
-            hmacTagHex = candidateTag,
-            expiresAtUtcMs = challenge.expiresAtUtcMs,
-        )) {
-            AdminGateVerifier.GateValidationResult.LocalFormatValid -> Unit
-            is AdminGateVerifier.GateValidationResult.Denied -> return AppResult.Error(check.reason)
-        }
+        if (!Regex("^[0-9a-fA-F]{64}$").matches(challenge.challengeHex) ||
+            !Regex("^[0-9a-fA-F]{64}$").matches(candidateTag) ||
+            challenge.expiresAtUtcMs <= ServerClock.nowUtcMs()
+        ) return AppResult.Error("Challenge atau HMAC tidak valid/kedaluwarsa.")
         return try {
             val response = voucherApiService.verifyTenantAdmin(
                 endpointUrl = "$relay/v2/admin/auth/verify",
