@@ -4,7 +4,7 @@ Date: 2026-12-29
 Repository: elcarlot123/xiaofinaledition
 Branch: feature/job2-multi-tenant-implementation
 Baseline: 5eacf77ad732295586a2d378fcdfd81c42545546
-Last fully CI-verified implementation/documentation commit: 2d4f7500d006e63fc7e39d5653a1862ae099bcc4
+Last fully CI-verified implementation/documentation commit: 5e7ed98039a517067a4087abcb2db0e20c9ecb3b
 
 ## Summary
 
@@ -28,7 +28,7 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 | G8 — One-time device migration | PASS (code/contract tests) | Both v2 and legacy v1 migration consume the code in the same D1 batch as voucher rebind/session issue; regression tests verify the code is not burned when rebind fails. Live HTTP E2E remains pending. |
 | G9 — Xiao Official / ZephRouter first-seller mapping | PASS (migration/import path) | Legacy rows map to `seller_001`; platform-only import endpoint encrypts the legacy ZephRouter token. Live provider import/connectivity is pending approved Worker secret configuration and provider credential. |
 | G10 — SSRF and outbound provider restrictions | PARTIAL | Legacy and tenant-routed provider calls validate HTTPS base URLs against an exact hostname allowlist and use manual redirect handling; unit tests cover private/local literals, credentials, ports and unlisted hosts. DNS resolution is not pinned, so DNS rebinding is not claimed fully mitigated. |
-| G11 — Build, static checks and automated tests | PASS | Latest Worker CI on commit `2d4f7500d006e63fc7e39d5653a1862ae099bcc4` passed: TypeScript, production/staging Wrangler dry-runs, D1 migration smoke, AES-GCM, tenant route, provider URL and legacy migration contract tests. |
+| G11 — Build, static checks and automated tests | PASS | Latest Worker CI on commit `5e7ed98039a517067a4087abcb2db0e20c9ecb3b` passed: TypeScript, production/staging Wrangler dry-runs, D1 migration smoke, AES-GCM, tenant route, provider URL and legacy migration contract tests. |
 | G12 — Production D1 migration | NOT RUN — explicitly prohibited | Production D1 was not modified. |
 | G13 — Production Worker deployment | NOT RUN — explicitly prohibited | No Worker was deployed. |
 | G14 — Android APK/UI | OUT OF SCOPE | No Android files or APK were changed in JOB 2. |
@@ -37,9 +37,9 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 ## CI evidence
 
 - Workflow: Xiao Api Pro Worker CI
-- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52463213243
-- Run number: #52463213243
-- Tested commit: `2d4f7500d006e63fc7e39d5653a1862ae099bcc4`
+- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52463377194
+- Run number: #52463377194
+- Tested commit: `5e7ed98039a517067a4087abcb2db0e20c9ecb3b`
 - Result: SUCCESS
 - Passed steps:
   1. TypeScript Worker type-check.
@@ -154,8 +154,8 @@ Post-migration live checks:
 
 ## Current verification boundary
 
-- Latest branch head: `2d4f7500d006e63fc7e39d5653a1862ae099bcc4`; PR #23 remains open and unmerged.
-- Branch comparison: 51 commits ahead of `main`, 0 behind. No changes were made to `main`.
+- Latest branch head: `5e7ed98039a517067a4087abcb2db0e20c9ecb3b`; PR #23 remains open and unmerged.
+- Branch comparison: 52 commits ahead of `main`, 0 behind. No changes were made to `main`.
 - Worker CI is green on the latest head. Android CI is not part of JOB 2 and no Android source was changed.
 - Full HTTP-level staging integration and live ZephRouter connectivity are still not verified: the dedicated staging Worker is not deployed and the required staging-only secrets/provider credential are not configured. No production Worker deployment or production D1 migration was performed.
 - Exact-host allowlisting does not pin DNS resolution; this remains a security hardening item before claiming complete SSRF protection.
