@@ -15,6 +15,20 @@ import com.multiai.core.network.model.RefreshUtcResponse
 import com.multiai.core.network.model.SaveVoucherPackagesRequest
 import com.multiai.core.network.model.SaveVoucherPackagesResponse
 import com.multiai.core.network.model.VoucherPackageCatalogResponse
+import com.multiai.core.network.model.TenantAdminChallengeRequest
+import com.multiai.core.network.model.TenantAdminChallengeResponse
+import com.multiai.core.network.model.TenantAdminVerifyRequest
+import com.multiai.core.network.model.TenantAdminVerifyResponse
+import com.multiai.core.network.model.TenantProviderListResponse
+import com.multiai.core.network.model.TenantProviderMutationRequest
+import com.multiai.core.network.model.TenantProviderMutationResponse
+import com.multiai.core.network.model.TenantProviderTestResponse
+import com.multiai.core.network.model.TenantModelDiscoveryResponse
+import com.multiai.core.network.model.TenantModelsResponse
+import com.multiai.core.network.model.TenantModelsMutationRequest
+import com.multiai.core.network.model.TenantModelsMutationResponse
+import com.multiai.core.network.model.TenantBuyerConfigResponse
+
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.Header
@@ -32,6 +46,86 @@ import retrofit2.http.Url
  * - Server holds VOUCHER_PEPPER and ADMIN_HMAC_SECRET; admin sessions are revocable and expire server-side.
  */
 interface VoucherApiService {
+
+    @POST
+    suspend fun requestTenantAdminChallenge(
+        @Url endpointUrl: String,
+        @Body request: TenantAdminChallengeRequest,
+    ): TenantAdminChallengeResponse
+
+    @POST
+    suspend fun verifyTenantAdmin(
+        @Url endpointUrl: String,
+        @Body request: TenantAdminVerifyRequest,
+    ): TenantAdminVerifyResponse
+
+    @GET
+    suspend fun validateTenantAdminSession(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): AdminSessionResponse
+
+    @POST
+    suspend fun revokeTenantAdminSession(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): AdminLogoutResponse
+
+    @GET
+    suspend fun getTenantProviders(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantProviderListResponse
+
+    @POST
+    suspend fun createTenantProvider(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Body request: TenantProviderMutationRequest,
+    ): TenantProviderMutationResponse
+
+    @PUT
+    suspend fun updateTenantProvider(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Body request: TenantProviderMutationRequest,
+    ): TenantProviderMutationResponse
+
+    @retrofit2.http.DELETE
+    suspend fun deleteTenantProvider(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): retrofit2.Response<Unit>
+
+    @POST
+    suspend fun testTenantProvider(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantProviderTestResponse
+
+    @POST
+    suspend fun discoverTenantProviderModels(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantModelDiscoveryResponse
+
+    @GET
+    suspend fun getTenantModels(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantModelsResponse
+
+    @PUT
+    suspend fun saveTenantModels(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Body request: TenantModelsMutationRequest,
+    ): TenantModelsMutationResponse
+
+    @GET
+    suspend fun getTenantBuyerConfig(
+        @Url endpointUrl: String,
+    ): TenantBuyerConfigResponse
 
     @POST
     suspend fun activateVoucher(
