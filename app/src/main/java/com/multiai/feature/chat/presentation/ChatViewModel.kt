@@ -169,7 +169,8 @@ class ChatViewModel(
     private var pendingAdminVoucherRequest: PendingAdminVoucherRequest? = null
 
     val allAdminPackages: StateFlow<List<com.multiai.core.database.entity.VoucherPackageEntity>> =
-        voucherPackageRepository.allPackages
+        currentAdminTenantId
+            .flatMapLatest { tenantId -> voucherPackageRepository.observeAllPackages(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val sessionState: StateFlow<EncryptedSessionStore.SessionSnapshot> = sessionStore.sessionState
@@ -1002,6 +1003,9 @@ class ChatViewModel(
             quotaNote = quotaNote,
             isActive = isActive,
             sortOrder = sortOrder,
+            tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID,
         )
         if (result is AppResult.Success) {
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
@@ -1011,14 +1015,20 @@ class ChatViewModel(
 
     fun toggleAdminPackageActive(packageId: String, active: Boolean) {
         viewModelScope.launch {
-            voucherPackageRepository.toggleActive(packageId, active)
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID
+            voucherPackageRepository.toggleActive(packageId, active, tenantId)
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
         }
     }
 
     fun deleteAdminPackage(packageId: String) {
         viewModelScope.launch {
-            voucherPackageRepository.deletePackage(packageId)
+            val tenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() }
+                ?: LEGACY_ADMIN_TENANT_ID
+            voucherPackageRepository.deletePackage(packageId, tenantId)
             _lastPackageSyncLabel.value = "Lokal • ${currentTimeShort()}"
             _toastMessage.value = "Paket dihapus"
         }
@@ -1026,6 +1036,15 @@ class ChatViewModel(
 
     suspend fun syncAdminPackagesToServer(): AppResult<Int> {
         val tenantContext = tenantAdminContext()
+        val storedTenantId = sessionStore.sessionState.value.adminTenantId
+        if (!storedTenantId.isNullOrBlank() && tenantContext == null) {
+            val blocked = AppResult.Error(
+                "Sesi Admin tenant belum terverifikasi. Masuk kembali ke tenant yang sama sebelum sinkronisasi paket.",
+                httpCode = 401,
+            )
+            _lastPackageSyncLabel.value = "Gagal sync • ${currentTimeShort()}"
+            return blocked
+        }
         val result = if (tenantContext != null) {
             try {
                 val tenantPath = java.net.URLEncoder.encode(
@@ -1066,6 +1085,7 @@ class ChatViewModel(
             voucherPackageRepository.syncAllPackagesToRelay(
                 relayBaseUrl = sessionStore.sessionState.value.relayBaseUrl,
                 adminProofToken = _adminProofToken.value,
+                tenantId = LEGACY_ADMIN_TENANT_ID,
             )
         }
         if (result is AppResult.Success) {
