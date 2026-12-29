@@ -141,7 +141,7 @@ Package PUT request:
 ```
 Allowed currencies are `IDR` and `USD`; the current storage field remains named `price_idr` for compatibility. Package IDs are unique within a tenant, not globally; different sellers may both use IDs such as `basic` and `premium`. Package synchronization deactivates omitted packages rather than deleting rows; packages referenced by vouchers or idempotency records cannot be deleted.
 
-Package GET/PUT responses include `packages` and `server_utc_ms`; each package's `is_active` field is a JSON boolean. PUT additionally returns `saved`. `GET /v2/client/packages` returns only active packages for the tenant derived from the authenticated buyer session; caller-supplied tenant identifiers are ignored.
+Admin package GET returns `packages` with SQLite `is_active` integer flags (`0` or `1`); Admin package PUT returns the number of saved rows in `saved`. `GET /v2/client/packages` returns only active packages for the tenant derived from the authenticated buyer session, with `is_active` as an integer and `server_utc_ms`; caller-supplied tenant identifiers are ignored. Android must use distinct read/write DTOs for these shapes.
 
 Voucher generation:
 - Header: `Idempotency-Key` (16–64 characters: letters, digits, dot, underscore, hyphen).
