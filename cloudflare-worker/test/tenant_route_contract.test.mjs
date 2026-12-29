@@ -412,7 +412,7 @@ test("Voucher renewal replay returns the immutable receipt expiry, not a later a
   });
   const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
     method:"POST",
-    headers:{"Content-Type":"application/json","Authorization:"+"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
     body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-receipt-expiry"}),
   }),env(state.db),cors,now);
 
