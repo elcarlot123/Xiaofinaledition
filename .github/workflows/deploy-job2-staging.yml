@@ -8,6 +8,7 @@ on:
       - "cloudflare-worker/src/**"
       - "cloudflare-worker/wrangler.staging.toml"
       - "cloudflare-worker/test/d1_concurrent_activation_live.mjs"
+      - "cloudflare-worker/test/staging_tenant_http_auth_live.mjs"
       - ".github/workflows/deploy-job2-staging.yml"
   workflow_dispatch:
 
@@ -55,3 +56,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
         run: node cloudflare-worker/test/d1_concurrent_activation_live.mjs
+
+      - name: Run two-tenant HTTP authorization against staging Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ea644ead-d6ae-4bc1-81e0-aa35e41b38e6
+        run: node cloudflare-worker/test/staging_tenant_http_auth_live.mjs
