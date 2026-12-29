@@ -387,7 +387,9 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   const providerTest = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/test$/);
   if (providerTest && req.method === "POST") {
     const [,tenantId,providerId] = providerTest;
-    if (!(await tenantAdmin(req,env,tenantId))) return reply({error:"tenant_admin_required"},403,cors);
+    const ctx = await tenantAdmin(req,env,tenantId);
+    if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
+    if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
     if (!p) return reply({error:"provider_not_found"},404,cors);
