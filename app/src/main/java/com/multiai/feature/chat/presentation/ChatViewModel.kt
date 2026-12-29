@@ -1,6 +1,7 @@
 package com.multiai.feature.chat.presentation
 
 import androidx.lifecycle.ViewModel
+import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.common.security.SecretRedactor
@@ -45,8 +46,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -83,7 +86,9 @@ data class TenantProviderAdminUiState(
     val lastTestReachable: Boolean? = null,
 )
 
-private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String)
+private const val LEGACY_ADMIN_TENANT_ID = "seller_001"
+
+private data class PendingAdminVoucherRequest(val idempotencyKey: String, val username: String, val packageId: String, val tenantId: String?)
 
 private const val MAX_VOUCHER_REFRESH_ATTEMPTS = 3
 
@@ -148,8 +153,13 @@ class ChatViewModel(
     private val _tenantBuyerConfig = MutableStateFlow<TenantBuyerConfigResponse?>(null)
     val tenantBuyerConfig: StateFlow<TenantBuyerConfigResponse?> = _tenantBuyerConfig.asStateFlow()
 
+    private val currentAdminTenantId = sessionStore.sessionState
+        .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
+        .distinctUntilChanged()
+
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
-        adminVoucherHistoryDao.observeHistory()
+        currentAdminTenantId
+            .flatMapLatest { tenantId -> adminVoucherHistoryDao.observeHistory(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _revealedVoucherCodes = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -1019,7 +1029,8 @@ class ChatViewModel(
             )
             return
         }
-        val pending = PendingAdminVoucherRequest(UUID.randomUUID().toString(), username, packageId)
+        val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() }
+        val pending = PendingAdminVoucherRequest(UUID.randomUUID().toString(), username, packageId, tenantId)
         pendingAdminVoucherRequest = pending
         submitAdminVoucherRequest(pending)
     }
@@ -1048,7 +1059,8 @@ class ChatViewModel(
     fun revealAdminVoucherCode(voucherId: String) {
         if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
         viewModelScope.launch {
-            val entry = adminVoucherHistoryDao.findByVoucherId(voucherId) ?: return@launch
+            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            val entry = adminVoucherHistoryDao.findByVoucherId(tenantId, voucherId) ?: return@launch
             val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
             if (code.isNullOrBlank()) {
                 _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
@@ -1064,7 +1076,8 @@ class ChatViewModel(
 
     fun deleteAdminVoucherHistoryEntry(voucherId: String) {
         viewModelScope.launch {
-            adminVoucherHistoryDao.deleteLocalEntry(voucherId)
+            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            adminVoucherHistoryDao.deleteLocalEntry(tenantId, voucherId)
             _revealedVoucherCodes.update { it - voucherId }
             _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
         }
@@ -1094,6 +1107,7 @@ class ChatViewModel(
                 encryptedVoucherCode = encryptedCode,
                 createdAtUtcMs = createdAt,
                 expiresAtUtcMs = expiresAt,
+                tenantId = pending.tenantId ?: LEGACY_ADMIN_TENANT_ID,
             ),
         )
         return true
@@ -1124,7 +1138,7 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 val response = voucherApiService.createAdminVoucher(
-                    endpointUrl = "$relay/v1/admin/vouchers",
+                    endpointUrl = pending.tenantId?.let { tenantId -> "$relay/v2/admin/tenants/${Uri.encode(tenantId)}/vouchers" } ?: "$relay/v1/admin/vouchers",
                     adminProofToken = proof,
                     idempotencyKey = pending.idempotencyKey,
                     request = CreateAdminVoucherRequest(username = pending.username, packageId = pending.packageId),
