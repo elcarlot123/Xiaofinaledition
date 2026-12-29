@@ -69,5 +69,33 @@ object DatabaseMigrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+    /**
+     * Migrates schema v3 -> v4:
+     * - Adds Admin voucher history with only Android Keystore-encrypted voucher codes.
+     */
+    val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `admin_voucher_history` (
+                    `voucher_id` TEXT NOT NULL,
+                    `username` TEXT NOT NULL,
+                    `package_id` TEXT NOT NULL,
+                    `package_name` TEXT NOT NULL,
+                    `duration_days` INTEGER NOT NULL,
+                    `voucher_hint` TEXT NOT NULL,
+                    `encrypted_voucher_code` TEXT NOT NULL,
+                    `created_at_utc_ms` INTEGER NOT NULL,
+                    `expires_at_utc_ms` INTEGER NOT NULL,
+                    PRIMARY KEY(`voucher_id`)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_admin_voucher_history_created_at_utc_ms` ON `admin_voucher_history` (`created_at_utc_ms`)",
+            )
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 }
