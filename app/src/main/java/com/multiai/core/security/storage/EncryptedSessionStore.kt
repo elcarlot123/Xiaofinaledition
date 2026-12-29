@@ -27,6 +27,13 @@ class EncryptedSessionStore(context: Context) {
 
     data class PendingAdminRevocation(val token: String, val relayBaseUrl: String, val tenantId: String? = null)
 
+    data class PendingVoucherCreateRequest(
+        val idempotencyKey: String,
+        val username: String,
+        val packageId: String,
+        val tenantId: String?,
+    )
+
     data class SessionSnapshot(
         val sessionToken: String? = null,
         val username: String? = null,
@@ -277,6 +284,65 @@ class EncryptedSessionStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Persist the non-secret identity of an in-flight voucher create request so process death
+     * cannot silently generate a new Idempotency-Key. The payload is AES-GCM encrypted with
+     * the Android Keystore key; it never contains a voucher code or provider credential.
+     */
+    fun savePendingVoucherCreateRequest(
+        idempotencyKey: String,
+        username: String,
+        packageId: String,
+        tenantId: String?,
+    ): Boolean {
+        val key = idempotencyKey.trim()
+        val cleanUsername = username.trim()
+        val cleanPackageId = packageId.trim()
+        val cleanTenantId = tenantId?.trim().orEmpty()
+        if (!Regex("^[A-Za-z0-9._-]{16,64}$").matches(key) ||
+            !Regex("^[A-Za-z0-9._-]{3,40}$").matches(cleanUsername) ||
+            !Regex("^[A-Za-z0-9._-]{1,64}$").matches(cleanPackageId) ||
+            cleanTenantId.length > 128 ||
+            cleanTenantId.any { it.isISOControl() }
+        ) return false
+
+        fun encode(value: String): String = Base64.encodeToString(
+            value.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+        )
+        val payload = listOf(key, cleanUsername, cleanPackageId, cleanTenantId)
+            .joinToString("|", transform = ::encode)
+        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
+        prefs.edit().putString(K_PENDING_VOUCHER_CREATE, encrypted).apply()
+        return true
+    }
+
+    fun pendingVoucherCreateRequestOrNull(): PendingVoucherCreateRequest? {
+        val payload = decrypt(prefs.getString(K_PENDING_VOUCHER_CREATE, null)) ?: return null
+        val encoded = payload.split("|")
+        if (encoded.size != 4) return null
+        val values = runCatching {
+            encoded.map { item ->
+                String(
+                    Base64.decode(item, Base64.URL_SAFE or Base64.NO_WRAP),
+                    Charsets.UTF_8,
+                )
+            }
+        }.getOrNull() ?: return null
+        val (key, username, packageId, tenantId) = values
+        if (!Regex("^[A-Za-z0-9._-]{16,64}$").matches(key) ||
+            !Regex("^[A-Za-z0-9._-]{3,40}$").matches(username) ||
+            !Regex("^[A-Za-z0-9._-]{1,64}$").matches(packageId) ||
+            tenantId.length > 128 ||
+            tenantId.any { it.isISOControl() }
+        ) return null
+        return PendingVoucherCreateRequest(key, username, packageId, tenantId.ifBlank { null })
+    }
+
+    fun clearPendingVoucherCreateRequest() {
+        prefs.edit().remove(K_PENDING_VOUCHER_CREATE).apply()
+    }
+
     fun clearAdminProofSession() {
         prefs.edit()
             .remove(K_ADMIN_PROOF_TOKEN)
@@ -365,6 +431,7 @@ class EncryptedSessionStore(context: Context) {
         private const val K_PENDING_ADMIN_REVOCATION_TOKEN = "enc_pending_admin_revocation_token"
         private const val K_PENDING_ADMIN_REVOCATION_RELAY = "enc_pending_admin_revocation_relay"
         private const val K_PENDING_ADMIN_REVOCATION_TENANT = "enc_pending_admin_revocation_tenant"
+        private const val K_PENDING_VOUCHER_CREATE = "enc_pending_voucher_create_request"
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
