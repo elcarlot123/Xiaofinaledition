@@ -37,6 +37,7 @@ Apply in order to a backed-up staging database:
 5. `migrations/0006_tenant_scoped_package_ids.sql` (rebuilds `voucher_packages` with `PRIMARY KEY (tenant_id,id)`).
 6. `migrations/0007_tenant_integrity_and_idempotency.sql` (makes idempotency keys tenant-local and closes missing tenant-reference integrity gaps).
 7. `migrations/0008_tenant_model_fallback.sql` (adds optional tenant-scoped fallback model selection and DB constraints).
+8. `migrations/0009_voucher_renewal_receipts.sql` (records a unique, tenant-scoped receipt for each consumed renewal voucher so retries cannot extend twice).
 
 Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
 

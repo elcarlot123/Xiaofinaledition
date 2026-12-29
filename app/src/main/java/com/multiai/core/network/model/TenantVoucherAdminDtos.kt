@@ -54,6 +54,23 @@ data class TenantVoucherDto(
     @Json(name = "device_fingerprint_short") val deviceFingerprintShort: String?,
 )
 
+@JsonClass(generateAdapter = true)
+data class TenantVoucherRenewRequest(
+    @Json(name = "voucher_code") val voucherCode: String,
+    val nonce: String,
+)
+
+@JsonClass(generateAdapter = true)
+data class TenantVoucherRenewResponse(
+    val renewed: Boolean,
+    val replayed: Boolean = false,
+    @Json(name = "tenant_id") val tenantId: String,
+    @Json(name = "expires_at_utc_ms") val expiresAtUtcMs: Long,
+    @Json(name = "extended_by_ms") val extendedByMs: Long,
+    @Json(name = "consumed_voucher_hint") val consumedVoucherHint: String,
+    @Json(name = "server_utc_ms") val serverUtcMs: Long,
+)
+
 /**
  * POST /v2/vouchers/refresh revalidates the current tenant buyer session and
  * returns the voucher's existing server expiry. It does not extend voucher TTL.

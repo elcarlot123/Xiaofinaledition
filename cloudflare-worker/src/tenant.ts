@@ -165,19 +165,20 @@ async function auditTenant(env: TenantEnv, tenantId: string, event: string, deta
     "INSERT INTO audit_logs (id, tenant_id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, ?2, ?3, 'admin', ?4, ?5)",
   ).bind(crypto.randomUUID(), tenantId, event, detail.slice(0, 240), Date.now()).run();
 }
-async function getBuyer(req: Request, env: TenantEnv): Promise<{tenantId:string;voucherId:string;deviceHash:string}|null> {
+async function getBuyer(req: Request, env: TenantEnv): Promise<{tenantId:string;voucherId:string;deviceHash:string;sessionHash:string;username:string}|null> {
   const auth = req.headers.get("Authorization") ?? "";
   const deviceHash = req.headers.get("X-Device-ID") ?? "";
   if (!auth.startsWith("Bearer ") || !/^[0-9a-f]{64}$/i.test(deviceHash)) return null;
   const tokenHash = await pepperedHash(auth.slice(7).trim(), env.SESSION_SIGNING_SECRET);
   return env.DB.prepare(
-    `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash
+    `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash,
+            s.session_hash AS sessionHash, v.username AS username
      FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
      JOIN tenants t ON t.tenant_id=v.tenant_id
      WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
        AND s.revoked=0 AND s.expires_at_utc_ms>?3 AND v.expires_at_utc_ms>?3
        AND v.is_banned=0 AND t.status='active'`,
-  ).bind(tokenHash, deviceHash, Date.now()).first<{tenantId:string;voucherId:string;deviceHash:string}>();
+  ).bind(tokenHash, deviceHash, Date.now()).first<{tenantId:string;voucherId:string;deviceHash:string;sessionHash:string;username:string}>();
 }
 
 export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Record<string,string>, now: number): Promise<Response | null> {
@@ -650,6 +651,159 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     }
     await clearActivationRateLimit(env,rateLimit.keys);
     return reply({session_token:token,tenant_id:voucher.tenant_id,username,expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now},200,cors);
+  }
+
+  if (path === "/v2/vouchers/renew" && req.method === "POST") {
+    const buyer = await getBuyer(req,env);
+    if (!buyer) return reply({error:"unauthorized"},401,cors);
+    const b = await bodyJson<{voucher_code?:string;nonce?:string}>(req);
+    const voucherCode = (b?.voucher_code ?? "").trim();
+    const nonce = (b?.nonce ?? "").trim();
+    if (voucherCode.length < 8 || voucherCode.length > 64 || nonce.length < 12 || nonce.length > 128) {
+      return reply({error:"invalid_payload"},400,cors);
+    }
+
+    const rateLimit = await reserveActivationAttempt(env,buyer.username,req.headers.get("CF-Connecting-IP") ?? "unknown",now);
+    if (rateLimit.limited) {
+      return reply({error:"activation_rate_limited",retry_after_seconds:rateLimit.retryAfterSeconds},429,{...cors,"Retry-After":String(rateLimit.retryAfterSeconds)});
+    }
+
+    await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
+    const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
+      .bind(nonce,now+5*60*1000).run();
+    if ((nonceResult.meta.changes ?? 0) !== 1) return reply({error:"nonce_replayed"},409,cors);
+
+    const voucherHash = await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
+    const additionalVoucher = await env.DB.prepare(
+      `SELECT id,created_at_utc_ms,expires_at_utc_ms,is_banned,bound_device_hash,activated_at_utc_ms
+       FROM vouchers
+       WHERE tenant_id=?1 AND voucher_hash=?2 AND username=?3 AND id<>?4`,
+    ).bind(buyer.tenantId,voucherHash,buyer.username,buyer.voucherId).first<{
+      id:string;created_at_utc_ms:number;expires_at_utc_ms:number;is_banned:number;
+      bound_device_hash:string|null;activated_at_utc_ms:number|null;
+    }>();
+    if (!additionalVoucher || additionalVoucher.id === buyer.voucherId ||
+        additionalVoucher.is_banned !== 0 || additionalVoucher.created_at_utc_ms > now ||
+        additionalVoucher.expires_at_utc_ms <= now) {
+      return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
+    }
+
+    // A retry after a lost response is idempotent only when this exact code was
+    // already consumed to extend this same active voucher on this same device.
+    if (additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
+      const receipt = await env.DB.prepare(
+        `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,v.expires_at_utc_ms
+         FROM voucher_renewals r
+         JOIN vouchers v ON v.tenant_id=r.tenant_id AND v.id=r.active_voucher_id
+         WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
+      ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId).first<{
+        active_voucher_id:string;device_hash:string;extended_by_ms:number;expires_at_utc_ms:number;
+      }>();
+      if (!receipt || receipt.device_hash !== buyer.deviceHash) {
+        return reply({error:"renewal_voucher_invalid_or_used"},403,cors);
+      }
+      await clearActivationRateLimit(env,rateLimit.keys);
+      return reply({
+        renewed:true,
+        replayed:true,
+        tenant_id:buyer.tenantId,
+        expires_at_utc_ms:receipt.expires_at_utc_ms,
+        extended_by_ms:receipt.extended_by_ms,
+        consumed_voucher_hint:voucherCode.slice(-4),
+        server_utc_ms:now,
+      },200,cors);
+    }
+
+    // Use the duration captured by the voucher's creation/expiry timestamps, not the
+    // current package catalog value (which an Admin may have edited since issuing it).
+    const extensionMs = additionalVoucher.expires_at_utc_ms - additionalVoucher.created_at_utc_ms;
+    if (!Number.isSafeInteger(extensionMs) || extensionMs <= 0 || extensionMs > 3650*86400000) {
+      return reply({error:"renewal_duration_invalid"},409,cors);
+    }
+
+    const shortFingerprint = buyer.deviceHash.slice(0,4)+"…"+buyer.deviceHash.slice(-4);
+    let renewalBatch: D1Result[];
+    try {
+      renewalBatch = await env.DB.batch([
+        // Consume the new voucher by binding it to the already-authenticated device.
+        env.DB.prepare(
+          `UPDATE vouchers
+           SET bound_device_hash=?1,device_fingerprint_short=?2,activated_at_utc_ms=?3
+           WHERE tenant_id=?4 AND id=?5 AND voucher_hash=?6 AND username=?7
+             AND bound_device_hash IS NULL AND activated_at_utc_ms IS NULL
+             AND is_banned=0 AND created_at_utc_ms<=?3 AND expires_at_utc_ms>?3
+             AND NOT EXISTS (
+               SELECT 1 FROM voucher_renewals r
+               WHERE r.tenant_id=?4 AND r.consumed_voucher_id=?5
+             )
+             AND EXISTS (
+               SELECT 1 FROM sessions s JOIN vouchers current
+                 ON current.tenant_id=s.tenant_id AND current.id=s.voucher_id
+               WHERE s.session_hash=?8 AND s.tenant_id=?4 AND s.voucher_id=?9
+                 AND s.device_hash=?1 AND s.revoked=0 AND s.expires_at_utc_ms>?3
+                 AND current.username=?7 AND current.bound_device_hash=?1
+                 AND current.is_banned=0 AND current.expires_at_utc_ms>?3
+             )`,
+        ).bind(buyer.deviceHash,shortFingerprint,now,buyer.tenantId,additionalVoucher.id,voucherHash,buyer.username,buyer.sessionHash,buyer.voucherId),
+        // Extend from the current expiry, preserving any time still remaining.
+        env.DB.prepare(
+          `UPDATE vouchers
+           SET expires_at_utc_ms=expires_at_utc_ms+?1
+           WHERE tenant_id=?2 AND id=?3 AND username=?4 AND bound_device_hash=?5
+             AND is_banned=0 AND expires_at_utc_ms>?6 AND changes()=1`,
+        ).bind(extensionMs,buyer.tenantId,buyer.voucherId,buyer.username,buyer.deviceHash,now),
+        // Keep the exact authenticated session in step with the updated voucher expiry.
+        env.DB.prepare(
+          `UPDATE sessions
+           SET expires_at_utc_ms=(
+             SELECT v.expires_at_utc_ms FROM vouchers v
+             WHERE v.tenant_id=?1 AND v.id=?2 AND v.bound_device_hash=?3 AND v.is_banned=0
+           )
+           WHERE session_hash=?4 AND tenant_id=?1 AND voucher_id=?2
+             AND device_hash=?3 AND revoked=0 AND expires_at_utc_ms>?5 AND changes()=1`,
+        ).bind(buyer.tenantId,buyer.voucherId,buyer.deviceHash,buyer.sessionHash,now),
+        // Persist the receipt as the batch's commit guard. D1 batch is atomic on SQL
+        // errors, but a zero-row UPDATE is not an error. If any preceding guarded
+        // UPDATE did not affect exactly one row, changes() is not 1 here; the NULL
+        // tenant_id violates NOT NULL and forces the entire batch to roll back.
+        // The expiry subquery is also NOT NULL, so a missing active voucher aborts.
+        env.DB.prepare(
+          `INSERT INTO voucher_renewals
+            (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
+           VALUES (
+             CASE WHEN changes()=1 THEN ?1 ELSE NULL END,
+             ?2,?3,?4,?5,
+             (SELECT expires_at_utc_ms FROM vouchers
+              WHERE tenant_id=?1 AND id=?3 AND bound_device_hash=?4 AND is_banned=0),
+             ?6
+           )`,
+        ).bind(buyer.tenantId,additionalVoucher.id,buyer.voucherId,buyer.deviceHash,extensionMs,now),
+      ]);
+    } catch {
+      return reply({error:"voucher_renewal_failed"},503,cors);
+    }
+    if ((renewalBatch[0]?.meta?.changes ?? 0) !== 1 ||
+        (renewalBatch[1]?.meta?.changes ?? 0) !== 1 ||
+        (renewalBatch[2]?.meta?.changes ?? 0) !== 1 ||
+        (renewalBatch[3]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"voucher_renewal_conflict"},409,cors);
+    }
+
+    await clearActivationRateLimit(env,rateLimit.keys);
+    const updatedVoucher = await env.DB.prepare(
+      "SELECT expires_at_utc_ms FROM vouchers WHERE tenant_id=?1 AND id=?2 AND bound_device_hash=?3",
+    ).bind(buyer.tenantId,buyer.voucherId,buyer.deviceHash).first<{expires_at_utc_ms:number}>();
+    if (!updatedVoucher) return reply({error:"voucher_renewal_state_unavailable"},503,cors);
+    await auditTenant(env,buyer.tenantId,"VOUCHER_RENEWED","Additional voucher "+additionalVoucher.id+" added "+extensionMs+"ms to active voucher "+buyer.voucherId);
+    return reply({
+      renewed:true,
+      replayed:false,
+      tenant_id:buyer.tenantId,
+      expires_at_utc_ms:updatedVoucher.expires_at_utc_ms,
+      extended_by_ms:extensionMs,
+      consumed_voucher_hint:voucherCode.slice(-4),
+      server_utc_ms:now,
+    },200,cors);
   }
 
   if (path === "/v2/vouchers/refresh" && req.method === "POST") {

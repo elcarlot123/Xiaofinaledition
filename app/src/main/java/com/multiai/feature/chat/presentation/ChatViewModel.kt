@@ -32,6 +32,7 @@ import com.multiai.core.network.model.TenantModelMappingDto
 import com.multiai.core.network.model.TenantModelResponseDto
 import com.multiai.core.network.model.TenantBuyerConfigResponse
 import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
+import com.multiai.core.network.model.TenantVoucherRenewRequest
 import com.multiai.core.network.model.VoucherPackageDto
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
@@ -1222,10 +1223,27 @@ class ChatViewModel(
 
     fun revealAdminVoucherCode(voucherId: String) {
         if (!_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) return
+        // Capture the tenant synchronously with the user's selection. A coroutine
+        // resumed after a tenant switch must never reveal a code from the old tenant.
+        val requestedTenantId = sessionStore.sessionState.value.adminTenantId
+            ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
         viewModelScope.launch {
-            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
-            val entry = adminVoucherHistoryDao.findByVoucherId(tenantId, voucherId) ?: return@launch
+            val entry = adminVoucherHistoryDao.findByVoucherId(requestedTenantId, voucherId) ?: return@launch
+            val tenantStillMatches = {
+                val activeTenantId = sessionStore.sessionState.value.adminTenantId
+                    ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+                activeTenantId == requestedTenantId
+            }
+            if (!tenantStillMatches() || !_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) {
+                return@launch
+            }
+
             val code = sessionStore.decryptAdminVoucherCode(entry.voucherId, entry.encryptedVoucherCode)
+            // Decryption may suspend. Revalidate tenant and Admin state immediately
+            // before publishing plaintext into observable UI state.
+            if (!tenantStillMatches() || !_isAdminUnlocked.value || _adminProofToken.value.isNullOrBlank()) {
+                return@launch
+            }
             if (code.isNullOrBlank()) {
                 _toastMessage.value = "Kode tidak dapat dibuka dari penyimpanan aman perangkat ini."
                 return@launch
@@ -1239,9 +1257,19 @@ class ChatViewModel(
     }
 
     fun deleteAdminVoucherHistoryEntry(voucherId: String) {
+        // Bind the delete to the tenant visible when the user selected this row.
+        // Never re-read tenant identity after the DAO operation has started.
+        val requestedTenantId = sessionStore.sessionState.value.adminTenantId
+            ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
         viewModelScope.launch {
-            val tenantId = sessionStore.sessionState.value.adminTenantId?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
-            adminVoucherHistoryDao.deleteLocalEntry(tenantId, voucherId)
+            adminVoucherHistoryDao.deleteLocalEntry(requestedTenantId, voucherId)
+
+            val activeTenantId = sessionStore.sessionState.value.adminTenantId
+                ?.takeIf { it.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID
+            // The old tenant's row is safely deleted, but don't mutate the newly
+            // active tenant's in-memory reveal state or show a misleading toast.
+            if (activeTenantId != requestedTenantId) return@launch
+
             _revealedVoucherCodes.update { it - voucherId }
             _toastMessage.value = "Riwayat lokal dihapus. Voucher server tidak dihapus atau dibatalkan."
         }
@@ -1742,6 +1770,72 @@ class ChatViewModel(
                 _voucherFeedback.value = SecretRedactor.redact(err.message ?: "Voucher activation failed.")
             }
             _voucherSubmitting.value = false
+        }
+    }
+
+    fun renewVoucher(voucherCode: String) {
+        val snapshot = sessionStore.sessionState.value
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        val sessionToken = snapshot.sessionToken?.takeIf { it.isNotBlank() }
+        val tenantId = snapshot.tenantId?.takeIf { it.isNotBlank() }
+        val cleanCode = voucherCode.trim()
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) {
+            _voucherFeedback.value = "Hubungkan Relay HTTPS sebelum memperpanjang voucher."
+            return
+        }
+        if (sessionToken == null || tenantId == null) {
+            _voucherFeedback.value = "Sesi voucher aktif tidak ditemukan. Aktifkan voucher terlebih dahulu."
+            return
+        }
+        if (cleanCode.length !in 8..64) {
+            _voucherFeedback.value = "Kode voucher tambahan tidak valid."
+            return
+        }
+
+        viewModelScope.launch {
+            _voucherSubmitting.value = true
+            _voucherFeedback.value = null
+            try {
+                val response = voucherApiService.renewTenantVoucher(
+                    endpointUrl = "$relay/v2/vouchers/renew",
+                    request = TenantVoucherRenewRequest(
+                        voucherCode = cleanCode,
+                        nonce = UUID.randomUUID().toString().replace("-", "").take(24),
+                    ),
+                )
+                ServerClock.syncWithServerUtc(response.serverUtcMs)
+                if (!response.renewed || response.tenantId != tenantId ||
+                    response.extendedByMs <= 0L || response.expiresAtUtcMs <= response.serverUtcMs
+                ) {
+                    throw IllegalStateException("Server tidak mengonfirmasi perpanjangan voucher.")
+                }
+                val sessionUpdated = sessionStore.updateVoucherExpiryIfSameSession(
+                    sessionToken = sessionToken,
+                    expiresAtUtcMs = response.expiresAtUtcMs,
+                )
+                if (!sessionUpdated) {
+                    throw IllegalStateException("Sesi voucher berubah; hasil perpanjangan tidak diterapkan ke sesi yang berbeda.")
+                }
+                refreshTenantBuyerConfig()
+                _voucherFeedback.value = if (response.replayed) {
+                    "Perpanjangan sebelumnya sudah berhasil. Masa aktif terbaru berhasil dipulihkan."
+                } else {
+                    "Masa aktif voucher berhasil ditambah berdasarkan durasi kode voucher baru."
+                }
+                _destination.value = AppDestination.CHAT
+            } catch (http: retrofit2.HttpException) {
+                _voucherFeedback.value = when (http.code()) {
+                    401 -> "Sesi voucher tidak aktif. Aktifkan voucher kembali."
+                    403 -> "Kode tambahan tidak valid, sudah digunakan, berbeda tenant, atau bukan milik username ini."
+                    409 -> "Perpanjangan berbenturan dengan permintaan lain. Periksa masa berlaku lalu coba ulang."
+                    429 -> "Terlalu banyak percobaan kode. Coba kembali setelah jeda keamanan."
+                    else -> "Perpanjangan voucher gagal (HTTP ${http.code()})."
+                }
+            } catch (t: Throwable) {
+                _voucherFeedback.value = SecretRedactor.redact(t.message ?: "Perpanjangan voucher gagal.")
+            } finally {
+                _voucherSubmitting.value = false
+            }
         }
     }
 

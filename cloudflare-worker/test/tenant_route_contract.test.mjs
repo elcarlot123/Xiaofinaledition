@@ -215,3 +215,176 @@ test("Multi-tenant voucher activation enforces username/IP abuse limits", async 
   const body=await response.json();
   assert.equal(body.error,"activation_rate_limited");
 });
+
+
+function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChanges = [1,1,1,1]} = {}) {
+  const batches = [];
+  let renewalBatchRolledBack = false;
+  const currentExpiry = now + 5 * 86400000;
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            sql,
+            args,
+            async first() {
+              if (sql.includes("FROM sessions s JOIN vouchers v")) {
+                return {
+                  tenantId:"seller_001",
+                  voucherId:"active-voucher",
+                  deviceHash,
+                  sessionHash:"active-session-hash",
+                  username:"buyer",
+                };
+              }
+              if (sql.includes("FROM voucher_renewals r")) return renewalReceipt;
+              if (sql.includes("voucher_hash=?2") && sql.includes("id<>?4")) {
+                return additionalVoucher ?? {
+                  id:"additional-voucher",
+                  created_at_utc_ms:now-1000,
+                  expires_at_utc_ms:now+30*86400000-1000,
+                  is_banned:0,
+                  bound_device_hash:null,
+                  activated_at_utc_ms:null,
+                };
+              }
+              if (sql.includes("SELECT expires_at_utc_ms FROM vouchers")) {
+                return {expires_at_utc_ms:currentExpiry+30*86400000};
+              }
+              return null;
+            },
+            async all() {
+              if (sql.includes("FROM activation_rate_limits")) {
+                return {results:args.map(key_hash=>({key_hash,window_started_at_utc_ms:now,attempt_count:1}))};
+              }
+              return {results:[]};
+            },
+            async run() { return {meta:{changes:1}}; },
+          };
+        },
+      };
+    },
+    async batch(statements) {
+      batches.push(statements);
+      if (statements[0]?.sql.includes("activation_rate_limits")) {
+        return statements.map(()=>({meta:{changes:1}}));
+      }
+      const results=statements.map((_,index)=>({meta:{changes:renewalChanges[index]??0}}));
+      // Model the final NOT NULL commit guard: a failed conditional UPDATE makes
+      // the receipt INSERT fail, and D1 batch rolls every preceding statement back.
+      if (results.some(result=>(result.meta.changes??0)!==1)) {
+        renewalBatchRolledBack = true;
+        throw new Error("NOT NULL constraint failed: voucher_renewals.tenant_id");
+      }
+      return results;
+    },
+  };
+  return {db,batches,currentExpiry,get renewalBatchRolledBack(){return renewalBatchRolledBack;}};
+}
+
+test("Voucher renewal consumes a different unused voucher and extends the current same-device session atomically", async () => {
+  const state=renewalDb();
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{
+      "Content-Type":"application/json",
+      "Authorization":"Bearer "+buyerToken,
+      "X-Device-ID":deviceHash,
+      "CF-Connecting-IP":"203.0.113.11",
+    },
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-123456"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.renewed,true);
+  assert.equal(body.tenant_id,"seller_001");
+  assert.equal(body.expires_at_utc_ms,state.currentExpiry+30*86400000);
+  assert.equal(body.extended_by_ms,30*86400000);
+  assert.equal(body.consumed_voucher_hint,"1234");
+
+  const renewalBatch=state.batches[1];
+  assert.equal(renewalBatch.length,4);
+  assert.match(renewalBatch[0].sql,/bound_device_hash=\?1/);
+  assert.match(renewalBatch[0].sql,/activated_at_utc_ms=\?3/);
+  assert.match(renewalBatch[0].sql,/s\.session_hash=\?8/);
+  assert.deepEqual(renewalBatch[0].args.slice(0,4),[deviceHash,deviceHash.slice(0,4)+"…"+deviceHash.slice(-4),now,"seller_001"]);
+  assert.match(renewalBatch[1].sql,/expires_at_utc_ms=expires_at_utc_ms\+\?1/);
+  assert.match(renewalBatch[1].sql,/changes\(\)=1/);
+  assert.match(renewalBatch[2].sql,/SET expires_at_utc_ms=\(/);
+  assert.match(renewalBatch[2].sql,/session_hash=\?4/);
+  assert.match(renewalBatch[2].sql,/changes\(\)=1/);
+});
+
+test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
+  const state=renewalDb({
+    additionalVoucher:{
+      id:"additional-voucher",
+      created_at_utc_ms:now-1000,
+      expires_at_utc_ms:now+30*86400000-1000,
+      is_banned:0,
+      bound_device_hash:"d".repeat(64),
+      activated_at_utc_ms:now-500,
+    },
+  });
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-USED-CODE-1234",nonce:"renewal-nonce-used-123"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,403);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
+});
+
+test("Voucher renewal retry returns the receipt for the same active voucher/device without extending twice", async () => {
+  const state=renewalDb({
+    additionalVoucher:{
+      id:"additional-voucher",
+      created_at_utc_ms:now-1000,
+      expires_at_utc_ms:now+30*86400000-1000,
+      is_banned:0,
+      bound_device_hash:deviceHash,
+      activated_at_utc_ms:now-500,
+    },
+    renewalReceipt:{
+      active_voucher_id:"active-voucher",
+      device_hash:deviceHash,
+      extended_by_ms:30*86400000,
+      expires_at_utc_ms:now+35*86400000,
+    },
+  });
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-retry-123"}),
+  }),env(state.db),cors,now);
+
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.renewed,true);
+  assert.equal(body.replayed,true);
+  assert.equal(body.extended_by_ms,30*86400000);
+  assert.equal(body.expires_at_utc_ms,now+35*86400000);
+  assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
+});
+
+test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no-op", async () => {
+  for (const renewalChanges of [[0,0,0,0],[1,0,0,0],[1,1,0,0]]) {
+    const state=renewalDb({renewalChanges});
+    const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+      body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-race-123"}),
+    }),env(state.db),cors,now);
+
+    assert.equal(response.status,503);
+    assert.equal(state.renewalBatchRolledBack,true);
+    const renewalBatch=state.batches[1];
+    assert.equal(renewalBatch.length,4);
+    assert.match(renewalBatch[1].sql,/changes\\(\\)=1/);
+    assert.match(renewalBatch[2].sql,/changes\\(\\)=1/);
+    assert.match(renewalBatch[3].sql,/CASE WHEN changes\\(\\)=1 THEN \\?1 ELSE NULL END/);
+  }
+});
