@@ -54,7 +54,7 @@ async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean
   const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
   if (proof.length < 32) return false;
   const hash = await pepperedHash(proof, env.SESSION_SIGNING_SECRET);
-  const row = await env.DB.prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash=?1")
+  const row = await env.DB.prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash=?1 AND admin_id IS NULL AND tenant_id IS NULL")
     .bind(hash).first<{expires_at_utc_ms:number;revoked:number}>();
   return !!row && row.revoked === 0 && Date.now() < row.expires_at_utc_ms;
 }
@@ -127,7 +127,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const providerId = "provider_legacy_zephrouter";
     const sealed = await encryptTenantSecret(env.ZEPHROUTER_API_KEY,env.PROVIDER_ENCRYPTION_ROOT,LEGACY_TENANT,providerId,1);
     await env.DB.prepare(
-      "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,'ZephRouter',?3,?4,?5,?6,1,'active',?7,?7) ON CONFLICT(tenant_id,provider_id) DO UPDATE SET base_url=excluded.base_url,token_ciphertext=excluded.token_ciphertext,token_nonce=excluded.token_nonce,token_tag=excluded.token_tag,key_version=1,updated_at_utc_ms=excluded.updated_at_utc_ms,status='active',
+      "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,'ZephRouter',?3,?4,?5,?6,1,'active',?7,?7) ON CONFLICT(tenant_id,provider_id) DO UPDATE SET base_url=excluded.base_url,token_ciphertext=excluded.token_ciphertext,token_nonce=excluded.token_nonce,token_tag=excluded.token_tag,key_version=1,updated_at_utc_ms=excluded.updated_at_utc_ms,status='active'",
     ).bind(providerId,LEGACY_TENANT,baseUrl,sealed.ciphertext,sealed.nonce,sealed.tag,now).run();
     await auditTenant(env,LEGACY_TENANT,"LEGACY_PROVIDER_IMPORTED","ZephRouter imported into Xiao Official tenant");
     return reply({imported:true,tenant_id:LEGACY_TENANT,provider_id:providerId,provider_name:"ZephRouter",base_url:baseUrl,plaintext_token_returned:false},200,cors);
@@ -243,7 +243,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
     let metadataJson: string;
-    try { metadataJson = JSON.stringify(metadata); if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata)) throw new Error(); }
+    try { metadataJson = JSON.stringify(metadata) ?? "{}"; if (metadataJson.length > 4000 || !metadata || typeof metadata !== "object" || Array.isArray(metadata) || /token|secret|password|authorization|api[_-]?key/i.test(metadataJson)) throw new Error(); }
     catch { return reply({error:"invalid_provider_metadata"},400,cors); }
     const providerId = crypto.randomUUID();
     const sealed = await encryptTenantSecret(token,env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,1);

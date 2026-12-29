@@ -1,5 +1,6 @@
 import {
   decryptRecoveryPayload,
+  decryptTenantSecret,
   encryptRecoveryPayload,
   hmacSha256Hex,
   pepperedHash,
@@ -158,7 +159,7 @@ async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
   const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
   const now = Date.now();
   const row = await env.DB
-    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL")
     .bind(tokenHash)
     .first<{ expires_at_utc_ms: number; revoked: number }>();
   if (!row) return false;
@@ -370,8 +371,14 @@ export default {
       }
 
       const shortFp = shortFingerprint(deviceHash);
+      const consumedMigration = await env.DB
+        .prepare("UPDATE migration_codes SET used = 1 WHERE tenant_id = 'seller_001' AND code_hash = ?1 AND used = 0 AND expires_at_utc_ms > ?2 RETURNING voucher_id")
+        .bind(codeHash, now)
+        .first<{ voucher_id: string }>();
+      if (!consumedMigration || consumedMigration.voucher_id !== voucher.id) {
+        return json({ error: "Invalid, expired, or already-used migration code" }, 403, cors);
+      }
       await env.DB.batch([
-        env.DB.prepare("UPDATE migration_codes SET used = 1 WHERE tenant_id = 'seller_001' AND code_hash = ?1 AND used = 0 AND expires_at_utc_ms > ?2").bind(codeHash, now),
         env.DB.prepare("UPDATE sessions SET revoked = 1 WHERE tenant_id = 'seller_001' AND voucher_id = ?1").bind(voucher.id),
         env.DB
           .prepare("UPDATE vouchers SET bound_device_hash = ?1, device_fingerprint_short = ?2 WHERE tenant_id = 'seller_001' AND id = ?3")
@@ -474,7 +481,7 @@ export default {
       if (rawProof.length < 32) return json({ valid: false }, 401, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const session = await env.DB
-        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1")
+        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL")
         .bind(tokenHash)
         .first<{ expires_at_utc_ms: number; revoked: number }>();
       if (!session || session.revoked !== 0 || now >= session.expires_at_utc_ms) {
@@ -492,7 +499,7 @@ export default {
       if (rawProof.length < 32) return json({ error: "Admin proof required" }, 400, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const revoked = await env.DB
-        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND revoked = 0")
+        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND admin_id IS NULL AND tenant_id IS NULL AND revoked = 0")
         .bind(tokenHash)
         .run();
       await audit(env.DB, "ADMIN_LOGOUT", deviceHash || "unknown", "Admin proof session revoked", now);
@@ -751,7 +758,22 @@ export default {
         return json({ error: "Attachment limits exceeded" }, 413, cors);
       }
 
-      if (!env.ZEPHROUTER_API_KEY) {
+      let relayEnv: Env = env;
+      const legacyProvider = await env.DB.prepare(
+        "SELECT provider_id,base_url,token_ciphertext,token_nonce,token_tag,key_version FROM tenant_providers WHERE tenant_id = 'seller_001' AND provider_id = 'provider_legacy_zephrouter' AND status = 'active'",
+      ).first<{provider_id:string;base_url:string;token_ciphertext:string;token_nonce:string;token_tag:string;key_version:number}>();
+      if (legacyProvider) {
+        if (!env.PROVIDER_ENCRYPTION_ROOT) return json({ error: "provider_encryption_key_missing" }, 503, cors);
+        try {
+          const token = await decryptTenantSecret(
+            {ciphertext:legacyProvider.token_ciphertext,nonce:legacyProvider.token_nonce,tag:legacyProvider.token_tag},
+            env.PROVIDER_ENCRYPTION_ROOT,"seller_001",legacyProvider.provider_id,legacyProvider.key_version,
+          );
+          relayEnv = {...env,ZEPHROUTER_API_KEY:token,ZEPHROUTER_BASE_URL:legacyProvider.base_url};
+        } catch {
+          return json({ error: "provider_decryption_failed" }, 503, cors);
+        }
+      } else if (!env.ZEPHROUTER_API_KEY) {
         return json({ error: "ZephRouter API key is not configured" }, 503, cors);
       }
 
@@ -761,12 +783,12 @@ export default {
 
       let activeModel = requestedModel;
       let fallbackFrom: string | null = null;
-      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, env);
+      let upstream = await callUpstreamStream(requestedModel, body.messages, maxTokens, relayEnv);
 
       if ((!upstream.ok || !upstream.body) && (upstream.status === 429 || upstream.status >= 500) && fallbackModel !== requestedModel) {
         fallbackFrom = requestedModel;
         activeModel = fallbackModel;
-        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, env);
+        upstream = await callUpstreamStream(fallbackModel, body.messages, maxTokens, relayEnv);
       }
 
       if (!upstream.ok || !upstream.body) {
