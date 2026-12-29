@@ -18,6 +18,9 @@ import com.multiai.core.network.model.CreateAdminVoucherRequest
 import com.multiai.core.network.model.CreateAdminVoucherResponse
 import com.multiai.core.network.model.AdminChallengeResponse
 import com.multiai.core.network.model.AdminVerifyRequest
+import com.multiai.core.network.model.TenantAdminChallengeRequest
+import com.multiai.core.network.model.TenantAdminChallengeResponse
+import com.multiai.core.network.model.TenantAdminVerifyRequest
 import com.multiai.core.network.model.MigrateDeviceRequest
 import com.multiai.core.network.model.RefreshUtcRequest
 import com.multiai.core.network.model.RelayChatMessageDto
@@ -176,10 +179,17 @@ class ChatViewModel(
     private suspend fun retryPendingAdminRevocation() {
         val pending = sessionStore.pendingAdminRevocationOrNull() ?: return
         try {
-            voucherApiService.revokeAdminSession(
-                endpointUrl = "${pending.relayBaseUrl}/v1/admin/logout",
-                adminProofToken = pending.token,
-            )
+            if (!pending.tenantId.isNullOrBlank()) {
+                voucherApiService.revokeTenantAdminSession(
+                    endpointUrl = "${pending.relayBaseUrl}/v2/admin/logout",
+                    adminProofToken = pending.token,
+                )
+            } else {
+                voucherApiService.revokeAdminSession(
+                    endpointUrl = "${pending.relayBaseUrl}/v1/admin/logout",
+                    adminProofToken = pending.token,
+                )
+            }
             sessionStore.clearPendingAdminRevocation()
         } catch (http: retrofit2.HttpException) {
             if (http.code() == 401 || http.code() == 403) {
@@ -207,14 +217,25 @@ class ChatViewModel(
         _destination.value = AppDestination.ADMIN_SETTINGS
 
         try {
-            val status = voucherApiService.validateAdminSession(
-                endpointUrl = "$relay/v1/admin/session",
-                adminProofToken = token,
-            )
-            ServerClock.syncWithServerUtc(status.serverUtcMs)
-            val expiry = status.expiresAtUtcMs
-            if (!status.valid || expiry == null || expiry <= status.serverUtcMs ||
-                !sessionStore.saveAdminProofSession(token, expiry, relay)
+            val tenantId = snapshot.adminTenantId
+            val valid = if (!tenantId.isNullOrBlank()) {
+                val status = voucherApiService.validateTenantAdminSessionV2(
+                    endpointUrl = "$relay/v2/admin/session?tenant_id=${java.net.URLEncoder.encode(tenantId, Charsets.UTF_8.name())}",
+                    adminProofToken = token,
+                )
+                status.valid && status.tenantId == tenantId &&
+                    snapshot.adminProofExpiresAtUtcMs?.let { it > ServerClock.nowUtcMs() } == true
+            } else {
+                val status = voucherApiService.validateAdminSession(
+                    endpointUrl = "$relay/v1/admin/session",
+                    adminProofToken = token,
+                )
+                ServerClock.syncWithServerUtc(status.serverUtcMs)
+                status.valid && status.expiresAtUtcMs?.let { it > status.serverUtcMs } == true
+            }
+            val expiry = snapshot.adminProofExpiresAtUtcMs
+            if (!valid || expiry == null ||
+                !sessionStore.saveAdminProofSession(token, expiry, relay, tenantId)
             ) {
                 sessionStore.clearAdminProofSession()
                 _adminProofToken.value = null
@@ -308,6 +329,80 @@ class ChatViewModel(
             )
         } catch (t: Throwable) {
             AppResult.Error(SecretRedactor.redact(t.message ?: "Challenge request failed."), cause = t)
+        }
+    }
+
+    suspend fun requestTenantAdminChallenge(
+        tenantId: String,
+        username: String,
+    ): AppResult<TenantAdminChallengeResponse> {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        val cleanTenant = tenantId.trim()
+        val cleanUser = username.trim()
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) return AppResult.Error("Hubungkan Relay HTTPS terlebih dahulu.")
+        if (!Regex("^[a-z0-9][a-z0-9._-]{2,39}$").matches(cleanTenant) ||
+            !Regex("^[a-z0-9][a-z0-9._-]{2,39}$").matches(cleanUser)
+        ) return AppResult.Error("Tenant ID atau username Admin tidak valid.")
+        return try {
+            val response = voucherApiService.requestTenantAdminChallenge(
+                endpointUrl = "$relay/v2/admin/auth/challenge",
+                request = TenantAdminChallengeRequest(cleanTenant, cleanUser),
+            )
+            ServerClock.syncWithServerUtc(response.serverUtcMs)
+            AppResult.Success(response)
+        } catch (http: retrofit2.HttpException) {
+            AppResult.Error("Tenant Admin challenge ditolak (HTTP ${http.code()}).", httpCode = http.code())
+        } catch (t: Throwable) {
+            AppResult.Error(SecretRedactor.redact(t.message ?: "Tenant Admin challenge gagal."), cause = t)
+        }
+    }
+
+    suspend fun verifyTenantAdminOnServer(
+        tenantId: String,
+        challenge: TenantAdminChallengeResponse,
+        hmacTagHex: String,
+    ): AppResult<Unit> {
+        val relay = sessionStore.sessionState.value.relayBaseUrl.trim().trimEnd('/')
+        val cleanTenant = tenantId.trim()
+        val candidateTag = hmacTagHex.trim()
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay) || cleanTenant.isBlank()) {
+            return AppResult.Error("Relay atau Tenant ID belum valid.")
+        }
+        when (val check = AdminGateVerifier().validateChallengeAndTagFormat(
+            challengeHex = challenge.challengeHex,
+            hmacTagHex = candidateTag,
+            expiresAtUtcMs = challenge.expiresAtUtcMs,
+        )) {
+            AdminGateVerifier.GateValidationResult.LocalFormatValid -> Unit
+            is AdminGateVerifier.GateValidationResult.Denied -> return AppResult.Error(check.reason)
+        }
+        return try {
+            val response = voucherApiService.verifyTenantAdmin(
+                endpointUrl = "$relay/v2/admin/auth/verify",
+                request = TenantAdminVerifyRequest(
+                    challengeId = challenge.challengeId,
+                    challengeHex = challenge.challengeHex,
+                    nonce = challenge.nonce,
+                    hmacTagHex = candidateTag,
+                ),
+            )
+            val expiry = response.expiresAtUtcMs
+            val proof = response.adminProofToken
+            if (!response.verified || response.tenantId != cleanTenant || proof.isNullOrBlank() ||
+                proof.length < 32 || expiry <= ServerClock.nowUtcMs() ||
+                !sessionStore.saveAdminProofSession(proof, expiry, relay, cleanTenant)
+            ) {
+                return AppResult.Error("Server menolak autentikasi Tenant Admin.", httpCode = 403)
+            }
+            _adminProofToken.value = proof
+            _isAdminUnlocked.value = true
+            _destination.value = AppDestination.ADMIN_SETTINGS
+            _toastMessage.value = "Sesi Tenant Admin aktif hingga 30 hari dan tidak terikat Device ID."
+            AppResult.Success(Unit)
+        } catch (http: retrofit2.HttpException) {
+            AppResult.Error("Tenant Admin verification ditolak (HTTP ${http.code()}).", httpCode = http.code())
+        } catch (t: Throwable) {
+            AppResult.Error(SecretRedactor.redact(t.message ?: "Tenant Admin verification gagal."), cause = t)
         }
     }
 
@@ -479,13 +574,21 @@ class ChatViewModel(
         viewModelScope.launch {
             var serverRevocationConfirmed = proof.isNullOrBlank()
             if (!proof.isNullOrBlank() && SecretRedactor.isSafeRelayBaseUrl(relay)) {
-                val queued = sessionStore.savePendingAdminRevocation(proof, relay)
+                val tenantId = snapshot.adminTenantId
+                val queued = sessionStore.savePendingAdminRevocation(proof, relay, tenantId)
                 if (queued) {
                     try {
-                        voucherApiService.revokeAdminSession(
-                            endpointUrl = "$relay/v1/admin/logout",
-                            adminProofToken = proof,
-                        )
+                        if (!tenantId.isNullOrBlank()) {
+                            voucherApiService.revokeTenantAdminSession(
+                                endpointUrl = "$relay/v2/admin/logout",
+                                adminProofToken = proof,
+                            )
+                        } else {
+                            voucherApiService.revokeAdminSession(
+                                endpointUrl = "$relay/v1/admin/logout",
+                                adminProofToken = proof,
+                            )
+                        }
                         // HTTP 200 confirms the server processed the revoke request.
                         sessionStore.clearPendingAdminRevocation()
                         serverRevocationConfirmed = true
