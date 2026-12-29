@@ -195,6 +195,7 @@ class ChatViewModel(
             retryPendingAdminRevocation()
             restoreAdminSession()
             refreshUtcIfActive()
+            refreshTenantBuyerConfig()
         }
     }
 
@@ -480,6 +481,245 @@ class ChatViewModel(
         } catch (t: Throwable) {
             AppResult.Error(SecretRedactor.redact(t.message ?: "Admin verification failed."), cause = t)
         }
+    }
+
+    private data class TenantAdminContext(
+        val relay: String,
+        val tenantId: String,
+        val proof: String,
+    )
+
+    private fun tenantAdminContext(): TenantAdminContext? {
+        val snapshot = sessionStore.sessionState.value
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        val tenantId = snapshot.adminTenantId?.takeIf { it.isNotBlank() } ?: return null
+        val proof = (_adminProofToken.value ?: snapshot.adminProofToken)?.takeIf { it.isNotBlank() } ?: return null
+        if (!SecretRedactor.isSafeRelayBaseUrl(relay)) return null
+        return TenantAdminContext(relay, tenantId, proof)
+    }
+
+    fun refreshTenantProviderAdminSettings() {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: run {
+                _tenantProviderAdminState.update { it.copy(message = "Verifikasi Tenant Admin terlebih dahulu.", error = true) }
+                return@launch
+            }
+            _tenantProviderAdminState.update { it.copy(isLoading = true, message = null, error = false) }
+            try {
+                val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+                val providers = voucherApiService.getTenantProviders(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers",
+                    context.proof,
+                )
+                val models = voucherApiService.getTenantModels(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/models",
+                    context.proof,
+                )
+                _tenantProviderAdminState.value = _tenantProviderAdminState.value.copy(
+                    providers = providers.providers,
+                    models = models.models,
+                    isLoading = false,
+                    message = "Konfigurasi provider tenant berhasil dimuat.",
+                    error = false,
+                )
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update {
+                    it.copy(isLoading = false, message = SecretRedactor.redact(t.message ?: "Gagal memuat provider tenant."), error = true)
+                }
+            }
+        }
+    }
+
+    fun createTenantProvider(providerName: String, baseUrl: String, apiToken: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val cleanToken = apiToken.trim()
+            if (cleanToken.length < 8 || cleanToken.length > 4096) {
+                _tenantProviderAdminState.update { it.copy(message = "API token harus diisi dan memiliki panjang yang valid.", error = true) }
+                return@launch
+            }
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                val response = voucherApiService.createTenantProvider(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers",
+                    context.proof,
+                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), cleanToken),
+                )
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Provider tersimpan. Token hanya tersimpan terenkripsi di server.", error = false) }
+                refreshTenantProviderAdminSettings()
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menyimpan provider."), error = true) }
+            }
+        }
+    }
+
+    fun updateTenantProvider(providerId: String, providerName: String, baseUrl: String, replacementToken: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
+            val token = replacementToken.trim().takeIf { it.isNotEmpty() }
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                voucherApiService.updateTenantProvider(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath",
+                    context.proof,
+                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), token),
+                )
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = if (token == null) "Provider diperbarui; credential lama dipertahankan." else "Provider dan credential pengganti tersimpan.", error = false) }
+                refreshTenantProviderAdminSettings()
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal memperbarui provider."), error = true) }
+            }
+        }
+    }
+
+    fun deleteTenantProvider(providerId: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                voucherApiService.deleteTenantProvider(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath",
+                    context.proof,
+                )
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Provider dihapus.", error = false) }
+                refreshTenantProviderAdminSettings()
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menghapus provider."), error = true) }
+            }
+        }
+    }
+
+    fun testTenantProvider(providerId: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                val result = voucherApiService.testTenantProvider(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath/test",
+                    context.proof,
+                )
+                _tenantProviderAdminState.update {
+                    it.copy(
+                        isBusy = false,
+                        lastTestReachable = result.reachable,
+                        message = if (result.reachable) "Provider merespons /models (HTTP ${result.status})." else "Test provider gagal: ${result.error ?: result.status}",
+                        error = !result.reachable,
+                    )
+                }
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, lastTestReachable = false, message = SecretRedactor.redact(t.message ?: "Test provider gagal."), error = true) }
+            }
+        }
+    }
+
+    fun discoverTenantProviderModels(providerId: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                val result = voucherApiService.discoverTenantProviderModels(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath/discover-models",
+                    context.proof,
+                )
+                _tenantProviderAdminState.update {
+                    it.copy(
+                        isBusy = false,
+                        discovered = result.models,
+                        message = "Ditemukan ${result.models.size} model; ${result.totalAvailable} tersedia di provider.",
+                        error = false,
+                    )
+                }
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Dynamic model discovery gagal."), error = true) }
+            }
+        }
+    }
+
+    fun saveTenantModelMapping(
+        providerId: String,
+        publicModelId: String,
+        discovered: TenantDiscoveredModelDto,
+        makeDefault: Boolean,
+        makeFallback: Boolean,
+    ) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            if (makeDefault && makeFallback) {
+                _tenantProviderAdminState.update { it.copy(message = "Model default dan fallback harus berbeda.", error = true) }
+                return@launch
+            }
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val current = _tenantProviderAdminState.value.models
+            val newMapping = TenantModelMappingDto(
+                publicModelId = publicModelId.trim(),
+                providerId = providerId,
+                upstreamModelId = discovered.upstreamModelId,
+                displayName = discovered.displayName,
+                isDefault = makeDefault,
+                isFallback = makeFallback,
+                isActive = true,
+                sortOrder = current.size,
+            )
+            val mappings = current.filterNot { it.publicModelId == newMapping.publicModelId }
+                .map {
+                    TenantModelMappingDto(
+                        publicModelId = it.publicModelId,
+                        providerId = it.providerId,
+                        upstreamModelId = it.upstreamModelId,
+                        displayName = it.displayName,
+                        isDefault = if (makeDefault) false else it.isDefault == 1,
+                        isFallback = if (makeFallback) false else it.isFallback == 1,
+                        isActive = it.isActive == 1,
+                        sortOrder = it.sortOrder,
+                    )
+                } + newMapping
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                voucherApiService.saveTenantModels(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/models",
+                    context.proof,
+                    TenantModelsMutationRequest(mappings),
+                )
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Model tenant tersimpan.", error = false) }
+                refreshTenantProviderAdminSettings()
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menyimpan model."), error = true) }
+            }
+        }
+    }
+
+    private suspend fun refreshTenantBuyerConfig() {
+        val snapshot = sessionStore.sessionState.value
+        val relay = snapshot.relayBaseUrl.trim().trimEnd('/')
+        if (snapshot.sessionToken.isNullOrBlank() || snapshot.tenantId.isNullOrBlank() ||
+            !SecretRedactor.isSafeRelayBaseUrl(relay)
+        ) return
+        try {
+            val config = voucherApiService.getTenantBuyerConfig("$relay/v2/client/config")
+            _tenantBuyerConfig.value = config
+            val available = config.models.map { it.publicModelId }.toSet()
+            val current = sessionStore.sessionState.value.selectedModelId
+            if (current.isBlank() || current !in available) {
+                val defaultId = config.defaultModel?.takeIf { it in available }
+                if (defaultId != null) sessionStore.setSelectedModel(defaultId)
+            }
+        } catch (t: Throwable) {
+            _tenantBuyerConfig.value = null
+            _toastMessage.value = SecretRedactor.redact(t.message ?: "Gagal memuat model tenant.")
+        }
+    }
+
+    fun reloadTenantBuyerConfig() {
+        viewModelScope.launch { refreshTenantBuyerConfig() }
     }
 
     fun navigateTo(dest: AppDestination) {
