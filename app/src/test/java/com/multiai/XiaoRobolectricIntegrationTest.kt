@@ -554,6 +554,33 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 request: com.multiai.core.network.model.TenantMigrateVoucherRequest,
             ) = error("unused")
+
+            override suspend fun getTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun saveTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantVoucherPackagesMutationRequest,
+            ) = error("unused")
+
+            override suspend fun getTenantAdminVouchers(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun createTenantAdminVoucher(
+                endpointUrl: String,
+                adminProofToken: String,
+                idempotencyKey: String,
+                request: com.multiai.core.network.model.CreateAdminVoucherRequest,
+            ) = error("unused")
+
+            override suspend fun refreshTenantVoucherSession(
+                endpointUrl: String,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
