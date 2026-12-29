@@ -29,6 +29,44 @@ const ADMIN_TTL = 30 * 24 * 60 * 60 * 1000;
 const CHALLENGE_TTL = 5 * 60 * 1000;
 const MIGRATION_CODE_TTL = 15 * 60 * 1000;
 const LEGACY_TENANT = "seller_001";
+const ACTIVATION_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+interface ActivationRateLimitRow {
+  key_hash: string;
+  window_started_at_utc_ms: number;
+  attempt_count: number;
+}
+
+async function reserveActivationAttempt(
+  env: TenantEnv,
+  username: string,
+  ip: string,
+  now: number,
+): Promise<{limited:boolean;retryAfterSeconds:number;keys:string[]}> {
+  const keys = await Promise.all([
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:user:"+username.toLowerCase()),
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:ip:"+ip),
+  ]);
+  await env.DB.batch(keys.map(key => env.DB.prepare(
+    "INSERT INTO activation_rate_limits (key_hash,window_started_at_utc_ms,attempt_count,updated_at_utc_ms) VALUES (?1,?2,1,?2) ON CONFLICT(key_hash) DO UPDATE SET attempt_count=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN 1 ELSE activation_rate_limits.attempt_count+1 END,window_started_at_utc_ms=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN ?2 ELSE activation_rate_limits.window_started_at_utc_ms END,updated_at_utc_ms=?2",
+  ).bind(key,now,ACTIVATION_RATE_WINDOW_MS)));
+  const rows = await env.DB.prepare(
+    "SELECT key_hash,window_started_at_utc_ms,attempt_count FROM activation_rate_limits WHERE key_hash IN (?1,?2)",
+  ).bind(keys[0],keys[1]).all<ActivationRateLimitRow>();
+  const byKey = new Map((rows.results ?? []).map(row => [row.key_hash,row]));
+  const userRow = byKey.get(keys[0]);
+  const ipRow = byKey.get(keys[1]);
+  const limited = (userRow?.attempt_count ?? 0)>5 || (ipRow?.attempt_count ?? 0)>10;
+  const retryAt = Math.max(
+    (userRow?.attempt_count ?? 0)>5 ? (userRow?.window_started_at_utc_ms ?? now)+ACTIVATION_RATE_WINDOW_MS : now,
+    (ipRow?.attempt_count ?? 0)>10 ? (ipRow?.window_started_at_utc_ms ?? now)+ACTIVATION_RATE_WINDOW_MS : now,
+  );
+  return {limited,retryAfterSeconds:Math.max(1,Math.ceil((retryAt-now)/1000)),keys};
+}
+
+async function clearActivationRateLimit(env: TenantEnv, keys: string[]): Promise<void> {
+  await env.DB.prepare("DELETE FROM activation_rate_limits WHERE key_hash IN (?1,?2)").bind(keys[0],keys[1]).run();
+}
 
 function reply(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
@@ -465,7 +503,9 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
     const b=await bodyJson<{username?:string;voucher_code?:string;nonce?:string}>(req);
     const username=(b?.username??"").trim(), voucherCode=(b?.voucher_code??"").trim(), nonce=(b?.nonce??"").trim();
-    if(!username||!voucherCode||nonce.length<12) return reply({error:"invalid_payload"},400,cors);
+    if(!/^[A-Za-z0-9._-]{3,40}$/.test(username)||voucherCode.length<8||voucherCode.length>64||nonce.length<12||nonce.length>128) return reply({error:"invalid_payload"},400,cors);
+    const rateLimit=await reserveActivationAttempt(env,username,req.headers.get("CF-Connecting-IP")??"unknown",now);
+    if(rateLimit.limited) return reply({error:"activation_rate_limited",retry_after_seconds:rateLimit.retryAfterSeconds},429,{...cors,"Retry-After":String(rateLimit.retryAfterSeconds)});
     await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
     const nonceResult=await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)").bind(nonce,now+5*60*1000).run();
     if((nonceResult.meta.changes??0)!==1) return reply({error:"nonce_replayed"},409,cors);
@@ -489,6 +529,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if ((activationBatch[0]?.meta?.changes ?? 0) !== 1 || (activationBatch[1]?.meta?.changes ?? 0) !== 1) {
       return reply({error:"voucher_already_activated"},409,cors);
     }
+    await clearActivationRateLimit(env,rateLimit.keys);
     return reply({session_token:token,tenant_id:voucher.tenant_id,username,expires_at_utc_ms:voucher.expires_at_utc_ms,server_utc_ms:now},200,cors);
   }
 
