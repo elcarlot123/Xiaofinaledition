@@ -4,11 +4,13 @@ Date: 2026-12-29
 Repository: elcarlot123/xiaofinaledition
 Branch: feature/job2-multi-tenant-implementation
 Baseline: 5eacf77ad732295586a2d378fcdfd81c42545546
-Last code/test commit before this report: c48d7a1d8c5397256291b36627e46d089cc360be
+Last fully CI-verified implementation commit: ab8302ea4a82b15430514e54b87af3ed7108b463
 
 ## Summary
 
-The backend multi-tenant implementation has passed the current automated CI suite and a live, non-production Cloudflare D1 migration/isolation rehearsal. Migrations 0003–0005 were applied to a dedicated staging database after the baseline schema. Cross-tenant inserts and tenant-identity mutations were rejected by D1 constraints/triggers; the foreign-key check returned zero violations.
+The backend multi-tenant implementation has passed the automated CI suite and a live, non-production Cloudflare D1 migration/isolation rehearsal. Migrations 0003–0006 were applied to a dedicated staging database after the baseline schema. Cross-tenant inserts and tenant-identity mutations were rejected by D1 constraints/triggers; the foreign-key check returned zero violations.
+
+Migration 0006 changes package identity from a globally unique ID to a tenant-local composite primary key, allowing different sellers to independently use package IDs such as `basic` and `premium`.
 
 The production database `xiaoapipro` was not modified. No Worker deployment, production migration, production secret change, or merge to `main` was performed.
 
@@ -16,17 +18,17 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 
 | GOAL | Status | Evidence |
 |---|---|---|
-| G1 — Tenant-aware D1 schema and migrations | PASS | Baseline schema plus migrations 0003, 0004 and 0005 applied successfully to the dedicated staging D1 database. |
+| G1 — Tenant-aware D1 schema and migrations | PASS | Baseline schema plus migrations 0003, 0004, 0005 and 0006 applied successfully to dedicated staging D1. |
 | G2 — Per-admin identity, credential and membership | PASS (backend implementation) | Per-admin identities, tenant membership, challenge/verify, 30-day session, logout and tenant membership checks implemented; credential ciphertext uses a dedicated AES-GCM key. Android client compatibility remains with JOB 3. |
 | G3 — Per-tenant provider configuration | PASS (backend implementation) | Tenant-scoped provider create/list/update/delete/test endpoints; API token is encrypted and never returned by list/config responses. |
 | G4 — API token encryption and key separation | PASS | AES-256-GCM with HKDF tenant/provider-scoped keys and AAD; admin credential uses a separate key and tenant/admin AAD; round-trip, wrong-tenant/provider, tamper and recovery-AAD tests pass. |
 | G5 — Tenant model catalog and provider routing | PASS (backend implementation) | Tenant-scoped model mappings and buyer chat routing resolve public model IDs only inside the authenticated buyer tenant; composite provider/model FK rejects cross-tenant provider references. |
-| G6 — Voucher, package and buyer isolation | PASS | D1 triggers and foreign keys reject cross-tenant package/voucher, session/voucher, buyer/voucher, migration-code/voucher, idempotency/package and model/provider relationships. Tenant identity changes and deletion of referenced packages are rejected. |
-| G7 — One-time voucher activation | PASS (implementation + route contract) | Conditional one-time binding and D1 batch issue the buyer session only when the binding succeeds; activation endpoint has username/IP abuse limits (5/user and 10/IP per 15 minutes). |
-| G8 — One-time device migration | PASS (implementation + route contract) | Migration-code consumption now occurs in the same D1 batch as the voucher rebind/session issue; old sessions are revoked, replay is rejected, and voucher expiry is unchanged. |
-| G9 — Xiao Official / ZephRouter first-seller mapping | PASS (migration/import path) | Legacy rows map to `seller_001`; platform-only import endpoint encrypts the legacy ZephRouter token. Live provider import/connectivity is pending production Worker secret access and an approved staging provider credential. |
+| G6 — Voucher, package and buyer isolation | PASS | D1 rejects cross-tenant package/voucher, session/voucher, buyer/voucher, migration-code/voucher, idempotency/package and model/provider relationships. Tenant identity changes and deletion of referenced packages are rejected. Duplicate package IDs across different tenants are allowed and tested. |
+| G7 — One-time voucher activation | PASS (implementation + route contract) | Conditional one-time binding and D1 batch issue the buyer session only when binding succeeds; activation endpoint has username/IP abuse limits (5/user and 10/IP per 15 minutes). |
+| G8 — One-time device migration | PASS (implementation + route contract) | Migration-code consumption occurs in the same D1 batch as voucher rebind/session issue; old sessions are revoked, replay is rejected, and voucher expiry is unchanged. |
+| G9 — Xiao Official / ZephRouter first-seller mapping | PASS (migration/import path) | Legacy rows map to `seller_001`; platform-only import endpoint encrypts the legacy ZephRouter token. Live provider import/connectivity is pending approved Worker secret configuration and provider credential. |
 | G10 — SSRF and outbound provider restrictions | PASS (configuration enforced) | HTTPS-only exact-host allowlist; private/local IP literals, metadata hosts, URL credentials and nonstandard ports rejected; redirects are not followed. |
-| G11 — Build, static checks and automated tests | PASS | GitHub Actions run #47 passed: TypeScript type-check, Wrangler dry-run bundle, D1 migration/isolation smoke test, AES-GCM contract tests and Worker tenant route contract tests. |
+| G11 — Build, static checks and automated tests | PASS | GitHub Actions run #54 passed: TypeScript type-check, Wrangler dry-run bundle, D1 migration/isolation smoke test, AES-GCM contract tests and Worker tenant route contract tests. |
 | G12 — Production D1 migration | NOT RUN — explicitly prohibited | Production D1 was not modified. |
 | G13 — Production Worker deployment | NOT RUN — explicitly prohibited | No Worker was deployed. |
 | G14 — Android APK/UI | OUT OF SCOPE | No Android files or APK were changed in JOB 2. |
@@ -35,14 +37,14 @@ The production database `xiaoapipro` was not modified. No Worker deployment, pro
 ## CI evidence
 
 - Workflow: Xiao Api Pro Worker CI
-- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52456186055
-- Run number: #47
-- Tested commit: `c48d7a1d8c5397256291b36627e46d089cc360be`
+- Run: https://github.com/elcarlot123/Xiaofinaledition/actions/runs/52456725673
+- Run number: #54
+- Tested commit: `ab8302ea4a82b15430514e54b87af3ed7108b463`
 - Result: SUCCESS
 - Passed steps:
   1. TypeScript Worker type-check.
   2. Wrangler bundle dry-run (no deployment).
-  3. Multi-tenant D1 migration/isolation smoke test.
+  3. Multi-tenant D1 migration/isolation smoke test, including tenant-local package IDs.
   4. Provider AES-GCM encryption contract tests.
   5. Worker tenant route contract tests.
 
@@ -60,21 +62,25 @@ Applied in order:
 2. `migrations/0003_multi_tenant.sql`
 3. `migrations/0004_tenant_buyers.sql`
 4. `migrations/0005_tenant_immutability_and_package_safety.sql`
+5. `migrations/0006_tenant_scoped_package_ids.sql`
 
 Live D1 checks:
-- All four schema/migration operations returned success.
+- All schema/migration operations returned success.
 - `PRAGMA foreign_keys` returned `1`.
-- `PRAGMA foreign_key_check` returned zero rows.
-- Seeded two isolated tenant records and verified one package, buyer, provider, model, voucher and session per tenant.
-- D1 rejected all nine negative cases: cross-tenant package→voucher, voucher→session, provider→model, buyer→voucher, voucher→migration-code, package→idempotency, voucher tenant reassignment, package tenant reassignment, and deletion of a referenced package.
-- Rejected SQL errors matched the expected tenant-isolation trigger or foreign-key constraint.
-- Staging test records are retained in the staging-only database for follow-up QA; no production records were touched.
+- `PRAGMA foreign_key_check` returned zero rows after migration 0006 and test inserts.
+- Seeded two isolated tenants with their own packages, buyers, providers, models, vouchers and sessions.
+- D1 rejected nine negative cases: cross-tenant package→voucher, voucher→session, provider→model, buyer→voucher, voucher→migration-code, package→idempotency, voucher tenant reassignment, package tenant reassignment, and deletion of a referenced package.
+- Two different tenants successfully created package rows with the same `id='shared-basic'`; the tenant-local composite primary key retained both rows.
+- Vouchers in each tenant successfully referenced their own `shared-basic` package. A cross-tenant package reference remained rejected.
+- Legacy package upsert using `ON CONFLICT(tenant_id,id)` succeeded.
+- Staging test records are retained in this staging-only database for follow-up QA; no production records were touched.
 
 ## Source files in JOB 2 scope
 
 - `cloudflare-worker/migrations/0003_multi_tenant.sql`
 - `cloudflare-worker/migrations/0004_tenant_buyers.sql`
 - `cloudflare-worker/migrations/0005_tenant_immutability_and_package_safety.sql`
+- `cloudflare-worker/migrations/0006_tenant_scoped_package_ids.sql`
 - `cloudflare-worker/src/tenant.ts`
 - `cloudflare-worker/src/index.ts`
 - `cloudflare-worker/src/crypto.ts`
@@ -89,7 +95,7 @@ Live D1 checks:
 1. Configure the actual production Worker Secrets independently: `PROVIDER_ENCRYPTION_ROOT`, `ADMIN_CREDENTIAL_ENCRYPTION_KEY`, and existing HMAC/session/voucher/recovery secrets.
 2. Confirm the live ZephRouter hostname and set the exact approved `PROVIDER_HOST_ALLOWLIST`.
 3. Import the actual ZephRouter API token through the platform-only import route and verify connectivity in an approved staging Worker. Do not put the token in source, APK, logs or GitHub.
-4. Run full HTTP-level staging integration with real D1 binding for Seller Admin challenge/verify/session/logout, provider/model CRUD, voucher creation/activation/migration, buyer config and streaming chat.
+4. Run full HTTP-level staging integration with a Worker bound to the staging D1 for Seller Admin challenge/verify/session/logout, provider/model CRUD, voucher creation/activation/migration, buyer config and streaming chat.
 5. Only after separate approval: rehearse production D1 migration against a verified backup and real production migration history. Never apply staging migration scripts blindly to production.
 6. Obtain separate explicit approval before production D1 migration or Worker deployment.
 
