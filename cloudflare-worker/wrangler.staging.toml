@@ -2,7 +2,6 @@ name = "xiao-api-pro-relay-job2-staging"
 main = "src/index.ts"
 compatibility_date = "2026-01-15"
 compatibility_flags = ["nodejs_compat"]
-migrations_dir = "migrations"
 
 [vars]
 DEFAULT_MODEL = "zr/qwen3-coder-30b"
@@ -13,3 +12,4 @@ ALLOWED_ORIGIN = "https://staging.invalid"
 binding = "DB"
 database_name = "xiaoapipro-job2-staging"
 database_id = "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"
+migrations_dir = "migrations"

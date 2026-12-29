@@ -1,5 +1,8 @@
 -- JOB 2 hardening: make idempotency keys tenant-local and enforce missing legacy-table relationships.
 -- Existing records are copied without changing encrypted response or expiry metadata.
+-- These package triggers reference voucher_idempotency and must be detached during the table rebuild.
+DROP TRIGGER IF EXISTS trg_packages_id_immutable_when_referenced;
+DROP TRIGGER IF EXISTS trg_packages_delete_when_referenced;
 DROP INDEX IF EXISTS uq_voucher_idempotency_tenant_key;
 DROP INDEX IF EXISTS index_voucher_idempotency_expiry;
 DROP TABLE IF EXISTS voucher_idempotency_rebuilt;
@@ -29,6 +32,20 @@ FROM voucher_idempotency;
 DROP TABLE voucher_idempotency;
 ALTER TABLE voucher_idempotency_rebuilt RENAME TO voucher_idempotency;
 CREATE INDEX idx_voucher_idempotency_expiry ON voucher_idempotency(ciphertext_expires_at_utc_ms);
+
+CREATE TRIGGER trg_packages_id_immutable_when_referenced
+BEFORE UPDATE OF id ON voucher_packages
+WHEN NEW.id IS NOT OLD.id AND (
+  EXISTS(SELECT 1 FROM vouchers v WHERE v.tenant_id=OLD.tenant_id AND v.package_id=OLD.id) OR
+  EXISTS(SELECT 1 FROM voucher_idempotency i WHERE i.tenant_id=OLD.tenant_id AND i.package_id=OLD.id)
+)
+BEGIN SELECT RAISE(ABORT,'referenced package id is immutable'); END;
+
+CREATE TRIGGER trg_packages_delete_when_referenced
+BEFORE DELETE ON voucher_packages
+WHEN EXISTS(SELECT 1 FROM vouchers v WHERE v.tenant_id=OLD.tenant_id AND v.package_id=OLD.id)
+  OR EXISTS(SELECT 1 FROM voucher_idempotency i WHERE i.tenant_id=OLD.tenant_id AND i.package_id=OLD.id)
+BEGIN SELECT RAISE(ABORT,'referenced package cannot be deleted; deactivate it instead'); END;
 
 CREATE TRIGGER trg_idempotency_tenant_immutable
 BEFORE UPDATE OF tenant_id ON voucher_idempotency
