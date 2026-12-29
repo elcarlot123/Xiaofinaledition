@@ -20,7 +20,6 @@ export interface Env {
   VOUCHER_RECOVERY_KEY?: string;
   PROVIDER_ENCRYPTION_ROOT?: string;
   ADMIN_CREDENTIAL_ENCRYPTION_KEY?: string;
-  PROVIDER_HOST_ALLOWLIST?: string;
   ALLOWED_ORIGIN?: string;
 }
 
