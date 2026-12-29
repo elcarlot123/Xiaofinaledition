@@ -219,6 +219,7 @@ test("Multi-tenant voucher activation enforces username/IP abuse limits", async 
 
 function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChanges = [1,1,1,1]} = {}) {
   const batches = [];
+  let renewalBatchRolledBack = false;
   const currentExpiry = now + 5 * 86400000;
   const db = {
     prepare(sql) {
@@ -269,10 +270,17 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
       if (statements[0]?.sql.includes("activation_rate_limits")) {
         return statements.map(()=>({meta:{changes:1}}));
       }
-      return statements.map((_,index)=>({meta:{changes:renewalChanges[index]??0}}));
+      const results=statements.map((_,index)=>({meta:{changes:renewalChanges[index]??0}}));
+      // Model the final NOT NULL commit guard: a failed conditional UPDATE makes
+      // the receipt INSERT fail, and D1 batch rolls every preceding statement back.
+      if (results.some(result=>(result.meta.changes??0)!==1)) {
+        renewalBatchRolledBack = true;
+        throw new Error("NOT NULL constraint failed: voucher_renewals.tenant_id");
+      }
+      return results;
     },
   };
-  return {db,batches,currentExpiry};
+  return {db,batches,currentExpiry,get renewalBatchRolledBack(){return renewalBatchRolledBack;}};
 }
 
 test("Voucher renewal consumes a different unused voucher and extends the current same-device session atomically", async () => {
@@ -362,16 +370,21 @@ test("Voucher renewal retry returns the receipt for the same active voucher/devi
   assert.equal(state.batches.filter(batch=>batch.length===4).length,0);
 });
 
-test("Voucher renewal rejects a no-op/racing consume so a second request cannot add duration twice", async () => {
-  const state=renewalDb({renewalChanges:[0,0,0,0]});
-  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
-    method:"POST",
-    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
-    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-race-123"}),
-  }),env(state.db),cors,now);
+test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no-op", async () => {
+  for (const renewalChanges of [[0,0,0,0],[1,0,0,0],[1,1,0,0]]) {
+    const state=renewalDb({renewalChanges});
+    const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+      body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-race-123"}),
+    }),env(state.db),cors,now);
 
-  assert.equal(response.status,409);
-  const renewalBatch=state.batches[1];
-  assert.match(renewalBatch[1].sql,/changes\(\)=1/);
-  assert.match(renewalBatch[2].sql,/changes\(\)=1/);
+    assert.equal(response.status,503);
+    assert.equal(state.renewalBatchRolledBack,true);
+    const renewalBatch=state.batches[1];
+    assert.equal(renewalBatch.length,4);
+    assert.match(renewalBatch[1].sql,/changes\\(\\)=1/);
+    assert.match(renewalBatch[2].sql,/changes\\(\\)=1/);
+    assert.match(renewalBatch[3].sql,/CASE WHEN changes\\(\\)=1 THEN \\?1 ELSE NULL END/);
+  }
 });
