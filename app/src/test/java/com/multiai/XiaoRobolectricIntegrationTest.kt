@@ -1103,7 +1103,7 @@ class XiaoRobolectricIntegrationTest {
             val readyPlan = ready as com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.OrderLaunchPlan.Ready
             assertTrue(com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.isSafeWhatsAppOrderUrl(readyPlan.waUrl))
             assertFalse(readyPlan.redactedMessage.contains(deviceIdProvider.deviceIdHash()))
-            deviceIdProvider.rawIdForRedactionOnly()?.takeIf { it.length >= 6 }?.let { rawId ->
+            deviceIdProvider.rawIdForRedactionOnly().takeIf { it.length >= 6 }?.let { rawId ->
                 assertFalse(readyPlan.redactedMessage.contains(rawId))
             }
 
