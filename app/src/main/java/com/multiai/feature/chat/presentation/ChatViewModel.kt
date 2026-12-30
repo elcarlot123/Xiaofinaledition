@@ -190,6 +190,15 @@ class ChatViewModel(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val adminManualPaymentConfig: StateFlow<com.multiai.feature.voucher.domain.ManualPaymentConfig?> =
+        sessionStore.sessionState
+            .map { snapshot ->
+                snapshot.adminTenantId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let(sessionStore::manualPaymentConfigForTenant)
+            }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val sessionState: StateFlow<EncryptedSessionStore.SessionSnapshot> = sessionStore.sessionState
 
     val threads: StateFlow<List<ThreadEntity>> = _searchQuery
