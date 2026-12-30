@@ -16,7 +16,8 @@ data class ManualPaymentConfig(
             if (method.length > 60 || note.length > 1000 || qris.length > 2000) return null
             val combined = listOf(method, note, qris).joinToString("\n")
             if (combined.any { it.isISOControl() && it !in '\n'..'\r' }) return null
-            if (DANGEROUS_SCHEME.containsMatchIn(combined)) return null
+            val qrisScheme = URI_SCHEME.find(qris)?.groupValues?.get(1)?.lowercase()
+            if (qrisScheme != null && qrisScheme != "https") return null
             val safeMethod = SecretRedactor.redact(method)
             val safeNote = SecretRedactor.redact(note)
             val safeQris = SecretRedactor.redact(qris)
@@ -24,8 +25,6 @@ data class ManualPaymentConfig(
             return ManualPaymentConfig(safeMethod, safeNote, safeQris)
         }
 
-        private val DANGEROUS_SCHEME = Regex(
-            "(?i)(?:javascript|intent|data|file|content|ftp|http):\\s*",
-        )
+        private val URI_SCHEME = Regex("(?i)^([a-z][a-z0-9+.-]*):")
     }
 }
