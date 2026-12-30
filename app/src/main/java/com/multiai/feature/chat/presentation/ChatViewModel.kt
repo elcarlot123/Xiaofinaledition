@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -158,6 +159,7 @@ class ChatViewModel(
     private val currentAdminTenantId = sessionStore.sessionState
         .map { it.adminTenantId?.takeIf { tenantId -> tenantId.isNotBlank() } ?: LEGACY_ADMIN_TENANT_ID }
         .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LEGACY_ADMIN_TENANT_ID)
 
     val adminVoucherHistory: StateFlow<List<AdminVoucherHistoryEntity>> =
         currentAdminTenantId
@@ -201,6 +203,15 @@ class ChatViewModel(
     private var voucherRefreshJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            var previousTenantId: String? = null
+            currentAdminTenantId.collect { tenantId ->
+                if (previousTenantId != null && previousTenantId != tenantId) {
+                    clearAdminVoucherCodeFromMemory()
+                }
+                previousTenantId = tenantId
+            }
+        }
         pendingAdminVoucherRequest = sessionStore.pendingVoucherCreateRequestOrNull()?.let { saved ->
             PendingAdminVoucherRequest(
                 idempotencyKey = saved.idempotencyKey,
@@ -1289,7 +1300,8 @@ class ChatViewModel(
         val voucherId = response.voucherId.takeIf { it.isNotBlank() } ?: return false
         val encryptedCode = sessionStore.encryptAdminVoucherCode(voucherId, code) ?: return false
         adminVoucherHistoryDao.upsert(
-            AdminVoucherHistoryEntity(
+            tenantId = pending.tenantId ?: LEGACY_ADMIN_TENANT_ID,
+            entry = AdminVoucherHistoryEntity(
                 voucherId = voucherId,
                 username = response.username?.takeIf { it.isNotBlank() } ?: pending.username,
                 packageId = response.packageId?.takeIf { it.isNotBlank() } ?: pending.packageId,

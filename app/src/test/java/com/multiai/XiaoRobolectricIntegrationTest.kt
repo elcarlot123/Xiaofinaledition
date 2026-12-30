@@ -858,7 +858,8 @@ class XiaoRobolectricIntegrationTest {
             .build()
         try {
             db.adminVoucherHistoryDao().upsert(
-                com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                tenantId = "seller_001",
+                entry = com.multiai.core.database.entity.AdminVoucherHistoryEntity(
                     voucherId = voucherId,
                     username = "buyer_test",
                     packageId = "pkg_30",
@@ -958,8 +959,8 @@ class XiaoRobolectricIntegrationTest {
                 expiresAtUtcMs = 1_802_592_000_000L,
                 tenantId = tenantId,
             )
-            dao.upsert(entry("voucher-a", "tenant-a"))
-            dao.upsert(entry("voucher-b", "tenant-b"))
+            dao.upsert("tenant-a", entry("voucher-a", "tenant-a"))
+            dao.upsert("tenant-b", entry("voucher-b", "tenant-b"))
 
             assertEquals(listOf("voucher-a"), dao.observeHistory("tenant-a").first().map { it.voucherId })
             assertEquals(listOf("voucher-b"), dao.observeHistory("tenant-b").first().map { it.voucherId })
