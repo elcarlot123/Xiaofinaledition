@@ -380,7 +380,7 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val catalogVm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
 
         try {
             // 1. Default state MUST be completely empty (zero dummy/seeded voucher packages)
@@ -404,7 +404,7 @@ class XiaoRobolectricIntegrationTest {
             assertEquals("pkg_live", activeAfterSave.first().id)
 
             // 5. Replacing active packages with empty server list clears active catalog without deleting inactive draft
-            db.voucherPackageDao().replaceActivePackages(emptyList())
+            db.voucherPackageDao().replaceActivePackages("seller_001", emptyList())
             assertTrue(repo.activePackages.first().isEmpty())
             assertEquals(listOf("pkg_draft"), repo.allPackages.first().map { it.id })
         } finally {
@@ -442,6 +442,10 @@ class XiaoRobolectricIntegrationTest {
                 capturedUrl = endpointUrl
                 return nextBehavior(endpointUrl)
             }
+
+            override suspend fun getTenantBuyerVoucherPackages(
+                endpointUrl: String,
+            ) = error("unused")
 
             override suspend fun saveAdminVoucherPackages(
                 endpointUrl: String,
@@ -554,6 +558,38 @@ class XiaoRobolectricIntegrationTest {
                 endpointUrl: String,
                 request: com.multiai.core.network.model.TenantMigrateVoucherRequest,
             ) = error("unused")
+
+            override suspend fun getTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun saveTenantVoucherPackages(
+                endpointUrl: String,
+                adminProofToken: String,
+                request: com.multiai.core.network.model.TenantVoucherPackagesMutationRequest,
+            ) = error("unused")
+
+            override suspend fun getTenantAdminVouchers(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
+            override suspend fun createTenantAdminVoucher(
+                endpointUrl: String,
+                adminProofToken: String,
+                idempotencyKey: String,
+                request: com.multiai.core.network.model.CreateAdminVoucherRequest,
+            ) = error("unused")
+
+            override suspend fun refreshTenantVoucherSession(
+                endpointUrl: String,
+            ) = error("unused")
+
+            override suspend fun renewTenantVoucher(
+                endpointUrl: String,
+                request: com.multiai.core.network.model.TenantVoucherRenewRequest,
+            ) = error("unused")
         }
         val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
             dao = db.voucherPackageDao(),
@@ -565,7 +601,7 @@ class XiaoRobolectricIntegrationTest {
             repo.upsertLocal("local_draft", "Draft Admin", 7, 15_000L, "IDR", "Draft", false, 1)
 
             // 1. Blank/non-HTTPS relay returns clear offline error without wiping local Room rows
-            val unsetRes = repo.refreshCatalogFromRelay("")
+            val unsetRes = repo.refreshLegacyCatalogFromRelay("")
             assertTrue(unsetRes is com.multiai.core.common.result.AppResult.Error)
             assertTrue((unsetRes as com.multiai.core.common.result.AppResult.Error).message.contains("Offline", ignoreCase = true))
             assertEquals(listOf("local_active"), repo.activePackages.first().map { it.id })
@@ -579,7 +615,7 @@ class XiaoRobolectricIntegrationTest {
                     ),
                 )
             }
-            val httpErr = repo.refreshCatalogFromRelay("https://relay.example.workers.dev/")
+            val httpErr = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev/")
             assertEquals("https://relay.example.workers.dev/v1/voucher/packages", capturedUrl)
             assertTrue(httpErr is com.multiai.core.common.result.AppResult.Error)
             assertTrue((httpErr as com.multiai.core.common.result.AppResult.Error).message.contains("500"))
@@ -587,7 +623,7 @@ class XiaoRobolectricIntegrationTest {
 
             // 3. IOException (offline/timeout) returns clear message and preserves local data
             nextBehavior = { throw java.io.IOException("timeout") }
-            val ioErr = repo.refreshCatalogFromRelay("https://relay.example.workers.dev")
+            val ioErr = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev")
             assertTrue(ioErr is com.multiai.core.common.result.AppResult.Error)
             assertTrue((ioErr as com.multiai.core.common.result.AppResult.Error).message.contains("offline", ignoreCase = true))
             assertEquals(listOf("local_active"), repo.activePackages.first().map { it.id })
@@ -610,11 +646,52 @@ class XiaoRobolectricIntegrationTest {
                     ),
                 )
             }
-            val okRes = repo.refreshCatalogFromRelay("https://relay.example.workers.dev")
+            val okRes = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev")
             assertTrue(okRes is com.multiai.core.common.result.AppResult.Success)
             assertEquals(1, (okRes as com.multiai.core.common.result.AppResult.Success).data)
             assertEquals(listOf("srv_1"), repo.activePackages.first().map { it.id })
             assertTrue(repo.allPackages.first().any { it.id == "local_draft" })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `buyer catalog refresh fails closed for missing or blank tenant without API calls`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val apiCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val api = java.lang.reflect.Proxy.newProxyInstance(
+            com.multiai.core.network.api.VoucherApiService::class.java.classLoader,
+            arrayOf(com.multiai.core.network.api.VoucherApiService::class.java),
+        ) { _, _, _ ->
+            apiCalls.incrementAndGet()
+            null
+        } as com.multiai.core.network.api.VoucherApiService
+        val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
+            dao = db.voucherPackageDao(),
+            apiService = api,
+        )
+        try {
+            // Even if legacy rows exist, buyer refresh without tenant must not expose or overwrite them.
+            repo.upsertLocal(
+                "legacy-only", "Legacy Package", 30, 50_000L, "IDR", "", true, 0,
+                tenantId = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository.LEGACY_TENANT_ID,
+            )
+            val nullTenant = repo.refreshCatalogFromRelay("https://relay.example.workers.dev", null)
+            assertTrue(nullTenant is com.multiai.core.common.result.AppResult.Error)
+            assertTrue((nullTenant as com.multiai.core.common.result.AppResult.Error).message.contains("Tenant"))
+            val blankTenant = repo.refreshCatalogFromRelay("https://relay.example.workers.dev", "  ")
+            assertTrue(blankTenant is com.multiai.core.common.result.AppResult.Error)
+            assertTrue((blankTenant as com.multiai.core.common.result.AppResult.Error).message.contains("Tenant"))
+            assertEquals(0, apiCalls.get())
+            assertEquals(
+                "Legacy compatibility flow remains isolated and is not returned by buyer refresh.",
+                listOf("legacy-only"),
+                repo.activePackages.first().map { it.id },
+            )
         } finally {
             db.close()
         }
@@ -637,29 +714,63 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo)
+        val store = EncryptedSessionStore(context)
+        store.saveVoucherSession(
+            sessionToken = "buyer-session-token-tenant-a-000000000000",
+            username = "buyer_test",
+            voucherHint = "ACTIVE",
+            expiresAtUtcMs = Long.MAX_VALUE,
+            tenantId = "tenant-a",
+        )
+        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, store)
         val collectJob = launch(mainDispatcher) {
             vm.activePackages.collect {}
         }
         try {
-            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0)
+            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-a")
             val populated = vm.activePackages.first { it.size == 1 }
             assertEquals(listOf("pkg_1"), populated.map { it.id })
+            assertTrue(vm.isTenantAvailable.value)
 
             vm.selectPackage("pkg_1")
             assertEquals("pkg_1", vm.selectedPackageId.value)
 
-            // Admin deactivating package must reactively remove it from buyer catalog and clear selection
-            repo.toggleActive("pkg_1", false)
+            // Deactivation in the current tenant removes the package and clears selection.
+            repo.toggleActive("pkg_1", false, tenantId = "tenant-a")
             val emptied = vm.activePackages.first { it.isEmpty() }
             assertTrue(emptied.isEmpty())
             assertNull(vm.selectedPackageId.value)
 
-            // Refresh without HTTPS relay must set error flag and clear Indonesian status message
-            vm.refreshFromRelay("")
+            // Switching tenants must load only the new tenant and reset prior selection.
+            repo.upsertLocal("pkg_b", "Pro Tenant B", 30, 60_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-b")
+            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-a")
+            vm.activePackages.first { it.any { pkg -> pkg.id == "pkg_1" } }
+            vm.selectPackage("pkg_1")
+            store.saveVoucherSession(
+                sessionToken = "buyer-session-token-tenant-b-000000000000",
+                username = "buyer_test",
+                voucherHint = "ACTIVE",
+                expiresAtUtcMs = Long.MAX_VALUE,
+                tenantId = "tenant-b",
+            )
+            val tenantBPackages = vm.activePackages.first { it.any { pkg -> pkg.id == "pkg_b" } }
+            assertEquals(listOf("pkg_b"), tenantBPackages.map { it.id })
+            assertNull(vm.selectedPackageId.value)
+
+            // A missing tenant fails closed instead of reading seller_001 or any prior tenant.
+            store.saveVoucherSession(
+                sessionToken = "buyer-session-token-no-tenant-000000000000",
+                username = "buyer_test",
+                voucherHint = "ACTIVE",
+                expiresAtUtcMs = Long.MAX_VALUE,
+                tenantId = null,
+            )
+            assertTrue(vm.activePackages.first { it.isEmpty() }.isEmpty())
+            assertFalse(vm.isTenantAvailable.value)
+            vm.refreshFromRelay("https://relay.example.workers.dev")
             testScheduler.advanceUntilIdle()
             assertTrue(vm.isStatusError.value)
-            assertTrue(vm.statusBanner.value?.contains("Offline", ignoreCase = true) == true)
+            assertTrue(vm.statusBanner.value?.contains("Tenant", ignoreCase = true) == true)
             assertFalse(vm.isRefreshing.value)
         } finally {
             collectJob.cancel()
@@ -769,6 +880,43 @@ class XiaoRobolectricIntegrationTest {
     }
 
     @Test
+    fun `EncryptedSessionStore persists unresolved tenant voucher idempotency without storing secrets`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = EncryptedSessionStore(context)
+        val idempotencyKey = "3d1d0e73-8f9f-4c7a-9c8d-1a7e5a8f09d2"
+        val username = "buyer_pending"
+        val packageId = "pkg_pro_30"
+        val tenantId = "2d6a7dd1-7c5a-4c38-9ca0-5f1eb3e8f004"
+
+        assertTrue(
+            store.savePendingVoucherCreateRequest(
+                idempotencyKey = idempotencyKey,
+                username = username,
+                packageId = packageId,
+                tenantId = tenantId,
+            ),
+        )
+        val restored = store.pendingVoucherCreateRequestOrNull()
+        assertNotNull(restored)
+        assertEquals(idempotencyKey, restored!!.idempotencyKey)
+        assertEquals(username, restored.username)
+        assertEquals(packageId, restored.packageId)
+        assertEquals(tenantId, restored.tenantId)
+
+        assertFalse(
+            store.savePendingVoucherCreateRequest(
+                idempotencyKey = "too-short",
+                username = username,
+                packageId = packageId,
+                tenantId = tenantId,
+            ),
+        )
+
+        store.clearPendingVoucherCreateRequest()
+        assertNull(store.pendingVoucherCreateRequestOrNull())
+    }
+
+    @Test
     fun `Admin voucher history persists encrypted codes across Room reopen`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val databaseName = "admin-voucher-history-test.db"
@@ -785,7 +933,8 @@ class XiaoRobolectricIntegrationTest {
             .build()
         try {
             db.adminVoucherHistoryDao().upsert(
-                com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                tenantId = "seller_001",
+                entry = com.multiai.core.database.entity.AdminVoucherHistoryEntity(
                     voucherId = voucherId,
                     username = "buyer_test",
                     packageId = "pkg_30",
@@ -797,14 +946,14 @@ class XiaoRobolectricIntegrationTest {
                     expiresAtUtcMs = 1_802_592_000_000L,
                 ),
             )
-            assertEquals(1, db.adminVoucherHistoryDao().observeHistory().first().size)
+            assertEquals(1, db.adminVoucherHistoryDao().observeHistory("seller_001").first().size)
             db.close()
 
             // Reopen the on-disk Room database to verify local history survives a close.
             db = Room.databaseBuilder(context, MultiAiDatabase::class.java, databaseName)
                 .allowMainThreadQueries()
                 .build()
-            val restored = db.adminVoucherHistoryDao().findByVoucherId(voucherId)
+            val restored = db.adminVoucherHistoryDao().findByVoucherId("seller_001", voucherId)
             assertNotNull(restored)
             assertEquals(encrypted, restored!!.encryptedVoucherCode)
             assertEquals(rawCode, store.decryptAdminVoucherCode(voucherId, restored.encryptedVoucherCode))
@@ -812,6 +961,91 @@ class XiaoRobolectricIntegrationTest {
         } finally {
             db.close()
             context.deleteDatabase(databaseName)
+        }
+    }
+
+    @Test
+    fun `local voucher package catalog is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.voucherPackageDao()
+        try {
+            fun packageRow(tenantId: String) = com.multiai.core.database.entity.VoucherPackageEntity(
+                id = "same-package-id",
+                name = "Package for $tenantId",
+                durationDays = 30,
+                priceIdr = 50_000L,
+                currency = "IDR",
+                quotaNote = "",
+                isActive = true,
+                sortOrder = 0,
+                updatedAtUtcMs = 1L,
+                tenantId = tenantId,
+            )
+
+            // Composite tenant + package identity permits the same package ID in two tenants.
+            dao.upsertPackages(listOf(packageRow("tenant-a"), packageRow("tenant-b")))
+            assertEquals("Package for tenant-a", dao.getPackageById("tenant-a", "same-package-id")?.name)
+            assertEquals("Package for tenant-b", dao.getPackageById("tenant-b", "same-package-id")?.name)
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-a").first().map { it.id },
+            )
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            // Update and delete operations must be tenant-qualified.
+            dao.setPackageActive("tenant-a", "same-package-id", false, 2L)
+            assertTrue(dao.observeActivePackages("tenant-a").first().isEmpty())
+            assertEquals(
+                listOf("same-package-id"),
+                dao.observeActivePackages("tenant-b").first().map { it.id },
+            )
+
+            dao.deletePackage("tenant-a", "same-package-id")
+            assertNull(dao.getPackageById("tenant-a", "same-package-id"))
+            assertNotNull(dao.getPackageById("tenant-b", "same-package-id"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `Admin voucher history is isolated between tenants`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val dao = db.adminVoucherHistoryDao()
+        try {
+            fun entry(id: String, tenantId: String) = com.multiai.core.database.entity.AdminVoucherHistoryEntity(
+                voucherId = id,
+                username = "buyer_$id",
+                packageId = "pkg",
+                packageName = "Package",
+                durationDays = 30,
+                voucherHint = "1234",
+                encryptedVoucherCode = "ciphertext",
+                createdAtUtcMs = 1_800_000_000_000L,
+                expiresAtUtcMs = 1_802_592_000_000L,
+                tenantId = tenantId,
+            )
+            dao.upsert("tenant-a", entry("voucher-a", "tenant-a"))
+            dao.upsert("tenant-b", entry("voucher-b", "tenant-b"))
+
+            assertEquals(listOf("voucher-a"), dao.observeHistory("tenant-a").first().map { it.voucherId })
+            assertEquals(listOf("voucher-b"), dao.observeHistory("tenant-b").first().map { it.voucherId })
+            assertNull(dao.findByVoucherId("tenant-a", "voucher-b"))
+
+            dao.deleteLocalEntry("tenant-a", "voucher-a")
+            assertTrue(dao.observeHistory("tenant-a").first().isEmpty())
+            assertEquals(listOf("voucher-b"), dao.observeHistory("tenant-b").first().map { it.voucherId })
+        } finally {
+            db.close()
         }
     }
 
@@ -869,7 +1103,7 @@ class XiaoRobolectricIntegrationTest {
             val readyPlan = ready as com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.OrderLaunchPlan.Ready
             assertTrue(com.multiai.feature.voucher.domain.WhatsAppOrderBuilder.isSafeWhatsAppOrderUrl(readyPlan.waUrl))
             assertFalse(readyPlan.redactedMessage.contains(deviceIdProvider.deviceIdHash()))
-            deviceIdProvider.rawIdForRedactionOnly()?.takeIf { it.length >= 6 }?.let { rawId ->
+            deviceIdProvider.rawIdForRedactionOnly().takeIf { it.length >= 6 }?.let { rawId ->
                 assertFalse(readyPlan.redactedMessage.contains(rawId))
             }
 

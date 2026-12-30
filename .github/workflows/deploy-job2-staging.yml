@@ -145,13 +145,28 @@ jobs:
           fi
           echo "PASS: required staging Worker secret names are present; secret values were not read."
 
-      - name: Apply staging migration 0009 (bypass 0001-0002 drift)
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: job2-source/cloudflare-worker
-          command: d1 execute xiaoapipro-job2-staging --remote --config wrangler.staging.toml --file=./migrations/0009_voucher_renewal_receipts.sql
+      - name: Apply pending staging D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          MIG_FILE="migrations/0009_voucher_renewal_receipts.sql"
+          WORKER_DIR="job2-source/cloudflare-worker"
+          mkdir -p "$WORKER_DIR/migrations"
+          if [ ! -f "$WORKER_DIR/$MIG_FILE" ]; then
+            if [ -f "cloudflare-worker/$MIG_FILE" ]; then
+              cp "cloudflare-worker/$MIG_FILE" "$WORKER_DIR/$MIG_FILE"
+            else
+              git -C job2-source fetch --no-tags origin main:refs/remotes/origin/main
+              git -C job2-source show "origin/main:cloudflare-worker/$MIG_FILE" > "$WORKER_DIR/$MIG_FILE"
+            fi
+          fi
+          npx --yes wrangler@3.90.0 d1 execute xiaoapipro-job2-staging \
+            --remote \
+            --config "$WORKER_DIR/wrangler.staging.toml" \
+            --file="$WORKER_DIR/$MIG_FILE"
 
       - name: Deploy isolated staging candidate
         uses: cloudflare/wrangler-action@v3
@@ -224,11 +239,14 @@ jobs:
 
           const d1 = `/d1/database/${database}/query`;
           const cleanupSql = [
+            // Legacy fixed-tenant DNS-rebinding fixtures.
             "DELETE FROM tenant_models WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND public_model_id LIKE 'job2-rebind-model-%'",
             "DELETE FROM tenant_providers WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND provider_id LIKE 'job2-rebind-%'",
-            "DELETE FROM sessions WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND voucher_id LIKE 'job2-%-voucher-%'",
-            "DELETE FROM vouchers WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (id LIKE 'job2-concurrent-%' OR id LIKE 'job2-rebind-voucher-%' OR id LIKE 'job2-http-voucher-%')",
-            "DELETE FROM buyer_accounts WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (buyer_id LIKE 'job2-buyer-%' OR buyer_id LIKE 'job2-concurrent-%' OR buyer_id LIKE 'job2-rebind-buyer-%' OR buyer_id LIKE 'job2-http-%') AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=buyer_accounts.tenant_id AND vouchers.buyer_id=buyer_accounts.buyer_id)",
+            "DELETE FROM sessions WHERE (tenant_id IN ('job2-tenant-a','job2-tenant-b') AND voucher_id LIKE 'job2-%-voucher-%') OR tenant_id LIKE 'job2-http-tenant-%'",
+            // Isolated random-tenant fixtures created by the live concurrency and HTTP tests.
+            "DELETE FROM vouchers WHERE (tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (id LIKE 'job2-concurrent-%' OR id LIKE 'job2-rebind-voucher-%' OR id LIKE 'job2-http-voucher-%')) OR (tenant_id LIKE 'job2-concurrent-%' AND id LIKE 'job2-concurrent-%') OR (tenant_id LIKE 'job2-http-tenant-%' AND id LIKE 'job2-http-voucher-%')",
+            "DELETE FROM buyer_accounts WHERE ((tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (buyer_id LIKE 'job2-buyer-%' OR buyer_id LIKE 'job2-concurrent-%' OR buyer_id LIKE 'job2-rebind-buyer-%' OR buyer_id LIKE 'job2-http-%')) OR (tenant_id LIKE 'job2-concurrent-%' AND buyer_id LIKE 'job2-buyer-%') OR (tenant_id LIKE 'job2-http-tenant-%' AND buyer_id LIKE 'job2-http-%')) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=buyer_accounts.tenant_id AND vouchers.buyer_id=buyer_accounts.buyer_id)",
+            "DELETE FROM tenants WHERE (tenant_id LIKE 'job2-concurrent-%' OR tenant_id LIKE 'job2-http-tenant-%') AND NOT EXISTS (SELECT 1 FROM buyer_accounts WHERE buyer_accounts.tenant_id=tenants.tenant_id) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=tenants.tenant_id)",
           ];
           for (const sql of cleanupSql) await cf(d1, "POST", { sql, params: [] });
 

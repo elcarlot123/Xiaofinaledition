@@ -27,6 +27,13 @@ class EncryptedSessionStore(context: Context) {
 
     data class PendingAdminRevocation(val token: String, val relayBaseUrl: String, val tenantId: String? = null)
 
+    data class PendingVoucherCreateRequest(
+        val idempotencyKey: String,
+        val username: String,
+        val packageId: String,
+        val tenantId: String?,
+    )
+
     data class SessionSnapshot(
         val sessionToken: String? = null,
         val username: String? = null,
@@ -45,6 +52,7 @@ class EncryptedSessionStore(context: Context) {
         val selectedModelId: String = DEFAULT_MODEL_ID,
         val sellerWhatsAppNumber: String = "",
         val sellerStoreLabel: String = "",
+        val manualPaymentConfigRevision: Long = 0L,
     )
 
     private val _sessionState = MutableStateFlow(readSnapshot())
@@ -85,6 +93,30 @@ class EncryptedSessionStore(context: Context) {
         val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
         val ctB64 = Base64.encodeToString(cipherText, Base64.NO_WRAP)
         return "$ivB64:$ctB64"
+    }
+
+    private fun encryptForTenant(tenantId: String, plain: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.updateAAD(("xiao-manual-payment:" + tenantId).toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "$ivB64:$dataB64"
+    }
+
+    private fun decryptForTenant(tenantId: String, payload: String?): String? {
+        if (payload.isNullOrBlank()) return null
+        return runCatching {
+            val parts = payload.split(":")
+            if (parts.size != 2) return null
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val data = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            cipher.updateAAD(("xiao-manual-payment:" + tenantId).toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }.getOrNull()
     }
 
     private fun decrypt(payload: String?): String? {
@@ -164,6 +196,7 @@ class EncryptedSessionStore(context: Context) {
                 .orEmpty(),
             sellerWhatsAppNumber = decrypt(prefs.getString(K_SELLER_WA_NUMBER, null)).orEmpty(),
             sellerStoreLabel = decrypt(prefs.getString(K_SELLER_STORE_LABEL, null)).orEmpty(),
+            manualPaymentConfigRevision = prefs.getLong(K_MANUAL_PAYMENT_REVISION, 0L),
         )
     }
 
@@ -188,6 +221,20 @@ class EncryptedSessionStore(context: Context) {
             .putBoolean(K_LOCKED_OUT, false)
             .apply()
         refresh()
+    }
+
+    /**
+     * Updates only the server-confirmed voucher expiry for the same active buyer token.
+     * A late refresh response must never overwrite a newer activation or migrated session.
+     */
+    fun updateVoucherExpiryIfSameSession(sessionToken: String, expiresAtUtcMs: Long): Boolean {
+        val cleanToken = sessionToken.trim()
+        if (cleanToken.length < 32 || expiresAtUtcMs <= 0L) return false
+        val storedToken = decrypt(prefs.getString(K_SESSION_TOKEN, null))
+        if (storedToken != cleanToken) return false
+        prefs.edit().putLong(K_EXPIRES_UTC, expiresAtUtcMs).apply()
+        refresh()
+        return true
     }
 
     fun saveRelayBaseUrl(url: String): Boolean {
@@ -263,6 +310,65 @@ class EncryptedSessionStore(context: Context) {
             .apply()
     }
 
+    /**
+     * Persist the non-secret identity of an in-flight voucher create request so process death
+     * cannot silently generate a new Idempotency-Key. The payload is AES-GCM encrypted with
+     * the Android Keystore key; it never contains a voucher code or provider credential.
+     */
+    fun savePendingVoucherCreateRequest(
+        idempotencyKey: String,
+        username: String,
+        packageId: String,
+        tenantId: String?,
+    ): Boolean {
+        val key = idempotencyKey.trim()
+        val cleanUsername = username.trim()
+        val cleanPackageId = packageId.trim()
+        val cleanTenantId = tenantId?.trim().orEmpty()
+        if (!Regex("^[A-Za-z0-9._-]{16,64}$").matches(key) ||
+            !Regex("^[A-Za-z0-9._-]{3,40}$").matches(cleanUsername) ||
+            !Regex("^[A-Za-z0-9._-]{1,64}$").matches(cleanPackageId) ||
+            cleanTenantId.length > 128 ||
+            cleanTenantId.any { Character.isISOControl(it) }
+        ) return false
+
+        fun encode(value: String): String = Base64.encodeToString(
+            value.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING,
+        )
+        val payload = listOf(key, cleanUsername, cleanPackageId, cleanTenantId)
+            .joinToString("|", transform = ::encode)
+        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
+        prefs.edit().putString(K_PENDING_VOUCHER_CREATE, encrypted).apply()
+        return true
+    }
+
+    fun pendingVoucherCreateRequestOrNull(): PendingVoucherCreateRequest? {
+        val payload = decrypt(prefs.getString(K_PENDING_VOUCHER_CREATE, null)) ?: return null
+        val encoded = payload.split("|")
+        if (encoded.size != 4) return null
+        val values = runCatching {
+            encoded.map { item ->
+                String(
+                    Base64.decode(item, Base64.URL_SAFE or Base64.NO_WRAP),
+                    Charsets.UTF_8,
+                )
+            }
+        }.getOrNull() ?: return null
+        val (key, username, packageId, tenantId) = values
+        if (!Regex("^[A-Za-z0-9._-]{16,64}$").matches(key) ||
+            !Regex("^[A-Za-z0-9._-]{3,40}$").matches(username) ||
+            !Regex("^[A-Za-z0-9._-]{1,64}$").matches(packageId) ||
+            tenantId.length > 128 ||
+            tenantId.any { Character.isISOControl(it) }
+        ) return null
+        return PendingVoucherCreateRequest(key, username, packageId, tenantId.ifBlank { null })
+    }
+
+    fun clearPendingVoucherCreateRequest() {
+        prefs.edit().remove(K_PENDING_VOUCHER_CREATE).apply()
+    }
+
     fun clearAdminProofSession() {
         prefs.edit()
             .remove(K_ADMIN_PROOF_TOKEN)
@@ -271,6 +377,59 @@ class EncryptedSessionStore(context: Context) {
             .remove(K_ADMIN_TENANT_ID)
             .apply()
         refresh()
+    }
+
+    /**
+     * Stores seller payment details under a tenant-derived preference key.
+     * The tenant must be the currently verified admin tenant; values are AES-GCM encrypted.
+     */
+    fun saveManualPaymentConfig(tenantId: String?, methodLabel: String, instructions: String, qrisPayload: String): Boolean {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { ch -> ch.isISOControl() } }
+            ?: return false
+        val config = com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(
+            methodLabel, instructions, qrisPayload,
+        ) ?: return false
+        val payload = listOf(config.methodLabel, config.instructions, config.qrisPayload).joinToString(":") { value ->
+            Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }
+        val encrypted = runCatching { encryptForTenant(tenant, payload) }.getOrNull() ?: return false
+        prefs.edit()
+            .putString(manualPaymentKey(tenant), encrypted)
+            .putLong(K_MANUAL_PAYMENT_REVISION, System.currentTimeMillis())
+            .apply()
+        refresh()
+        return true
+    }
+
+    /** Returns a config only for an exact, valid tenant key; never consults legacy/global data. */
+    fun manualPaymentConfigForTenant(tenantId: String?): com.multiai.feature.voucher.domain.ManualPaymentConfig? {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { ch -> ch.isISOControl() } }
+            ?: return null
+        val payload = decryptForTenant(tenant, prefs.getString(manualPaymentKey(tenant), null)) ?: return null
+        val parts = payload.split(":")
+        if (parts.size != 3) return null
+        val values = runCatching {
+            parts.map { part -> String(Base64.decode(part, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8) }
+        }.getOrNull() ?: return null
+        return com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(values[0], values[1], values[2])
+    }
+
+    fun clearManualPaymentConfig(tenantId: String?): Boolean {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+            ?: return false
+        prefs.edit()
+            .remove(manualPaymentKey(tenant))
+            .putLong(K_MANUAL_PAYMENT_REVISION, System.currentTimeMillis())
+            .apply()
+        refresh()
+        return true
+    }
+
+    private fun manualPaymentKey(tenantId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(tenantId.toByteArray(Charsets.UTF_8))
+        val suffix = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return "enc_manual_payment_$suffix"
     }
 
     /**
@@ -351,12 +510,14 @@ class EncryptedSessionStore(context: Context) {
         private const val K_PENDING_ADMIN_REVOCATION_TOKEN = "enc_pending_admin_revocation_token"
         private const val K_PENDING_ADMIN_REVOCATION_RELAY = "enc_pending_admin_revocation_relay"
         private const val K_PENDING_ADMIN_REVOCATION_TENANT = "enc_pending_admin_revocation_tenant"
+        private const val K_PENDING_VOUCHER_CREATE = "enc_pending_voucher_create_request"
         private const val K_LOCKED_OUT = "hard_locked_out"
         private const val K_COMPACT_MODE = "compact_mode"
         private const val K_MODEL_ID = "selected_model_id"
         private const val DEFAULT_MODEL_ID = ""
         private const val K_SELLER_WA_NUMBER = "enc_seller_wa_number"
         private const val K_SELLER_STORE_LABEL = "enc_seller_store_label"
+        private const val K_MANUAL_PAYMENT_REVISION = "manual_payment_config_revision"
         private val SELLER_WA_REGEX = Regex("^[1-9][0-9]{7,14}$")
     }
 }

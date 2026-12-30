@@ -41,7 +41,7 @@ fun XiaoApiProApp(container: AppContainer) {
                         adminVoucherHistoryDao = container.database.adminVoucherHistoryDao(),
                     ) as T
                     modelClass.isAssignableFrom(VoucherPackageCatalogViewModel::class.java) ->
-                        VoucherPackageCatalogViewModel(container.voucherPackageRepository) as T
+                        VoucherPackageCatalogViewModel(container.voucherPackageRepository, container.sessionStore) as T
                     else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
                 }
             }
@@ -73,12 +73,15 @@ fun XiaoApiProApp(container: AppContainer) {
     val revealedVoucherCodes by vm.revealedVoucherCodes.collectAsStateWithLifecycle()
     val tenantProviderAdminState by vm.tenantProviderAdminState.collectAsStateWithLifecycle()
     val tenantBuyerConfig by vm.tenantBuyerConfig.collectAsStateWithLifecycle()
+    val adminManualPaymentConfig by vm.adminManualPaymentConfig.collectAsStateWithLifecycle()
+    val buyerManualPaymentConfig by vm.buyerManualPaymentConfig.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
     val catalogRefreshing by catalogVm.isRefreshing.collectAsStateWithLifecycle()
     val catalogStatus by catalogVm.statusBanner.collectAsStateWithLifecycle()
     val catalogStatusError by catalogVm.isStatusError.collectAsStateWithLifecycle()
+    val catalogTenantAvailable by catalogVm.isTenantAvailable.collectAsStateWithLifecycle()
 
     val shortFingerprint = remember(container) { container.deviceIdProvider.shortFingerprint() }
     var showAdminGateSheet by remember { mutableStateOf(false) }
@@ -169,6 +172,8 @@ fun XiaoApiProApp(container: AppContainer) {
                     statusMessage = catalogStatus,
                     isStatusError = catalogStatusError,
                     relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl),
+                    tenantAvailable = catalogTenantAvailable,
+                    manualPaymentConfig = buyerManualPaymentConfig,
                     onSelectPackage = { catalogVm.selectPackage(it.id) },
                     onRefreshCatalog = { catalogVm.refreshFromRelay(session.relayBaseUrl) },
                     onPrepareWhatsAppOrder = vm::prepareWhatsAppOrder,
@@ -188,6 +193,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     selectedPackageLabel = selectedPackageLabel,
                     onClearSelectedPackage = vm::clearSelectedPackage,
                     onActivate = vm::activateVoucher,
+                    onRenew = vm::renewVoucher,
                     onMigrate = vm::migrateDevice,
                     onDismissLockoutRetry = vm::dismissLockoutToLocalWorkspace,
                     onBack = { vm.navigateTo(AppDestination.CHAT) },
@@ -208,6 +214,9 @@ fun XiaoApiProApp(container: AppContainer) {
                     onVerifyWithServer = vm::verifyAdminGateOnServer,
                     onSaveRelayUrl = vm::saveRelayBaseUrl,
                     onSaveSellerWhatsApp = vm::saveSellerWhatsAppConfig,
+                    currentManualPaymentConfig = adminManualPaymentConfig,
+                    onSaveManualPayment = vm::saveManualPaymentConfig,
+                    onClearManualPayment = vm::clearManualPaymentConfig,
                     onSavePackage = vm::saveAdminPackage,
                     onTogglePackageActive = vm::toggleAdminPackageActive,
                     onDeletePackage = vm::deleteAdminPackage,

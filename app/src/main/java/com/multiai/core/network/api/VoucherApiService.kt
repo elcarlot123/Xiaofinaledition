@@ -32,6 +32,14 @@ import com.multiai.core.network.model.TenantActivateVoucherRequest
 import com.multiai.core.network.model.TenantVoucherSessionResponse
 import com.multiai.core.network.model.TenantMigrateVoucherRequest
 import com.multiai.core.network.model.TenantAdminSessionResponse
+import com.multiai.core.network.model.TenantVoucherPackagesResponse
+import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
+import com.multiai.core.network.model.TenantVoucherPackagesMutationResponse
+import com.multiai.core.network.model.TenantVouchersResponse
+import com.multiai.core.network.model.TenantVoucherRefreshResponse
+import com.multiai.core.network.model.TenantVoucherRenewRequest
+import com.multiai.core.network.model.TenantVoucherRenewResponse
+import com.multiai.core.network.model.TenantClientVoucherPackagesResponse
 
 import retrofit2.http.Body
 import retrofit2.http.GET
@@ -149,6 +157,45 @@ interface VoucherApiService {
         @Body request: TenantMigrateVoucherRequest,
     ): TenantVoucherSessionResponse
 
+    @GET
+    suspend fun getTenantVoucherPackages(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantVoucherPackagesResponse
+
+    @PUT
+    suspend fun saveTenantVoucherPackages(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Body request: TenantVoucherPackagesMutationRequest,
+    ): TenantVoucherPackagesMutationResponse
+
+    @GET
+    suspend fun getTenantAdminVouchers(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): TenantVouchersResponse
+
+    @Headers("Content-Type: application/json")
+    @POST
+    suspend fun createTenantAdminVoucher(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body request: CreateAdminVoucherRequest,
+    ): CreateAdminVoucherResponse
+
+    @POST
+    suspend fun renewTenantVoucher(
+        @Url endpointUrl: String,
+        @Body request: TenantVoucherRenewRequest,
+    ): TenantVoucherRenewResponse
+
+    @POST
+    suspend fun refreshTenantVoucherSession(
+        @Url endpointUrl: String,
+    ): TenantVoucherRefreshResponse
+
     @POST
     suspend fun activateVoucher(
         @Url endpointUrl: String,
@@ -166,6 +213,11 @@ interface VoucherApiService {
         @Url endpointUrl: String,
         @Body request: MigrateDeviceRequest,
     ): ActivateVoucherResponse
+
+    @GET
+    suspend fun getTenantBuyerVoucherPackages(
+        @Url endpointUrl: String,
+    ): TenantClientVoucherPackagesResponse
 
     @GET
     suspend fun getVoucherPackages(

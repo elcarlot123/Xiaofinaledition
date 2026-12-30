@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 const databaseId = process.env.D1_DATABASE_ID || "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6";
-const tenantId = "job2-tenant-a";
+const tenantId = `job2-concurrent-${randomUUID()}`;
 
 assert.ok(accountId, "CLOUDFLARE_ACCOUNT_ID is required");
 assert.ok(apiToken, "CLOUDFLARE_API_TOKEN is required");
@@ -30,6 +30,10 @@ const now = Date.now();
 const expiry = now + 24 * 60 * 60 * 1000;
 
 try {
+  await query(
+    "INSERT INTO tenants (tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,'active',?4,?4)",
+    [tenantId, tenantId, "JOB2 concurrent activation test", now],
+  );
   await query(
     "INSERT INTO buyer_accounts (tenant_id,buyer_id,username,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?2,?3,?3)",
     [tenantId, buyerId, now],
@@ -67,9 +71,13 @@ try {
     tenant_id: tenantId,
   }));
 } finally {
-  await query("DELETE FROM vouchers WHERE tenant_id=?1 AND id=?2", [tenantId, fixtureId]);
+  await query("DELETE FROM vouchers WHERE tenant_id=?1 AND id=?2", [tenantId, fixtureId]).catch(() => {});
   await query(
     "DELETE FROM buyer_accounts WHERE tenant_id=?1 AND buyer_id=?2 AND NOT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id=?1 AND buyer_id=?2)",
     [tenantId, buyerId],
-  );
+  ).catch(() => {});
+  await query(
+    "DELETE FROM tenants WHERE tenant_id=?1 AND NOT EXISTS (SELECT 1 FROM buyer_accounts WHERE tenant_id=?1) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE tenant_id=?1)",
+    [tenantId],
+  ).catch(() => {});
 }

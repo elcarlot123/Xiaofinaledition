@@ -33,3 +33,14 @@ Status: **Implementation in progress; draft PR CI and backend contract verificat
 - Existing attachment selection and PDF/DOCX extraction are not yet fully represented in sent-message history. Voice-to-text remains to be implemented.
 - Device/runtime Android tests, release build, APK secret scan and complete JOB 6 QA remain mandatory.
 - This branch is not deployed to staging or production by this checkpoint. Production is strictly out of scope.
+
+
+## 2026-12-30 — Reconciliation status after PR #43
+
+- Current `main` baseline: `0c1f03ee47af8ef05c886839e310f8454582c5cc`.
+- JOB 6 reconciliation is being performed separately on `reconcile/pr30-job6-security-qa`; PR #30 remains open and HOLD.
+- Android tenant integration remains **partial**. Existing v2 tenant Admin voucher operations, package sync, buyer refresh, provider setup, and SSE chat integration must not be treated as full runtime acceptance solely from CI.
+- Still open: migrate buyer package catalog to `/v2/client/packages`; tenant-scope local package catalog and encrypted Admin voucher history/Room DAO; verify provider connection/discovery using an authorized real test credential; complete attachment persistence, PDF/DOCX extraction, and voice-to-text; run Android runtime and current staging HTTP E2E only after separately authorized staging setup.
+- CI-only reconciliation does not verify live staging Worker/D1, production D1 schema, or real provider credentials.
+- No staging workflow, Worker deploy, remote D1 mutation, production deployment, secret update, rollback, or production migration was run. Migration `0009_voucher_renewal_receipts.sql` was not applied to production and remains unauthorized.
+- Status: **PARTIALLY INTEGRATED / NOT RELEASE READY / PR #30 HOLD**.

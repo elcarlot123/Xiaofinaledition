@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
+import com.multiai.feature.voucher.domain.ManualPaymentConfig
 import com.multiai.feature.voucher.domain.WhatsAppOrderBuilder
 import com.multiai.feature.voucher.domain.repository.VoucherPackageRepository
 
@@ -92,6 +93,8 @@ fun VoucherPackageCatalogScreen(
     onContinueToActivation: (packageId: String, packageLabel: String) -> Unit,
     onOpenActivationDirect: () -> Unit = {},
     onBack: () -> Unit,
+    tenantAvailable: Boolean = true,
+    manualPaymentConfig: ManualPaymentConfig? = null,
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -299,6 +302,34 @@ fun VoucherPackageCatalogScreen(
                     }
                 }
 
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("buyer_manual_payment_panel"),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Pembayaran Penjual", style = MaterialTheme.typography.titleSmall)
+                        if (!tenantAvailable || manualPaymentConfig == null) {
+                            Text(
+                                "Belum dikonfigurasi untuk tenant ini.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("buyer_manual_payment_unconfigured"),
+                            )
+                        } else {
+                            Text(manualPaymentConfig.methodLabel, style = MaterialTheme.typography.titleSmall)
+                            Text(manualPaymentConfig.instructions, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                manualPaymentConfig.qrisPayload,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("buyer_manual_payment_qris_payload"),
+                            )
+                        }
+                    }
+                }
+
                 if (packages.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -316,14 +347,19 @@ fun VoucherPackageCatalogScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = "Belum ada paket voucher",
+                            text = if (tenantAvailable) "Belum ada paket voucher" else "Tenant buyer belum tersedia",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Daftar akan terisi otomatis segera setelah admin menyimpan dan mengaktifkan paket di Settings, " +
-                                "atau tekan ikon muat ulang untuk mengambil paket dari server.",
+                            text = if (tenantAvailable) {
+                                "Daftar akan terisi setelah admin menyimpan dan mengaktifkan paket di Settings, " +
+                                    "atau tekan ikon muat ulang untuk mengambil paket dari server."
+                            } else {
+                                "Katalog tidak dimuat karena sesi buyer belum menyediakan tenant yang valid. " +
+                                    "Tidak ada fallback ke katalog legacy."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

@@ -3,7 +3,6 @@ package com.multiai.core.database.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
-import androidx.room.PrimaryKey
 
 /**
  * Locally retained Admin voucher history.
@@ -13,10 +12,13 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "admin_voucher_history",
-    indices = [Index(value = ["created_at_utc_ms"])],
+    primaryKeys = ["tenant_id", "voucher_id"],
+    indices = [
+        Index(value = ["created_at_utc_ms"]),
+        Index(value = ["tenant_id", "created_at_utc_ms"]),
+    ],
 )
 data class AdminVoucherHistoryEntity(
-    @PrimaryKey
     @ColumnInfo(name = "voucher_id")
     val voucherId: String,
     @ColumnInfo(name = "username")
@@ -36,4 +38,6 @@ data class AdminVoucherHistoryEntity(
     val createdAtUtcMs: Long,
     @ColumnInfo(name = "expires_at_utc_ms")
     val expiresAtUtcMs: Long,
+    @ColumnInfo(name = "tenant_id", defaultValue = "'seller_001'")
+    val tenantId: String = "seller_001",
 )

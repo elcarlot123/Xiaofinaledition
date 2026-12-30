@@ -7,7 +7,7 @@ on:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation", "reconcile/pr30-job6-security-qa"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
