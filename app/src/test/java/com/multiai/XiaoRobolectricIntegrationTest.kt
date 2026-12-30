@@ -688,9 +688,9 @@ class XiaoRobolectricIntegrationTest {
             assertTrue((blankTenant as com.multiai.core.common.result.AppResult.Error).message.contains("Tenant"))
             assertEquals(0, apiCalls.get())
             assertEquals(
+                "Legacy compatibility flow remains isolated and is not returned by buyer refresh.",
                 listOf("legacy-only"),
                 repo.activePackages.first().map { it.id },
-                "Legacy compatibility flow remains isolated and is not returned by buyer refresh.",
             )
         } finally {
             db.close()
