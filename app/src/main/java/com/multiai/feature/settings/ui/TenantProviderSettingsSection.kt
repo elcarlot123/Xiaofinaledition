@@ -1,5 +1,6 @@
 package com.multiai.feature.settings.ui
 
+import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,8 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -53,7 +54,7 @@ fun TenantProviderSettingsSection(
     onSaveModel: (providerId: String, publicModelId: String, discovered: TenantDiscoveredModelDto, makeDefault: Boolean, makeFallback: Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
     var tenantInput by remember(adminTenantId) { mutableStateOf(adminTenantId.orEmpty()) }
     var username by remember { mutableStateOf("") }
     var challenge by remember { mutableStateOf<TenantAdminChallengeResponse?>(null) }
@@ -127,7 +128,16 @@ fun TenantProviderSettingsSection(
                     Text(active.challengeHex, style = MaterialTheme.typography.bodySmall)
                     OutlinedButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString("challenge_hex=${active.challengeHex}\nnonce=${active.nonce}"))
+                            scope.launch {
+                                clipboard.setClipEntry(
+                                    ClipEntry(
+                                        ClipData.newPlainText(
+                                            "Tenant admin challenge",
+                                            "challenge_hex=${active.challengeHex}\nnonce=${active.nonce}",
+                                        ),
+                                    ),
+                                )
+                            }
                             loginMessage = "Pesan HMAC challenge_hex:nonce disalin."
                         },
                         modifier = Modifier.fillMaxWidth(),
