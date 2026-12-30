@@ -83,7 +83,6 @@ fun VoucherPackageCatalogScreen(
     isRefreshing: Boolean,
     statusMessage: String?,
     isStatusError: Boolean = false,
-    tenantAvailable: Boolean = true,
     relayLive: Boolean,
     onSelectPackage: (VoucherPackageEntity) -> Unit,
     onRefreshCatalog: () -> Unit,
@@ -93,6 +92,7 @@ fun VoucherPackageCatalogScreen(
     onContinueToActivation: (packageId: String, packageLabel: String) -> Unit,
     onOpenActivationDirect: () -> Unit = {},
     onBack: () -> Unit,
+    tenantAvailable: Boolean = true,
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
