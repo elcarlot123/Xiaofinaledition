@@ -128,7 +128,7 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
-      - name: Run unit tests & lint gate
+      - name: Run unit tests
         env:
           # Isolated CI/relay environment only — NEVER embedded in APK source or BuildConfig
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -136,6 +136,9 @@ jobs:
           ADMIN_UNLOCK_PASSWORD_SHA256: ${{ secrets.ADMIN_UNLOCK_PASSWORD_SHA256 }}
           ADMIN_UNLOCK_PASSWORD: ${{ secrets.ADMIN_UNLOCK_PASSWORD }}
         run: ./gradlew :app:testDebugUnitTest --no-daemon --info --stacktrace
+
+      - name: Run Android lint
+        run: ./gradlew :app:lintDebug --no-daemon --info --stacktrace
 
       - name: Prepare signing secrets for release builds
         if: steps.guard.outputs.build_type == 'release'
