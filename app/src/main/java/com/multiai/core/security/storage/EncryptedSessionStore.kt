@@ -338,7 +338,7 @@ class EncryptedSessionStore(context: Context) {
         )
         val payload = listOf(key, cleanUsername, cleanPackageId, cleanTenantId)
             .joinToString("|", transform = ::encode)
-        val encrypted = runCatching { encryptForTenant(tenant, payload) }.getOrNull() ?: return false
+        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
         prefs.edit().putString(K_PENDING_VOUCHER_CREATE, encrypted).apply()
         return true
     }
@@ -396,7 +396,7 @@ class EncryptedSessionStore(context: Context) {
         val payload = listOf(config.methodLabel, config.instructions, config.qrisPayload).joinToString(":") { value ->
             Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         }
-        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
+        val encrypted = runCatching { encryptForTenant(tenant, payload) }.getOrNull() ?: return false
         prefs.edit()
             .putString(manualPaymentKey(tenant), encrypted)
             .putLong(K_MANUAL_PAYMENT_REVISION, System.currentTimeMillis())
@@ -407,7 +407,7 @@ class EncryptedSessionStore(context: Context) {
 
     /** Returns a config only for an exact, valid tenant key; never consults legacy/global data. */
     fun manualPaymentConfigForTenant(tenantId: String?): com.multiai.feature.voucher.domain.ManualPaymentConfig? {
-        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { ch -> ch.isISOControl() } }
             ?: return null
         val payload = decryptForTenant(tenant, prefs.getString(manualPaymentKey(tenant), null)) ?: return null
         val parts = payload.split(":")
