@@ -33,6 +33,19 @@ class ManualPaymentConfigTest {
     }
 
     @Test
+    fun rejectsNonHttpsUriSchemesAndRedactsSecretShapes() {
+        assertNull(ManualPaymentConfig.validate("metode", "instruksi", "data:text/plain,unsafe"))
+        val config = ManualPaymentConfig.validate(
+            "metode",
+            "api_key=secret-value",
+            "https://example.invalid/manual-reference",
+        )
+        assertTrue(config != null)
+        assertFalse(config!!.instructions.contains("secret-value"))
+        assertTrue(config.instructions.contains("[REDACTED]"))
+    }
+
+    @Test
     fun encryptedConfigIsReadableOnlyForExactTenant() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = EncryptedSessionStore(context)
