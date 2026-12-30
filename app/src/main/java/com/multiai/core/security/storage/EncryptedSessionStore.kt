@@ -380,10 +380,6 @@ class EncryptedSessionStore(context: Context) {
     }
 
     /**
-     * Stores seller WhatsApp number (international digits without '+') and optional store label.
-     * No secrets, peppers, or admin tokens are accepted or stored here.
-     */
-    /**
      * Stores seller payment details under a tenant-derived preference key.
      * The tenant must be the currently verified admin tenant; values are AES-GCM encrypted.
      */
@@ -436,6 +432,10 @@ class EncryptedSessionStore(context: Context) {
         return "enc_manual_payment_$suffix"
     }
 
+    /**
+     * Stores seller WhatsApp number (international digits without '+') and optional store label.
+     * No secrets, peppers, or admin tokens are accepted or stored here.
+     */
     fun saveSellerWhatsAppConfig(rawNumber: String, rawStoreLabel: String): Boolean {
         val cleanNumber = rawNumber.trim()
         if (cleanNumber.isNotEmpty() && !SELLER_WA_REGEX.matches(cleanNumber)) {
