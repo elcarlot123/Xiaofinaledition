@@ -357,6 +357,48 @@ class EncryptedSessionStore(context: Context) {
      * Stores seller WhatsApp number (international digits without '+') and optional store label.
      * No secrets, peppers, or admin tokens are accepted or stored here.
      */
+    /**
+     * Stores seller payment details under a tenant-derived preference key.
+     * The tenant must be the currently verified admin tenant; values are AES-GCM encrypted.
+     */
+    fun saveManualPaymentConfig(tenantId: String?, methodLabel: String, instructions: String, qrisPayload: String): Boolean {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+            ?: return false
+        val config = com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(
+            methodLabel, instructions, qrisPayload,
+        ) ?: return false
+        val payload = listOf(config.methodLabel, config.instructions, config.qrisPayload).joinToString("\n")
+        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
+        prefs.edit().putString(manualPaymentKey(tenant), encrypted).apply()
+        refresh()
+        return true
+    }
+
+    /** Returns a config only for an exact, valid tenant key; never consults legacy/global data. */
+    fun manualPaymentConfigForTenant(tenantId: String?): com.multiai.feature.voucher.domain.ManualPaymentConfig? {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+            ?: return null
+        val payload = decrypt(prefs.getString(manualPaymentKey(tenant), null)) ?: return null
+        val parts = payload.split("\n", limit = 3)
+        if (parts.size != 3) return null
+        return com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(parts[0], parts[1], parts[2])
+    }
+
+    fun clearManualPaymentConfig(tenantId: String?): Boolean {
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+            ?: return false
+        prefs.edit().remove(manualPaymentKey(tenant)).apply()
+        refresh()
+        return true
+    }
+
+    private fun manualPaymentKey(tenantId: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(tenantId.toByteArray(Charsets.UTF_8))
+        val suffix = Base64.encodeToString(digest, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return "enc_manual_payment_$suffix"
+    }
+
     fun saveSellerWhatsAppConfig(rawNumber: String, rawStoreLabel: String): Boolean {
         val cleanNumber = rawNumber.trim()
         if (cleanNumber.isNotEmpty() && !SELLER_WA_REGEX.matches(cleanNumber)) {
