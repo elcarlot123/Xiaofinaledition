@@ -79,6 +79,7 @@ fun XiaoApiProApp(container: AppContainer) {
     val catalogRefreshing by catalogVm.isRefreshing.collectAsStateWithLifecycle()
     val catalogStatus by catalogVm.statusBanner.collectAsStateWithLifecycle()
     val catalogStatusError by catalogVm.isStatusError.collectAsStateWithLifecycle()
+    val catalogTenantAvailable by catalogVm.isTenantAvailable.collectAsStateWithLifecycle()
 
     val shortFingerprint = remember(container) { container.deviceIdProvider.shortFingerprint() }
     var showAdminGateSheet by remember { mutableStateOf(false) }
@@ -169,6 +170,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     statusMessage = catalogStatus,
                     isStatusError = catalogStatusError,
                     relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl),
+                    tenantAvailable = catalogTenantAvailable,
                     onSelectPackage = { catalogVm.selectPackage(it.id) },
                     onRefreshCatalog = { catalogVm.refreshFromRelay(session.relayBaseUrl) },
                     onPrepareWhatsAppOrder = vm::prepareWhatsAppOrder,
