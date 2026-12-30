@@ -95,6 +95,30 @@ class EncryptedSessionStore(context: Context) {
         return "$ivB64:$ctB64"
     }
 
+    private fun encryptForTenant(tenantId: String, plain: String): String {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        cipher.updateAAD(("xiao-manual-payment:" + tenantId).toByteArray(Charsets.UTF_8))
+        val encrypted = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val dataB64 = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return "$ivB64:$dataB64"
+    }
+
+    private fun decryptForTenant(tenantId: String, payload: String?): String? {
+        if (payload.isNullOrBlank()) return null
+        return runCatching {
+            val parts = payload.split(":")
+            if (parts.size != 2) return null
+            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+            val data = Base64.decode(parts[1], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            cipher.updateAAD(("xiao-manual-payment:" + tenantId).toByteArray(Charsets.UTF_8))
+            String(cipher.doFinal(data), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
     private fun decrypt(payload: String?): String? {
         if (payload.isNullOrBlank()) return null
         return runCatching {
@@ -314,7 +338,7 @@ class EncryptedSessionStore(context: Context) {
         )
         val payload = listOf(key, cleanUsername, cleanPackageId, cleanTenantId)
             .joinToString("|", transform = ::encode)
-        val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
+        val encrypted = runCatching { encryptForTenant(tenant, payload) }.getOrNull() ?: return false
         prefs.edit().putString(K_PENDING_VOUCHER_CREATE, encrypted).apply()
         return true
     }
@@ -385,7 +409,7 @@ class EncryptedSessionStore(context: Context) {
     fun manualPaymentConfigForTenant(tenantId: String?): com.multiai.feature.voucher.domain.ManualPaymentConfig? {
         val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
             ?: return null
-        val payload = decrypt(prefs.getString(manualPaymentKey(tenant), null)) ?: return null
+        val payload = decryptForTenant(tenant, prefs.getString(manualPaymentKey(tenant), null)) ?: return null
         val parts = payload.split(":")
         if (parts.size != 3) return null
         val values = runCatching {
