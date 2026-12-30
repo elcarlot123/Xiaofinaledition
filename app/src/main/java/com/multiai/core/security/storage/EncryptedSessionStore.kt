@@ -52,6 +52,7 @@ class EncryptedSessionStore(context: Context) {
         val selectedModelId: String = DEFAULT_MODEL_ID,
         val sellerWhatsAppNumber: String = "",
         val sellerStoreLabel: String = "",
+        val manualPaymentConfigRevision: Long = 0L,
     )
 
     private val _sessionState = MutableStateFlow(readSnapshot())
@@ -171,6 +172,7 @@ class EncryptedSessionStore(context: Context) {
                 .orEmpty(),
             sellerWhatsAppNumber = decrypt(prefs.getString(K_SELLER_WA_NUMBER, null)).orEmpty(),
             sellerStoreLabel = decrypt(prefs.getString(K_SELLER_STORE_LABEL, null)).orEmpty(),
+            manualPaymentConfigRevision = prefs.getLong(K_MANUAL_PAYMENT_REVISION, 0L),
         )
     }
 
@@ -362,14 +364,19 @@ class EncryptedSessionStore(context: Context) {
      * The tenant must be the currently verified admin tenant; values are AES-GCM encrypted.
      */
     fun saveManualPaymentConfig(tenantId: String?, methodLabel: String, instructions: String, qrisPayload: String): Boolean {
-        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
+        val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none { ch -> ch.isISOControl() } }
             ?: return false
         val config = com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(
             methodLabel, instructions, qrisPayload,
         ) ?: return false
-        val payload = listOf(config.methodLabel, config.instructions, config.qrisPayload).joinToString("\n")
+        val payload = listOf(config.methodLabel, config.instructions, config.qrisPayload).joinToString(":") { value ->
+            Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        }
         val encrypted = runCatching { encrypt(payload) }.getOrNull() ?: return false
-        prefs.edit().putString(manualPaymentKey(tenant), encrypted).apply()
+        prefs.edit()
+            .putString(manualPaymentKey(tenant), encrypted)
+            .putLong(K_MANUAL_PAYMENT_REVISION, System.currentTimeMillis())
+            .apply()
         refresh()
         return true
     }
@@ -379,15 +386,21 @@ class EncryptedSessionStore(context: Context) {
         val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
             ?: return null
         val payload = decrypt(prefs.getString(manualPaymentKey(tenant), null)) ?: return null
-        val parts = payload.split("\n", limit = 3)
+        val parts = payload.split(":")
         if (parts.size != 3) return null
-        return com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(parts[0], parts[1], parts[2])
+        val values = runCatching {
+            parts.map { part -> String(Base64.decode(part, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8) }
+        }.getOrNull() ?: return null
+        return com.multiai.feature.voucher.domain.ManualPaymentConfig.validate(values[0], values[1], values[2])
     }
 
     fun clearManualPaymentConfig(tenantId: String?): Boolean {
         val tenant = tenantId?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 && it.none(Char::isISOControl) }
             ?: return false
-        prefs.edit().remove(manualPaymentKey(tenant)).apply()
+        prefs.edit()
+            .remove(manualPaymentKey(tenant))
+            .putLong(K_MANUAL_PAYMENT_REVISION, System.currentTimeMillis())
+            .apply()
         refresh()
         return true
     }
@@ -480,6 +493,7 @@ class EncryptedSessionStore(context: Context) {
         private const val DEFAULT_MODEL_ID = ""
         private const val K_SELLER_WA_NUMBER = "enc_seller_wa_number"
         private const val K_SELLER_STORE_LABEL = "enc_seller_store_label"
+        private const val K_MANUAL_PAYMENT_REVISION = "manual_payment_config_revision"
         private val SELLER_WA_REGEX = Regex("^[1-9][0-9]{7,14}$")
     }
 }
