@@ -927,7 +927,12 @@ class ChatViewModel(
     fun saveManualPaymentConfig(methodLabel: String, instructions: String, qrisPayload: String): Boolean {
         val snapshot = sessionStore.sessionState.value
         val tenantId = snapshot.adminTenantId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        if (_adminProofToken.value.isNullOrBlank() && snapshot.adminProofToken.isNullOrBlank()) return false
+        val proof = (_adminProofToken.value ?: snapshot.adminProofToken)?.takeIf { it.isNotBlank() } ?: return false
+        val proofExpiry = snapshot.adminProofExpiresAtUtcMs ?: return false
+        if (proofExpiry <= System.currentTimeMillis() ||
+            snapshot.adminProofRelayBaseUrl != snapshot.relayBaseUrl.trim().trimEnd('/') ||
+            proof.length < 32
+        ) return false
         val saved = sessionStore.saveManualPaymentConfig(tenantId, methodLabel, instructions, qrisPayload)
         if (saved) _toastMessage.value = "Konfigurasi pembayaran manual disimpan."
         return saved
