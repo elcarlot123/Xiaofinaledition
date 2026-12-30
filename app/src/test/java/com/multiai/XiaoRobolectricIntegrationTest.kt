@@ -601,7 +601,7 @@ class XiaoRobolectricIntegrationTest {
             repo.upsertLocal("local_draft", "Draft Admin", 7, 15_000L, "IDR", "Draft", false, 1)
 
             // 1. Blank/non-HTTPS relay returns clear offline error without wiping local Room rows
-            val unsetRes = repo.refreshCatalogFromRelay("")
+            val unsetRes = repo.refreshLegacyCatalogFromRelay("")
             assertTrue(unsetRes is com.multiai.core.common.result.AppResult.Error)
             assertTrue((unsetRes as com.multiai.core.common.result.AppResult.Error).message.contains("Offline", ignoreCase = true))
             assertEquals(listOf("local_active"), repo.activePackages.first().map { it.id })
@@ -615,7 +615,7 @@ class XiaoRobolectricIntegrationTest {
                     ),
                 )
             }
-            val httpErr = repo.refreshCatalogFromRelay("https://relay.example.workers.dev/")
+            val httpErr = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev/")
             assertEquals("https://relay.example.workers.dev/v1/voucher/packages", capturedUrl)
             assertTrue(httpErr is com.multiai.core.common.result.AppResult.Error)
             assertTrue((httpErr as com.multiai.core.common.result.AppResult.Error).message.contains("500"))
@@ -623,7 +623,7 @@ class XiaoRobolectricIntegrationTest {
 
             // 3. IOException (offline/timeout) returns clear message and preserves local data
             nextBehavior = { throw java.io.IOException("timeout") }
-            val ioErr = repo.refreshCatalogFromRelay("https://relay.example.workers.dev")
+            val ioErr = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev")
             assertTrue(ioErr is com.multiai.core.common.result.AppResult.Error)
             assertTrue((ioErr as com.multiai.core.common.result.AppResult.Error).message.contains("offline", ignoreCase = true))
             assertEquals(listOf("local_active"), repo.activePackages.first().map { it.id })
@@ -646,11 +646,52 @@ class XiaoRobolectricIntegrationTest {
                     ),
                 )
             }
-            val okRes = repo.refreshCatalogFromRelay("https://relay.example.workers.dev")
+            val okRes = repo.refreshLegacyCatalogFromRelay("https://relay.example.workers.dev")
             assertTrue(okRes is com.multiai.core.common.result.AppResult.Success)
             assertEquals(1, (okRes as com.multiai.core.common.result.AppResult.Success).data)
             assertEquals(listOf("srv_1"), repo.activePackages.first().map { it.id })
             assertTrue(repo.allPackages.first().any { it.id == "local_draft" })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `buyer catalog refresh fails closed for missing or blank tenant without API calls`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, MultiAiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val apiCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val api = java.lang.reflect.Proxy.newProxyInstance(
+            com.multiai.core.network.api.VoucherApiService::class.java.classLoader,
+            arrayOf(com.multiai.core.network.api.VoucherApiService::class.java),
+        ) { _, _, _ ->
+            apiCalls.incrementAndGet()
+            null
+        } as com.multiai.core.network.api.VoucherApiService
+        val repo = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository(
+            dao = db.voucherPackageDao(),
+            apiService = api,
+        )
+        try {
+            // Even if legacy rows exist, buyer refresh without tenant must not expose or overwrite them.
+            repo.upsertLocal(
+                "legacy-only", "Legacy Package", 30, 50_000L, "IDR", "", true, 0,
+                tenantId = com.multiai.feature.voucher.domain.repository.VoucherPackageRepository.LEGACY_TENANT_ID,
+            )
+            val nullTenant = repo.refreshCatalogFromRelay("https://relay.example.workers.dev", null)
+            assertTrue(nullTenant is com.multiai.core.common.result.AppResult.Error)
+            assertTrue((nullTenant as com.multiai.core.common.result.AppResult.Error).message.contains("Tenant"))
+            val blankTenant = repo.refreshCatalogFromRelay("https://relay.example.workers.dev", "  ")
+            assertTrue(blankTenant is com.multiai.core.common.result.AppResult.Error)
+            assertTrue((blankTenant as com.multiai.core.common.result.AppResult.Error).message.contains("Tenant"))
+            assertEquals(0, apiCalls.get())
+            assertEquals(
+                "Legacy compatibility flow remains isolated and is not returned by buyer refresh.",
+                listOf("legacy-only"),
+                repo.activePackages.first().map { it.id },
+            )
         } finally {
             db.close()
         }
@@ -673,29 +714,63 @@ class XiaoRobolectricIntegrationTest {
             dao = db.voucherPackageDao(),
             apiService = dummyApi,
         )
-        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, EncryptedSessionStore(context))
+        val store = EncryptedSessionStore(context)
+        store.saveVoucherSession(
+            sessionToken = "buyer-session-token-tenant-a-000000000000",
+            username = "buyer_test",
+            voucherHint = "ACTIVE",
+            expiresAtUtcMs = Long.MAX_VALUE,
+            tenantId = "tenant-a",
+        )
+        val vm = com.multiai.feature.voucher.presentation.VoucherPackageCatalogViewModel(repo, store)
         val collectJob = launch(mainDispatcher) {
             vm.activePackages.collect {}
         }
         try {
-            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0)
+            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-a")
             val populated = vm.activePackages.first { it.size == 1 }
             assertEquals(listOf("pkg_1"), populated.map { it.id })
+            assertTrue(vm.isTenantAvailable.value)
 
             vm.selectPackage("pkg_1")
             assertEquals("pkg_1", vm.selectedPackageId.value)
 
-            // Admin deactivating package must reactively remove it from buyer catalog and clear selection
-            repo.toggleActive("pkg_1", false)
+            // Deactivation in the current tenant removes the package and clears selection.
+            repo.toggleActive("pkg_1", false, tenantId = "tenant-a")
             val emptied = vm.activePackages.first { it.isEmpty() }
             assertTrue(emptied.isEmpty())
             assertNull(vm.selectedPackageId.value)
 
-            // Refresh without HTTPS relay must set error flag and clear Indonesian status message
-            vm.refreshFromRelay("")
+            // Switching tenants must load only the new tenant and reset prior selection.
+            repo.upsertLocal("pkg_b", "Pro Tenant B", 30, 60_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-b")
+            repo.upsertLocal("pkg_1", "Pro 30", 30, 50_000L, "IDR", "Aktif", true, 0, tenantId = "tenant-a")
+            vm.activePackages.first { it.any { pkg -> pkg.id == "pkg_1" } }
+            vm.selectPackage("pkg_1")
+            store.saveVoucherSession(
+                sessionToken = "buyer-session-token-tenant-b-000000000000",
+                username = "buyer_test",
+                voucherHint = "ACTIVE",
+                expiresAtUtcMs = Long.MAX_VALUE,
+                tenantId = "tenant-b",
+            )
+            val tenantBPackages = vm.activePackages.first { it.any { pkg -> pkg.id == "pkg_b" } }
+            assertEquals(listOf("pkg_b"), tenantBPackages.map { it.id })
+            assertNull(vm.selectedPackageId.value)
+
+            // A missing tenant fails closed instead of reading seller_001 or any prior tenant.
+            store.saveVoucherSession(
+                sessionToken = "buyer-session-token-no-tenant-000000000000",
+                username = "buyer_test",
+                voucherHint = "ACTIVE",
+                expiresAtUtcMs = Long.MAX_VALUE,
+                tenantId = null,
+            )
+            assertTrue(vm.activePackages.first { it.isEmpty() }.isEmpty())
+            assertFalse(vm.isTenantAvailable.value)
+            vm.refreshFromRelay("https://relay.example.workers.dev")
             testScheduler.advanceUntilIdle()
             assertTrue(vm.isStatusError.value)
-            assertTrue(vm.statusBanner.value?.contains("Offline", ignoreCase = true) == true)
+            assertTrue(vm.statusBanner.value?.contains("Tenant", ignoreCase = true) == true)
             assertFalse(vm.isRefreshing.value)
         } finally {
             collectJob.cancel()

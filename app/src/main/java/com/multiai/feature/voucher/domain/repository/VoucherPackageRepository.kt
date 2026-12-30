@@ -91,8 +91,15 @@ class VoucherPackageRepository(
 
     suspend fun refreshCatalogFromRelay(
         relayBaseUrl: String,
-        tenantId: String? = null,
+        tenantId: String?,
     ): AppResult<Int> {
+        val scopedTenant = try {
+            tenantId?.takeIf { it.isNotBlank() }?.let(::requireTenantId)
+                ?: return AppResult.Error("Tenant buyer belum tersedia atau tidak valid. Katalog tidak dimuat.")
+        } catch (_: IllegalArgumentException) {
+            return AppResult.Error("Tenant katalog tidak valid.")
+        }
+
         val cleanBase = relayBaseUrl.trim().trimEnd('/')
         if (!SecretRedactor.isSafeRelayBaseUrl(cleanBase)) {
             return AppResult.Error(
@@ -100,27 +107,50 @@ class VoucherPackageRepository(
             )
         }
 
-        val scopedTenant = try {
-            tenantId?.takeIf { it.isNotBlank() }?.let(::requireTenantId) ?: LEGACY_TENANT_ID
-        } catch (_: IllegalArgumentException) {
-            return AppResult.Error("Tenant katalog tidak valid.")
-        }
-
         return try {
-            val activeEntities = if (tenantId.isNullOrBlank()) {
-                // Explicit legacy path only; it is stored in seller_001 and never mixed with tenant rows.
-                apiService.getVoucherPackages("$cleanBase/v1/voucher/packages")
-                    .packages
-                    .filter { it.isActive }
-                    .map { it.toEntity(scopedTenant) }
-            } else {
-                // Tenant buyer endpoint derives tenant ownership from the authenticated buyer session.
-                apiService.getTenantBuyerVoucherPackages("$cleanBase/v2/client/packages")
-                    .packages
-                    .filter { it.isActive }
-                    .map { it.toEntity(scopedTenant) }
-            }
+            val activeEntities = apiService.getTenantBuyerVoucherPackages(
+                "$cleanBase/v2/client/packages",
+            ).packages
+                .filter { it.isActive }
+                .map { it.toEntity(scopedTenant) }
             dao.replaceActivePackages(scopedTenant, activeEntities)
+            AppResult.Success(activeEntities.size)
+        } catch (http: retrofit2.HttpException) {
+            AppResult.Error(
+                "Gagal memuat katalog tenant dari server (HTTP ${http.code()}). Data lokal tetap dipertahankan.",
+                httpCode = http.code(),
+            )
+        } catch (io: java.io.IOException) {
+            AppResult.Error(
+                "Tidak dapat menghubungi server relay (offline/timeout). Periksa koneksi internet Anda.",
+                cause = io,
+            )
+        } catch (t: Throwable) {
+            AppResult.Error(
+                SecretRedactor.redact(t.message ?: "Gagal menyinkronkan katalog."),
+                cause = t,
+            )
+        }
+    }
+
+    /**
+     * Explicit legacy-only refresh retained for verified compatibility tests/callers.
+     * Buyer catalog code must use refreshCatalogFromRelay with a non-empty tenant ID.
+     */
+    suspend fun refreshLegacyCatalogFromRelay(relayBaseUrl: String): AppResult<Int> {
+        val cleanBase = relayBaseUrl.trim().trimEnd('/')
+        if (!SecretRedactor.isSafeRelayBaseUrl(cleanBase)) {
+            return AppResult.Error(
+                "Offline / Relay HTTPS belum terhubung. Daftar menampilkan paket lokal tenant yang tersimpan.",
+            )
+        }
+        return try {
+            val activeEntities = apiService.getVoucherPackages(
+                "$cleanBase/v1/voucher/packages",
+            ).packages
+                .filter { it.isActive }
+                .map { it.toEntity(LEGACY_TENANT_ID) }
+            dao.replaceActivePackages(LEGACY_TENANT_ID, activeEntities)
             AppResult.Success(activeEntities.size)
         } catch (http: retrofit2.HttpException) {
             AppResult.Error(

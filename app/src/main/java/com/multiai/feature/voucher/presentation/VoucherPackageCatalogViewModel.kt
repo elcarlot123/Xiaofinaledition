@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -35,11 +36,27 @@ class VoucherPackageCatalogViewModel(
         .map { it.tenantId?.takeIf { tenantId -> tenantId.isNotBlank() } }
         .distinctUntilChanged()
 
+    val isTenantAvailable: StateFlow<Boolean> = buyerTenantId
+        .map { !it.isNullOrBlank() }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            !sessionStore.sessionState.value.tenantId.isNullOrBlank(),
+        )
+
     val activePackages: StateFlow<List<VoucherPackageEntity>> = buyerTenantId
         .flatMapLatest { tenantId ->
             // A selection from a previous tenant must never carry into the next tenant.
             _selectedPackageId.value = null
-            repository.observeActivePackages(tenantId ?: VoucherPackageRepository.LEGACY_TENANT_ID)
+            if (tenantId.isNullOrBlank()) {
+                _statusBanner.value = "Tenant buyer belum tersedia atau tidak valid. Katalog tidak dimuat."
+                _isStatusError.value = true
+                flowOf(emptyList())
+            } else {
+                _statusBanner.value = null
+                _isStatusError.value = false
+                repository.observeActivePackages(tenantId)
+            }
         }
         .onEach { list ->
             val current = _selectedPackageId.value

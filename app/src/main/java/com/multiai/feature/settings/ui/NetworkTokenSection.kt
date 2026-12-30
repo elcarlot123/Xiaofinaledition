@@ -300,8 +300,8 @@ fun NetworkTokenSection(
                                 waStatusMessage = null
                             },
                             label = { Text("Nomor WhatsApp Penjual (tanpa '+')") },
-                            placeholder = { Text("6281234567890") },
-                            supportingText = { Text("Format digit internasional, contoh: 6281234567890 (8–15 digit)") },
+                            placeholder = { Text("Masukkan nomor WhatsApp penjual") },
+                            supportingText = { Text("Format digit internasional tanpa + atau awalan 0 (8–15 digit). Nomor hanya digunakan setelah disimpan.") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             textStyle = MaterialTheme.typography.labelMedium,

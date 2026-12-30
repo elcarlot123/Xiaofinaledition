@@ -92,6 +92,7 @@ fun VoucherPackageCatalogScreen(
     onContinueToActivation: (packageId: String, packageLabel: String) -> Unit,
     onOpenActivationDirect: () -> Unit = {},
     onBack: () -> Unit,
+    tenantAvailable: Boolean = true,
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -316,14 +317,19 @@ fun VoucherPackageCatalogScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = "Belum ada paket voucher",
+                            text = if (tenantAvailable) "Belum ada paket voucher" else "Tenant buyer belum tersedia",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Daftar akan terisi otomatis segera setelah admin menyimpan dan mengaktifkan paket di Settings, " +
-                                "atau tekan ikon muat ulang untuk mengambil paket dari server.",
+                            text = if (tenantAvailable) {
+                                "Daftar akan terisi setelah admin menyimpan dan mengaktifkan paket di Settings, " +
+                                    "atau tekan ikon muat ulang untuk mengambil paket dari server."
+                            } else {
+                                "Katalog tidak dimuat karena sesi buyer belum menyediakan tenant yang valid. " +
+                                    "Tidak ada fallback ke katalog legacy."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
