@@ -39,15 +39,20 @@ const secretResult = await cf(`/workers/scripts/${workerName}/secrets`, "PUT", {
   text: signingSecret,
 });
 
-const versions = await cf(`/workers/scripts/${workerName}/versions?deployable=true&per_page=20`);
-const latestVersion = [...(versions.items || [])].sort((a, b) => b.number - a.number)[0];
-assert.ok(latestVersion?.id, "No deployable staging Worker version found");
+let targetVersionId = secretResult?.version_id || secretResult?.id;
+  if (!targetVersionId) {
+    const versions = await cf(`/workers/scripts/${workerName}/versions?deployable=true&per_page=20`);
+    const latestVersion = [...(versions.items || [])].sort((a, b) => b.number - a.number)[0];
+    targetVersionId = latestVersion?.id;
+  }
+  assert.ok(targetVersionId, "No deployable staging Worker version found");
 
-await cf(`/workers/scripts/${workerName}/deployments`, "POST", {
-  strategy: "percentage",
-  versions: [{ version_id: latestVersion.id, percentage: 100 }],
-  annotations: { "workers/message": "Activate isolated staging auth test secret" },
-});
+  await cf(`/workers/scripts/${workerName}/deployments`, "POST", {
+    strategy: "percentage",
+    versions: [{ version_id: targetVersionId, percentage: 100 }],
+    annotations: { "workers/message": "Activate isolated staging auth test secret" },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 2000));
 
 for (let attempt = 0; attempt < 12; attempt++) {
   const health = await fetch(workerUrl + "/healthz", { cache: "no-store" });
@@ -104,9 +109,14 @@ try {
   const tenantA = await seedTenant();
   const tenantB = await seedTenant();
 
-  const responseA = await clientConfig(tenantA, tenantA.tenantId);
-  const bodyA = await responseA.json();
-  assert.equal(responseA.status, 200, "Tenant A should access its own client config");
+  let responseA = await clientConfig(tenantA, tenantA.tenantId);
+    for (let i = 0; i < 5 && responseA.status === 401; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      responseA = await clientConfig(tenantA, tenantA.tenantId);
+    }
+    const rawA = await responseA.text();
+    assert.equal(responseA.status, 200, `Tenant A should access its own client config: ${rawA}`);
+    const bodyA = JSON.parse(rawA);
   assert.equal(bodyA.tenant?.slug, tenantA.slug);
 
   const responseB = await clientConfig(tenantB, tenantB.tenantId);
