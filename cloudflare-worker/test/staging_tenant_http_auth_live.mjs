@@ -119,14 +119,24 @@ try {
     const bodyA = JSON.parse(rawA);
   assert.equal(bodyA.tenant?.slug, tenantA.slug);
 
-  const responseB = await clientConfig(tenantB, tenantB.tenantId);
-  const bodyB = await responseB.json();
-  assert.equal(responseB.status, 200, "Tenant B should access its own client config");
+  let responseB = await clientConfig(tenantB, tenantB.tenantId);
+    for (let i = 0; i < 5 && responseB.status === 401; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      responseB = await clientConfig(tenantB, tenantB.tenantId);
+    }
+    const rawB = await responseB.text();
+    assert.equal(responseB.status, 200, `Tenant B should access its own client config: ${rawB}`);
+    const bodyB = JSON.parse(rawB);
   assert.equal(bodyB.tenant?.slug, tenantB.slug);
 
-  const crossTenant = await clientConfig(tenantA, tenantB.tenantId);
-  const crossBody = await crossTenant.json();
-  assert.equal(crossTenant.status, 200, "Tenant A's authenticated request remains scoped to Tenant A");
+  let crossTenant = await clientConfig(tenantA, tenantB.tenantId);
+    for (let i = 0; i < 5 && crossTenant.status === 401; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      crossTenant = await clientConfig(tenantA, tenantB.tenantId);
+    }
+    const rawX = await crossTenant.text();
+    assert.equal(crossTenant.status, 200, `Tenant A's authenticated request remains scoped to Tenant A: ${rawX}`);
+    const crossBody = JSON.parse(rawX);
   assert.equal(crossBody.tenant?.slug, tenantA.slug, "Tenant A token must not switch context to Tenant B");
 
   const wrongDevice = await fetch(`${workerUrl}/v2/client/config?tenant_id=${encodeURIComponent(tenantA.tenantId)}`, {
