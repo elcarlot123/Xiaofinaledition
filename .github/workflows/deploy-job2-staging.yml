@@ -145,12 +145,12 @@ jobs:
           fi
           echo "PASS: required staging Worker secret names are present; secret values were not read."
 
-      - name: Apply staging migration 0009 (skip 0001-0002 drift)
+      - name: Apply staging migration 0009 (bypass 0001-0002 drift)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: job2-source/cloudflare-worker
+          workingDirectory: cloudflare-worker
           command: d1 execute xiaoapipro-job2-staging --remote --config wrangler.staging.toml --file=./migrations/0009_voucher_renewal_receipts.sql
 
       - name: Deploy isolated staging candidate
