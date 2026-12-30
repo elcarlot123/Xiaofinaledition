@@ -601,7 +601,7 @@ class XiaoRobolectricIntegrationTest {
             repo.upsertLocal("local_draft", "Draft Admin", 7, 15_000L, "IDR", "Draft", false, 1)
 
             // 1. Blank/non-HTTPS relay returns clear offline error without wiping local Room rows
-            val unsetRes = repo.refreshCatalogFromRelay("")
+            val unsetRes = repo.refreshLegacyCatalogFromRelay("")
             assertTrue(unsetRes is com.multiai.core.common.result.AppResult.Error)
             assertTrue((unsetRes as com.multiai.core.common.result.AppResult.Error).message.contains("Offline", ignoreCase = true))
             assertEquals(listOf("local_active"), repo.activePackages.first().map { it.id })
