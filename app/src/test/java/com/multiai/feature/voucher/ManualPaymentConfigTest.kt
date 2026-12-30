@@ -1,6 +1,8 @@
 package com.multiai.feature.voucher
 
 import androidx.test.core.app.ApplicationProvider
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import android.content.Context
 import com.multiai.core.security.storage.EncryptedSessionStore
 import com.multiai.feature.voucher.domain.ManualPaymentConfig
@@ -10,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@RunWith(RobolectricTestRunner::class)
 class ManualPaymentConfigTest {
 
     @Test
