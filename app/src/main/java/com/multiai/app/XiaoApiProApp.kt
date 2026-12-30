@@ -73,6 +73,8 @@ fun XiaoApiProApp(container: AppContainer) {
     val revealedVoucherCodes by vm.revealedVoucherCodes.collectAsStateWithLifecycle()
     val tenantProviderAdminState by vm.tenantProviderAdminState.collectAsStateWithLifecycle()
     val tenantBuyerConfig by vm.tenantBuyerConfig.collectAsStateWithLifecycle()
+    val adminManualPaymentConfig by vm.adminManualPaymentConfig.collectAsStateWithLifecycle()
+    val buyerManualPaymentConfig by vm.buyerManualPaymentConfig.collectAsStateWithLifecycle()
 
     val catalogPackages by catalogVm.activePackages.collectAsStateWithLifecycle()
     val catalogSelectedId by catalogVm.selectedPackageId.collectAsStateWithLifecycle()
@@ -171,6 +173,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     isStatusError = catalogStatusError,
                     relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl),
                     tenantAvailable = catalogTenantAvailable,
+                    manualPaymentConfig = buyerManualPaymentConfig,
                     onSelectPackage = { catalogVm.selectPackage(it.id) },
                     onRefreshCatalog = { catalogVm.refreshFromRelay(session.relayBaseUrl) },
                     onPrepareWhatsAppOrder = vm::prepareWhatsAppOrder,
@@ -211,6 +214,9 @@ fun XiaoApiProApp(container: AppContainer) {
                     onVerifyWithServer = vm::verifyAdminGateOnServer,
                     onSaveRelayUrl = vm::saveRelayBaseUrl,
                     onSaveSellerWhatsApp = vm::saveSellerWhatsAppConfig,
+                    currentManualPaymentConfig = adminManualPaymentConfig,
+                    onSaveManualPayment = vm::saveManualPaymentConfig,
+                    onClearManualPayment = vm::clearManualPaymentConfig,
                     onSavePackage = vm::saveAdminPackage,
                     onTogglePackageActive = vm::toggleAdminPackageActive,
                     onDeletePackage = vm::deleteAdminPackage,

@@ -176,6 +176,29 @@ class ChatViewModel(
             .flatMapLatest { tenantId -> voucherPackageRepository.observeAllPackages(tenantId) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val buyerManualPaymentConfig: StateFlow<com.multiai.feature.voucher.domain.ManualPaymentConfig?> =
+        sessionStore.sessionState
+            .map { snapshot ->
+                val buyerTenant = snapshot.tenantId?.trim()?.takeIf { it.isNotEmpty() }
+                val adminTenant = snapshot.adminTenantId?.trim()?.takeIf { it.isNotEmpty() }
+                if (buyerTenant != null && buyerTenant == adminTenant) {
+                    sessionStore.manualPaymentConfigForTenant(buyerTenant)
+                } else {
+                    null
+                }
+            }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val adminManualPaymentConfig: StateFlow<com.multiai.feature.voucher.domain.ManualPaymentConfig?> =
+        sessionStore.sessionState
+            .map { snapshot ->
+                snapshot.adminTenantId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.let(sessionStore::manualPaymentConfigForTenant)
+            }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val sessionState: StateFlow<EncryptedSessionStore.SessionSnapshot> = sessionStore.sessionState
 
     val threads: StateFlow<List<ThreadEntity>> = _searchQuery
@@ -899,6 +922,28 @@ class ChatViewModel(
             }
         }
         return ok
+    }
+
+    fun saveManualPaymentConfig(methodLabel: String, instructions: String, qrisPayload: String): Boolean {
+        val snapshot = sessionStore.sessionState.value
+        val tenantId = snapshot.adminTenantId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val proof = (_adminProofToken.value ?: snapshot.adminProofToken)?.takeIf { it.isNotBlank() } ?: return false
+        val proofExpiry = snapshot.adminProofExpiresAtUtcMs ?: return false
+        if (proofExpiry <= System.currentTimeMillis() ||
+            snapshot.adminProofRelayBaseUrl != snapshot.relayBaseUrl.trim().trimEnd('/') ||
+            proof.length < 32
+        ) return false
+        val saved = sessionStore.saveManualPaymentConfig(tenantId, methodLabel, instructions, qrisPayload)
+        if (saved) _toastMessage.value = "Konfigurasi pembayaran manual disimpan."
+        return saved
+    }
+
+    fun clearManualPaymentConfig(): Boolean {
+        val tenantId = sessionStore.sessionState.value.adminTenantId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return false
+        val cleared = sessionStore.clearManualPaymentConfig(tenantId)
+        if (cleared) _toastMessage.value = "Konfigurasi pembayaran manual dihapus."
+        return cleared
     }
 
     fun prepareWhatsAppOrder(

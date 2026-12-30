@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
+import com.multiai.feature.voucher.domain.ManualPaymentConfig
 import com.multiai.feature.voucher.domain.WhatsAppOrderBuilder
 import com.multiai.feature.voucher.domain.repository.VoucherPackageRepository
 
@@ -93,6 +94,7 @@ fun VoucherPackageCatalogScreen(
     onOpenActivationDirect: () -> Unit = {},
     onBack: () -> Unit,
     tenantAvailable: Boolean = true,
+    manualPaymentConfig: ManualPaymentConfig? = null,
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -297,6 +299,34 @@ fun VoucherPackageCatalogScreen(
                             },
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("buyer_manual_payment_panel"),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Pembayaran Penjual", style = MaterialTheme.typography.titleSmall)
+                        if (!tenantAvailable || manualPaymentConfig == null) {
+                            Text(
+                                "Belum dikonfigurasi untuk tenant ini.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("buyer_manual_payment_unconfigured"),
+                            )
+                        } else {
+                            Text(manualPaymentConfig.methodLabel, style = MaterialTheme.typography.titleSmall)
+                            Text(manualPaymentConfig.instructions, style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                manualPaymentConfig.qrisPayload,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("buyer_manual_payment_qris_payload"),
+                            )
+                        }
                     }
                 }
 

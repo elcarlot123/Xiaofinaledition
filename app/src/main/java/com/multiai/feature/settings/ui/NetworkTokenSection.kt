@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.common.security.SecretRedactor
+import com.multiai.feature.voucher.domain.ManualPaymentConfig
 import com.multiai.core.database.entity.AdminVoucherHistoryEntity
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
@@ -86,6 +87,9 @@ fun NetworkTokenSection(
     onVerifyWithServer: (suspend (AdminGateVerifier.ChallengeEnvelope, String) -> AppResult<Unit>)? = null,
     onSaveRelayUrl: (String) -> Boolean,
     onSaveSellerWhatsApp: (number: String, storeLabel: String) -> Boolean = { _, _ -> true },
+    currentManualPaymentConfig: ManualPaymentConfig? = null,
+    onSaveManualPayment: (method: String, instructions: String, qris: String) -> Boolean = { _, _, _ -> false },
+    onClearManualPayment: () -> Boolean = { false },
     onSavePackage: suspend (
         editingId: String?,
         name: String,
@@ -133,6 +137,11 @@ fun NetworkTokenSection(
     var sellerLabelDraft by remember(currentSellerStoreLabel) { mutableStateOf(currentSellerStoreLabel) }
     var waStatusMessage by remember { mutableStateOf<String?>(null) }
     var waIsError by remember { mutableStateOf(false) }
+    var paymentMethodDraft by remember(currentManualPaymentConfig) { mutableStateOf(currentManualPaymentConfig?.methodLabel.orEmpty()) }
+    var paymentInstructionsDraft by remember(currentManualPaymentConfig) { mutableStateOf(currentManualPaymentConfig?.instructions.orEmpty()) }
+    var paymentQrisDraft by remember(currentManualPaymentConfig) { mutableStateOf(currentManualPaymentConfig?.qrisPayload.orEmpty()) }
+    var paymentStatus by remember { mutableStateOf<String?>(null) }
+    var paymentIsError by remember { mutableStateOf(false) }
 
     var showServerProofSheet by remember { mutableStateOf(false) }
     var showLogoutWarning by remember { mutableStateOf(false) }
@@ -369,6 +378,77 @@ fun NetworkTokenSection(
                             ) {
                                 Text("Simpan WhatsApp")
                             }
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    modifier = Modifier.fillMaxWidth().testTag("manual_payment_settings_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("Pembayaran Manual / QRIS", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Semua nilai diisi penjual dan disimpan terenkripsi untuk tenant admin aktif. Tidak ada nilai bawaan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = paymentMethodDraft,
+                            onValueChange = { paymentMethodDraft = it; paymentStatus = null },
+                            label = { Text("Label metode pembayaran") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("manual_payment_method_input"),
+                        )
+                        OutlinedTextField(
+                            value = paymentInstructionsDraft,
+                            onValueChange = { paymentInstructionsDraft = it; paymentStatus = null },
+                            label = { Text("Instruksi pembayaran") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("manual_payment_instructions_input"),
+                        )
+                        OutlinedTextField(
+                            value = paymentQrisDraft,
+                            onValueChange = { paymentQrisDraft = it; paymentStatus = null },
+                            label = { Text("Payload / teks / URI QRIS") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth().testTag("manual_payment_qris_input"),
+                        )
+                        paymentStatus?.let { msg ->
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (paymentIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cleared = onClearManualPayment()
+                                    if (cleared) {
+                                        paymentMethodDraft = ""
+                                        paymentInstructionsDraft = ""
+                                        paymentQrisDraft = ""
+                                    }
+                                    paymentIsError = !cleared
+                                    paymentStatus = if (cleared) "Konfigurasi pembayaran dihapus." else "Tenant admin belum terverifikasi."
+                                },
+                                modifier = Modifier.weight(1f).testTag("clear_manual_payment_button"),
+                            ) { Text("Hapus") }
+                            Button(
+                                onClick = {
+                                    val saved = onSaveManualPayment(paymentMethodDraft, paymentInstructionsDraft, paymentQrisDraft)
+                                    paymentIsError = !saved
+                                    paymentStatus = if (saved) "Konfigurasi pembayaran tersimpan." else
+                                        "Input tidak valid atau tenant admin belum terverifikasi."
+                                },
+                                enabled = hasAdminProof && !tenantAdminTenantId.isNullOrBlank(),
+                                modifier = Modifier.weight(1.4f).testTag("save_manual_payment_button"),
+                            ) { Text("Simpan Pembayaran") }
                         }
                     }
                 }
