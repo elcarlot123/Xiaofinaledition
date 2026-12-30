@@ -40,7 +40,7 @@ class VoucherPackageCatalogViewModel(
         .map { !it.isNullOrBlank() }
         .stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(5_000),
+            SharingStarted.Eagerly,
             !sessionStore.sessionState.value.tenantId.isNullOrBlank(),
         )
 
