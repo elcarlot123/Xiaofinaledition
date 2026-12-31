@@ -8,6 +8,7 @@ on:
         required: true
         type: choice
         options:
+          - main
           - feature/job2-multi-tenant-implementation
       run_live_security_tests:
         description: "Run live two-tenant and DNS-rebinding tests with temporary staging secrets, then clean them"
@@ -63,7 +64,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$SOURCE_BRANCH" = "feature/job2-multi-tenant-implementation"
+          test "$SOURCE_BRANCH" = "main" -o "$SOURCE_BRANCH" = "feature/job2-multi-tenant-implementation"
           test -f job2-source/cloudflare-worker/src/index.ts
           test -f job2-source/cloudflare-worker/test/d1_concurrent_activation_live.mjs
           test -f job2-source/cloudflare-worker/test/staging_tenant_http_auth_live.mjs
