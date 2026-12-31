@@ -499,3 +499,78 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
   }
 });
+
+
+test("Tenant admin session cannot authorize platform endpoints", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/platform/tenants", {
+      headers: { "X-Admin-Proof": adminToken },
+    }),
+    env(fakeDb({ adminTenant: "seller_001" })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "platform_admin_required" });
+});
+
+test("Platform tenant creation rejects non-string payload fields", async () => {
+  const sqlSeen = [];
+  const db = {
+    prepare(sql) {
+      sqlSeen.push(sql);
+      return {
+        bind() {
+          return {
+            async first() {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+                return { expires_at_utc_ms: now + 60_000, revoked: 0 };
+              }
+              return null;
+            },
+            async run() { return { meta: { changes: 1 } }; },
+            async all() { return { results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/platform/tenants", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({ slug: 42, display_name: "Invalid Tenant" }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_tenant" });
+});
+
+test("Tenant model sync rejects string booleans instead of persisting truthy flags", async () => {
+  const batches = [];
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/tenants/seller_001/models", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({
+        models: [{
+          public_model_id: "model-one",
+          provider_id: "provider-one",
+          upstream_model_id: "upstream-one",
+          display_name: "Model One",
+          is_default: "true",
+        }],
+      }),
+    }),
+    env(fakeDb({ adminTenant: "seller_001", batchCalls: batches })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_model_flags" });
+  assert.equal(batches.length, 0);
+});
