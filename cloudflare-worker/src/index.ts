@@ -51,9 +51,37 @@ function json(body: unknown, status = 200, extraHeaders: Record<string, string> 
   });
 }
 
-async function parseJsonSafe<T>(req: Request): Promise<T | null> {
+async function parseJsonSafe<T>(req: Request, maxBytes = 1024 * 1024): Promise<T | null> {
+  const declaredLength = Number(req.headers.get("Content-Length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
   try {
-    return await req.json<T>();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  } finally {
+    try { reader.releaseLock(); } catch { /* cancelled or already released */ }
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as T;
   } catch {
     return null;
   }
@@ -751,7 +779,7 @@ export default {
         messages?: Array<{ role: string; content: string | Array<Record<string, unknown>> }>;
         max_tokens?: number;
         compact_mode?: boolean;
-      }>(req);
+      }>(req, 9 * 1024 * 1024);
       if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 100) {
         return json({ error: "Messages array required" }, 400, cors);
       }
