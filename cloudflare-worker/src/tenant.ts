@@ -99,7 +99,7 @@ async function clearActivationRateLimit(env: TenantEnv, keys: string[]): Promise
 }
 
 function reply(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", ...headers } });
 }
 const bodyJson = parseJsonObject;
 /**
@@ -1121,7 +1121,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!activeResponse?.ok||!activeResponse.body) return reply({error:retryable?"provider_unavailable":"provider_error",status:failureStatus},502,cors);
     const responseHeaders:Record<string,string>={
       "Content-Type":"text/event-stream; charset=utf-8",
-      "Cache-Control":"no-cache",
+      "Cache-Control":"no-store, no-cache, must-revalidate",
       "X-Xiao-Active-Model":activeModelId,
       ...cors,
     };
