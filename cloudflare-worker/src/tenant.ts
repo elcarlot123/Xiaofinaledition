@@ -752,6 +752,14 @@ export async function handleTenantRoutes(
     if (!tenantId || tenantId.length > 128 || !ADMIN_USERNAME_PATTERN.test(username)) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
+    const challengePair = await reserveRateLimitPair(env, "admin-challenge", `${tenantId}:${username}`, clientIp, now);
+    if (challengePair.limited) {
+      return reply(
+        { error: "admin_auth_rate_limited", retry_after_seconds: challengePair.retryAfterSeconds },
+        429,
+        { ...cors, "Retry-After": String(challengePair.retryAfterSeconds) },
+      );
+    }
 
     await env.DB
       .prepare("DELETE FROM tenant_admin_challenges WHERE expires_at_utc_ms<=?1")
@@ -1368,7 +1376,7 @@ export async function handleTenantRoutes(
         (m.is_active !== undefined && typeof m.is_active !== "boolean") ||
         (m.sort_order !== undefined && (typeof m.sort_order !== "number" || !Number.isInteger(m.sort_order) || m.sort_order < 0))
       ) {
-        return reply({ error: "invalid_model" }, 400, cors);
+        return reply({ error: "invalid_model_flags" }, 400, cors);
       }
       const publicId = typeof m.public_model_id === "string" ? m.public_model_id.trim() : "";
       const providerId = typeof m.provider_id === "string" ? m.provider_id.trim() : "";
