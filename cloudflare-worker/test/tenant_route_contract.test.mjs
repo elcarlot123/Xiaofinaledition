@@ -574,3 +574,22 @@ test("Tenant model sync rejects string booleans instead of persisting truthy fla
   assert.deepEqual(await response.json(), { error: "invalid_model_flags" });
   assert.equal(batches.length, 0);
 });
+
+
+test("Tenant admin challenge endpoint applies username and IP rate limits", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.50",
+      },
+      body: JSON.stringify({ tenant_id: "seller_001", username: "admin-one" }),
+    }),
+    env(fakeDb({ activationAttempts: 6 })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "admin_auth_rate_limited");
+});
