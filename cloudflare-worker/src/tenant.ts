@@ -1867,9 +1867,7 @@ export async function handleTenantRoutes(
       );
     }
 
-    if (!(await consumeNonce(env.DB, nonce, now))) {
-      return reply({ error: "nonce_replayed" }, 409, cors);
-    }
+    const nonceAccepted = await consumeNonce(env.DB, nonce, now);
 
     const voucherHash = await pepperedHash(voucherCode, env.VOUCHER_PEPPER);
     const additionalVoucher = await env.DB
@@ -1891,8 +1889,7 @@ export async function handleTenantRoutes(
       !additionalVoucher ||
       additionalVoucher.id === buyer.voucherId ||
       additionalVoucher.is_banned !== 0 ||
-      additionalVoucher.created_at_utc_ms > now ||
-      additionalVoucher.expires_at_utc_ms <= now
+      additionalVoucher.created_at_utc_ms > now
     ) {
       return reply({ error: "renewal_voucher_invalid_or_used" }, 403, cors);
     }
@@ -1923,6 +1920,14 @@ export async function handleTenantRoutes(
         200,
         cors,
       );
+    }
+
+    if (additionalVoucher.expires_at_utc_ms <= now) {
+      return reply({ error: "renewal_voucher_invalid_or_used" }, 403, cors);
+    }
+
+    if (!nonceAccepted) {
+      return reply({ error: "nonce_replayed" }, 409, cors);
     }
 
     const extensionMs = additionalVoucher.expires_at_utc_ms - additionalVoucher.created_at_utc_ms;
