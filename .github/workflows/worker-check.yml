@@ -33,7 +33,7 @@ jobs:
         working-directory: cloudflare-worker
 
       - name: Type-check Worker source
-        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts
+        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts src/validation.ts
         working-directory: cloudflare-worker
 
       - name: Bundle isolated staging Worker without deployment
