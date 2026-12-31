@@ -60,18 +60,13 @@ async function parseJsonSafe<T>(req: Request): Promise<T | null> {
 }
 
 async function consumeNonce(db: D1Database, nonce: string, nowMs: number): Promise<boolean> {
-  if (!nonce || nonce.length < 12) return false;
+  if (!/^[A-Za-z0-9_-]{12,128}$/.test(nonce)) return false;
   await db.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms <= ?1").bind(nowMs).run();
-  const existing = await db
-    .prepare("SELECT nonce FROM used_nonces WHERE nonce = ?1")
-    .bind(nonce)
-    .first();
-  if (existing) return false;
-  await db
-    .prepare("INSERT INTO used_nonces (nonce, expires_at_utc_ms) VALUES (?1, ?2)")
-    .bind(nonce, nowMs + NONCE_TTL_MS)
-    .run();
-  return true;
+  // INSERT OR IGNORE makes replay consumption atomic under concurrent requests.
+  const inserted = await db.prepare(
+    "INSERT OR IGNORE INTO used_nonces (nonce, expires_at_utc_ms) VALUES (?1, ?2)",
+  ).bind(nonce, nowMs + NONCE_TTL_MS).run();
+  return (inserted.meta.changes ?? 0) === 1;
 }
 
 async function audit(
@@ -159,7 +154,7 @@ async function verifyAdminProof(req: Request, env: Env): Promise<boolean> {
   const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
   const now = Date.now();
   const row = await env.DB
-    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND (tenant_id IS NULL OR tenant_id = 'seller_001')")
+    .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND tenant_id IS NULL AND admin_id IS NULL")
     .bind(tokenHash)
     .first<{ expires_at_utc_ms: number; revoked: number }>();
   if (!row) return false;
@@ -502,7 +497,7 @@ export default {
       if (rawProof.length < 32) return json({ valid: false }, 401, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const session = await env.DB
-        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND (tenant_id IS NULL OR tenant_id = 'seller_001')")
+        .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash = ?1 AND tenant_id IS NULL AND admin_id IS NULL")
         .bind(tokenHash)
         .first<{ expires_at_utc_ms: number; revoked: number }>();
       if (!session || session.revoked !== 0 || now >= session.expires_at_utc_ms) {
@@ -520,7 +515,7 @@ export default {
       if (rawProof.length < 32) return json({ error: "Admin proof required" }, 400, cors);
       const tokenHash = await pepperedHash(rawProof, env.SESSION_SIGNING_SECRET);
       const revoked = await env.DB
-        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND (tenant_id IS NULL OR tenant_id = 'seller_001') AND revoked = 0")
+        .prepare("UPDATE admin_sessions SET revoked = 1 WHERE token_hash = ?1 AND tenant_id IS NULL AND admin_id IS NULL AND revoked = 0")
         .bind(tokenHash)
         .run();
       await audit(env.DB, "ADMIN_LOGOUT", deviceHash || "unknown", "Admin proof session revoked", now);
