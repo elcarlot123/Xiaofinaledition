@@ -42,10 +42,11 @@ async function reserveActivationAttempt(
   username: string,
   ip: string,
   now: number,
+  namespace = "activation",
 ): Promise<{limited:boolean;retryAfterSeconds:number;keys:string[]}> {
   const keys = await Promise.all([
-    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:user:"+username.toLowerCase()),
-    hmacSha256Hex(env.SESSION_SIGNING_SECRET,"activation:ip:"+ip),
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,namespace+":user:"+username.toLowerCase()),
+    hmacSha256Hex(env.SESSION_SIGNING_SECRET,namespace+":ip:"+ip),
   ]);
   await env.DB.batch(keys.map(key => env.DB.prepare(
     "INSERT INTO activation_rate_limits (key_hash,window_started_at_utc_ms,attempt_count,updated_at_utc_ms) VALUES (?1,?2,1,?2) ON CONFLICT(key_hash) DO UPDATE SET attempt_count=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN 1 ELSE activation_rate_limits.attempt_count+1 END,window_started_at_utc_ms=CASE WHEN activation_rate_limits.window_started_at_utc_ms<=?2-?3 THEN ?2 ELSE activation_rate_limits.window_started_at_utc_ms END,updated_at_utc_ms=?2",
@@ -270,7 +271,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const username = b.username.trim().toLowerCase();
     if (!tenantId || !/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username)) return reply({error:"invalid_payload"},400,cors);
     const ip = req.headers.get("CF-Connecting-IP") ?? "unknown";
-    const authLimit = await reserveActivationAttempt(env,"admin-challenge:"+username,ip,now);
+    const authLimit = await reserveActivationAttempt(env,username,ip,now,"admin-challenge");
     if (authLimit.limited) {
       return reply({error:"admin_auth_rate_limited",retry_after_seconds:authLimit.retryAfterSeconds},429,{
         ...cors,
@@ -306,7 +307,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       return reply({error:"invalid_payload"},400,cors);
     }
     const ip = req.headers.get("CF-Connecting-IP") ?? "unknown";
-    const authLimit = await reserveActivationAttempt(env,"admin-verify:"+b.challenge_id,ip,now);
+    const authLimit = await reserveActivationAttempt(env,b.challenge_id,ip,now,"admin-verify");
     if (authLimit.limited) {
       return reply({error:"admin_auth_rate_limited",retry_after_seconds:authLimit.retryAfterSeconds},429,{
         ...cors,
