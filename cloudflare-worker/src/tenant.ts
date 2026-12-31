@@ -543,7 +543,7 @@ export async function handleTenantRoutes(
   const clientIp = req.headers.get("CF-Connecting-IP") ?? "unknown";
 
   if (path === "/v2/platform/tenants" && req.method === "GET") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     const rows = await env.DB
       .prepare("SELECT tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms FROM tenants ORDER BY created_at_utc_ms")
       .all();
@@ -551,7 +551,7 @@ export async function handleTenantRoutes(
   }
 
   if (path === "/v2/platform/tenants" && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     const parsed = await parseJsonLimited<{ slug?: unknown; display_name?: unknown }>(req);
     if (!parsed.ok) {
       return reply(
@@ -579,7 +579,7 @@ export async function handleTenantRoutes(
   }
 
   if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     if (
       !env.PROVIDER_ENCRYPTION_ROOT ||
       !HEX_64_PATTERN.test(env.PROVIDER_ENCRYPTION_ROOT) ||
@@ -632,7 +632,7 @@ export async function handleTenantRoutes(
 
   const adminProvision = path.match(/^\/v2\/platform\/tenants\/([^/]+)\/admins$/);
   if (adminProvision && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     if (!env.ADMIN_CREDENTIAL_ENCRYPTION_KEY || !HEX_64_PATTERN.test(env.ADMIN_CREDENTIAL_ENCRYPTION_KEY)) {
       return reply({ error: "admin_credential_key_missing" }, 503, cors);
     }
@@ -1892,9 +1892,8 @@ export async function handleTenantRoutes(
     if (additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
       const receipt = await env.DB
         .prepare(
-          `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,v.expires_at_utc_ms
+          `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,r.expires_at_utc_ms
            FROM voucher_renewals r
-           JOIN vouchers v ON v.tenant_id=r.tenant_id AND v.id=r.active_voucher_id
            WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
         )
         .bind(buyer.tenantId, additionalVoucher.id, buyer.voucherId)
