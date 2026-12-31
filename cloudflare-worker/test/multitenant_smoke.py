@@ -12,6 +12,7 @@ PACKAGE_KEY_MIGRATION = ROOT / "migrations" / "0006_tenant_scoped_package_ids.sq
 INTEGRITY_MIGRATION = ROOT / "migrations" / "0007_tenant_integrity_and_idempotency.sql"
 MODEL_FALLBACK_MIGRATION = ROOT / "migrations" / "0008_tenant_model_fallback.sql"
 RENEWAL_MIGRATION = ROOT / "migrations" / "0009_voucher_renewal_receipts.sql"
+RENEWAL_IMMUTABILITY_MIGRATION = ROOT / "migrations" / "0010_runtime_indexes_and_renewal_immutability.sql"
 
 
 def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> None:
@@ -24,7 +25,7 @@ def expect_integrity_error(db: sqlite3.Connection, sql: str, args: tuple) -> Non
 
 def verify_renewal_batch_atomicity() -> None:
     """Exercise the renewal SQL guard with real SQLite transaction rollback semantics."""
-    def run_case(fail_stage: str | None = None) -> tuple[bool, tuple, tuple, int, tuple, tuple]:
+    def run_case(fail_stage: str | None = None) -> tuple[bool, tuple, tuple, int, tuple, tuple, int | None]:
         conn = sqlite3.connect(":memory:", isolation_level=None)
         conn.executescript(
             """
@@ -107,14 +108,12 @@ def verify_renewal_batch_atomicity() -> None:
                 """INSERT INTO voucher_renewals
                    (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,
                     extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
-                   VALUES (
-                     CASE WHEN changes()=1 THEN 'tenant-a' ELSE NULL END,
-                     'extra','active','device-a',3000,
-                     (SELECT expires_at_utc_ms FROM vouchers
-                      WHERE tenant_id='tenant-a' AND id='active'
-                        AND bound_device_hash='device-a' AND is_banned=0),
-                     1000
-                   )"""
+                   SELECT 'tenant-a','extra','active','device-a',3000,
+                          CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,1000
+                   FROM vouchers v
+                   WHERE v.tenant_id='tenant-a' AND v.id='active'
+                     AND v.bound_device_hash='device-a' AND v.is_banned=0
+                     AND changes()=1"""
             )
             conn.execute("COMMIT")
         except sqlite3.IntegrityError:
@@ -128,8 +127,9 @@ def verify_renewal_batch_atomicity() -> None:
             "SELECT session_hash,revoked,expires_at_utc_ms FROM sessions"
         ).fetchall())
         receipt_count = conn.execute("SELECT count(*) FROM voucher_renewals").fetchone()[0]
+        receipt_expiry = conn.execute("SELECT expires_at_utc_ms FROM voucher_renewals").fetchone()[0] if receipt_count else None
         conn.close()
-        return rolled_back, before_vouchers, after_vouchers, receipt_count, before_session, after_session
+        return rolled_back, before_vouchers, after_vouchers, receipt_count, before_session, after_session, receipt_expiry
 
     success = run_case()
     assert success[0] is False
@@ -137,6 +137,7 @@ def verify_renewal_batch_atomicity() -> None:
     assert success[2][1][1] == "device-a"
     assert success[3] == 1
     assert success[5][0][2] == 8000
+    assert success[6] == 8000
 
     for fail_stage in ("consume", "extend", "session"):
         result = run_case(fail_stage)
@@ -181,6 +182,7 @@ def run() -> None:
     db.executescript(INTEGRITY_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(MODEL_FALLBACK_MIGRATION.read_text(encoding="utf-8"))
     db.executescript(RENEWAL_MIGRATION.read_text(encoding="utf-8"))
+    db.executescript(RENEWAL_IMMUTABILITY_MIGRATION.read_text(encoding="utf-8"))
 
     # Legacy data is mapped to the first seller without changing its identifiers or expiry.
     assert db.execute("SELECT tenant_id FROM vouchers WHERE id='legacy-voucher'").fetchone()[0] == "seller_001"
@@ -463,6 +465,22 @@ def run() -> None:
     assert db.execute(
         "SELECT active_voucher_id FROM voucher_renewals WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'"
     ).fetchone()[0] == "legacy-voucher"
+    assert db.execute(
+        "SELECT expires_at_utc_ms FROM voucher_renewals WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'"
+    ).fetchone()[0] == now + 60 * 86_400_000
+    expect_integrity_error(
+        db,
+        "UPDATE voucher_renewals SET expires_at_utc_ms=? WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'",
+        (now + 90 * 86_400_000,),
+    )
+    expect_integrity_error(
+        db,
+        "DELETE FROM voucher_renewals WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'",
+        (),
+    )
+    assert db.execute(
+        "SELECT count(*) FROM voucher_renewals WHERE tenant_id='seller_001' AND consumed_voucher_id='renewal-code'"
+    ).fetchone()[0] == 1
     expect_integrity_error(
         db,
         """INSERT INTO voucher_renewals

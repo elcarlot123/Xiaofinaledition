@@ -752,15 +752,6 @@ export async function handleTenantRoutes(
     if (!tenantId || tenantId.length > 128 || !ADMIN_USERNAME_PATTERN.test(username)) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
-    const challengePair = await reserveRateLimitPair(env, "admin-challenge", `${tenantId}:${username}`, clientIp, now);
-    if (challengePair.limited) {
-      return reply(
-        { error: "admin_auth_rate_limited", retry_after_seconds: challengePair.retryAfterSeconds },
-        429,
-        { ...cors, "Retry-After": String(challengePair.retryAfterSeconds) },
-      );
-    }
-
     await env.DB
       .prepare("DELETE FROM tenant_admin_challenges WHERE expires_at_utc_ms<=?1")
       .bind(now)
@@ -1993,7 +1984,7 @@ export async function handleTenantRoutes(
           .prepare(
             `INSERT INTO voucher_renewals
               (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
-             SELECT ?1,?2,?3,?4,?5,CASE WHEN changes()=1 THEN ?1 ELSE NULL END,?6
+             SELECT ?1,?2,?3,?4,?5,CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,?6
              FROM vouchers v
              WHERE v.tenant_id=?1 AND v.id=?3 AND v.bound_device_hash=?4 AND v.is_banned=0
                AND changes()=1`,
@@ -2196,7 +2187,13 @@ export async function handleTenantRoutes(
       .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
       .bind(buyer.tenantId)
       .all<Record<string, unknown>>();
-      return reply({ packages: rows.results ?? [], server_utc_ms: now }, 200, cors);
+      return reply({
+        packages: (rows.results ?? []).map((row) => ({
+          ...row,
+          is_active: row.is_active === 1,
+        })),
+        server_utc_ms: now,
+      }, 200, cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {
