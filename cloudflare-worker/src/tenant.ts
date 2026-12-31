@@ -2184,8 +2184,7 @@ export async function handleTenantRoutes(
       .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
       .bind(buyer.tenantId)
       .all<Record<string, unknown>>();
-    const list = (rows.results ?? []).map((item) => ({ ...item, is_active: Number(item.is_active) === 1 }));
-    return reply({ packages: list, server_utc_ms: now }, 200, cors);
+      return reply({ packages: rows.results ?? [], server_utc_ms: now }, 200, cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {
