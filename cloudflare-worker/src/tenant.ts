@@ -604,10 +604,10 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const encrypted=await encryptRecoveryPayload(JSON.stringify(payload),env.VOUCHER_RECOVERY_KEY,idemKey+":"+requestHash);
     try {
       await env.DB.batch([
-        env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,encrypted_response,created_at_utc_ms,ciphertext_expires_at_utc_ms,ciphertext_purged_at_utc_ms) VALUES (?1,?2,?3,'completed',?4,?5,?6,201,?7,?8,?9,NULL)")
-          .bind(idemKey,tenantId,requestHash,voucherId,voucherCode.slice(-4),packageId,encrypted,now,recoveryExpires),
         env.DB.prepare("INSERT INTO vouchers (id,tenant_id,username,voucher_hash,expires_at_utc_ms,is_banned,created_at_utc_ms,package_id) VALUES (?1,?2,?3,?4,?5,0,?6,?7)")
           .bind(voucherId,tenantId,username,voucherHash,expires,now,packageId),
+        env.DB.prepare("INSERT INTO voucher_idempotency (idempotency_key,tenant_id,request_hash,status,voucher_id,voucher_hint,package_id,response_status,encrypted_response,created_at_utc_ms,ciphertext_expires_at_utc_ms,ciphertext_purged_at_utc_ms) VALUES (?1,?2,?3,'completed',?4,?5,?6,201,?7,?8,?9,NULL)")
+          .bind(idemKey,tenantId,requestHash,voucherId,voucherCode.slice(-4),packageId,encrypted,now,recoveryExpires),
       ]);
     } catch { return reply({error:"voucher_create_conflict"},409,cors); }
     await auditTenant(env,tenantId,"VOUCHER_CREATED","Voucher created for package "+packageId);
