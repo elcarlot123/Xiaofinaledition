@@ -710,7 +710,7 @@ export default {
               .bind(idempotencyKey, requestHash, voucherId, voucherHint, packageId, encryptedResponse, now, ciphertextExpiresAt),
             env.DB.prepare("INSERT INTO vouchers (id, tenant_id, username, voucher_hash, bound_device_hash, device_fingerprint_short, expires_at_utc_ms, is_banned, created_at_utc_ms, activated_at_utc_ms, package_id) VALUES (?1, 'seller_001', ?2, ?3, NULL, NULL, ?4 + (SELECT duration_days * 86400000 FROM voucher_packages WHERE tenant_id = 'seller_001' AND id = ?5 AND is_active = 1 AND duration_days = ?6), 0, ?4, NULL, ?5)")
               .bind(voucherId, username, voucherHash, now, packageId, durationDays),
-            env.DB.prepare("INSERT INTO audit_logs (id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'ADMIN_VOUCHER_CREATE', ?2, ?3, ?4)")
+            env.DB.prepare("INSERT INTO audit_logs (id, tenant_id, event_type, actor_fingerprint, detail, created_at_utc_ms) VALUES (?1, 'seller_001', 'ADMIN_VOUCHER_CREATE', ?2, ?3, ?4)")
               .bind(crypto.randomUUID(), shortFingerprint(deviceHash || "admin"), "Created voucher for package " + packageId, now),
           ]);
           if (Date.now() >= ciphertextExpiresAt) {
