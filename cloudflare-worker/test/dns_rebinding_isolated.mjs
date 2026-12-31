@@ -15,7 +15,7 @@ const workerName = process.env.DNS_REBINDING_WORKER_NAME;
 const workerUrl = process.env.DNS_REBINDING_WORKER_URL;
 const sessionToken = process.env.DNS_REBINDING_SESSION_TOKEN;
 const deviceHash = process.env.DNS_REBINDING_DEVICE_HASH;
-const modelId = process.env.DNS_REBINDING_MODEL_ID;
+const modelId = process.env.DNS_REBINDING_MODEL_ID;\nconst tenantId = process.env.DNS_REBINDING_TENANT_ID;\nconst providerId = process.env.DNS_REBINDING_PROVIDER_ID;
 
 const EXPECTED_DATABASE = "xiao-security-dns-rebinding-lab-20261231";
 const EXPECTED_WORKER = "xiao-security-dns-rebinding-lab-20261231";
@@ -28,7 +28,7 @@ for (const [name, value] of Object.entries({
   DNS_REBINDING_WORKER_URL: workerUrl,
   DNS_REBINDING_SESSION_TOKEN: sessionToken,
   DNS_REBINDING_DEVICE_HASH: deviceHash,
-  DNS_REBINDING_MODEL_ID: modelId,
+  DNS_REBINDING_MODEL_ID: modelId,\n  DNS_REBINDING_TENANT_ID: tenantId,\n  DNS_REBINDING_PROVIDER_ID: providerId,
 })) {
   assert.ok(value, `${name} is required`);
 }
@@ -40,9 +40,9 @@ assert.match(deviceHash, /^[a-f0-9]{64}$/i, "Device hash must be 64 hex characte
 
 const apiRoot = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
 
-async function cloudflareGet(path) {
+async function cloudflareRequest(path, method = "GET", body) {
   const response = await fetch(apiRoot + path, {
-    headers: { Authorization: `Bearer ${apiToken}` },
+    method,\n    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },\n    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = await response.json();
   assert.equal(response.ok && payload.success, true,
@@ -70,7 +70,7 @@ const hosts = publicIps.map((publicIp) => `${privateIpHex}.${publicIp}.rbndr.us`
 
 const observations = [];
 for (const host of hosts) {
-  // The lab D1 fixture must point its selected provider URL at this host before each probe.\n  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
+  await d1Query(\n    "UPDATE tenant_providers SET base_url=?1,updated_at_utc_ms=?2 WHERE tenant_id=?3 AND provider_id=?4",\n    [`https://${host}/v1`, String(Date.now()), tenantId, providerId],\n  );\n  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${sessionToken}`,
