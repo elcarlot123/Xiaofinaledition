@@ -1,5 +1,15 @@
 # JOB 2 — Multi-Tenant Worker Operations
 
+## Active Cloudflare resources
+
+This repository is configured to use only the isolated JOB2 staging resources:
+- Worker: `xiao-api-pro-relay-job2-staging`
+- D1 database: `xiaoapipro-job2-staging`
+- D1 database ID: `ea644ead-d6ae-4bc1-81e0-aa35e41b38e6`
+- Worker URL: `https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev`
+
+Use `cloudflare-worker/wrangler.staging.toml` for Wrangler commands. Do not add a second Worker or D1 binding to this repository's deployment workflows. Configure secret values directly in the active staging Worker environment; never commit actual secret values.
+
 ## Locked decisions
 - Seller Admin credentials are per-admin and memberships are tenant-scoped.
 - Existing ZephRouter data is assigned to `seller_001` / Xiao Official.
@@ -9,8 +19,6 @@
 - The existing 15-minute voucher recovery window is separate from generation cooldown.
 
 ## Required Worker configuration
-Configure these values in the Cloudflare Worker environment. Never commit actual secret values.
-
 - `PROVIDER_ENCRYPTION_ROOT`: 32 random bytes as 64 hex characters.
 - `ADMIN_CREDENTIAL_ENCRYPTION_KEY`: a different 32 random bytes as 64 hex characters.
 - Do not configure a single-provider `PROVIDER_HOST_ALLOWLIST` as the provider policy. Provider hosts are entered by each tenant Admin and are validated as public HTTPS origins at request time.
@@ -28,8 +36,9 @@ Tenant provider Base URLs must use HTTPS on port 443, contain no URL credentials
 - Package synchronization deactivates omitted packages instead of deleting them. Package IDs use a tenant-local composite key, so different sellers may independently use IDs such as `basic` or `premium`. Referenced package rows cannot be deleted or moved to another tenant.
 - Voucher activation is rate-limited to five attempts per username and ten per source IP in a rolling 15-minute window. This is abuse protection, not a voucher-generation cooldown.
 - Device migration consumes the one-time code in the same D1 batch as voucher rebind and session issuance.
+
 ## D1 migrations
-Apply in order to a backed-up staging database:
+Apply in order to the active staging database:
 1. Existing baseline schema from `schema.sql`.
 2. `migrations/0003_multi_tenant.sql`.
 3. `migrations/0004_tenant_buyers.sql`.
@@ -39,8 +48,6 @@ Apply in order to a backed-up staging database:
 7. `migrations/0008_tenant_model_fallback.sql` (adds optional tenant-scoped fallback model selection and DB constraints).
 8. `migrations/0009_voucher_renewal_receipts.sql` (records a unique, tenant-scoped receipt for each consumed renewal voucher so retries cannot extend twice).
 
-Do not run these migrations against production until the production schema, migration history, backup, and legacy row counts have been independently checked and the owner explicitly approves.
-
 ## Validation commands
 From the repository root:
 - `python3 cloudflare-worker/test/multitenant_smoke.py`
@@ -49,10 +56,11 @@ From the repository root:
 - `npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/provider_discovery_contract.test.mjs`
 - `npx tsx --test cloudflare-worker/test/tenant_model_selection_contract.test.mjs`
+- `npx tsx --test cloudflare-worker/test/legacy_migration_contract.test.mjs`
 - `npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types cloudflare-worker/src/index.ts cloudflare-worker/src/tenant.ts cloudflare-worker/src/crypto.ts`
-- `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-check --config cloudflare-worker/wrangler.toml`
+- `npx wrangler@4 deploy --dry-run --outdir /tmp/xiao-worker-staging-check --config cloudflare-worker/wrangler.staging.toml`
 
-The dry-run bundles the Worker only; it is not a deployment. Use `wrangler.staging.toml` for the isolated staging D1 database; it is separate from the production `wrangler.toml`. The staging config intentionally contains no production secrets. Configure independent staging secrets and an approved provider hostname before any staging deployment. CI dry-runs both production and staging configs without deploying, then runs the type-check, D1-compatible migration/isolation test, cryptographic contract tests and tenant route contract tests.
+The dry-run bundles the staging Worker only; it is not a deployment. CI validates only `wrangler.staging.toml`, then runs the type-check, D1-compatible migration/isolation test, cryptographic contract tests and tenant route contract tests.
 
 ## Safety boundary
-The JOB 2 feature branch is not deployed. Production D1 is not migrated. The Android APK and UI are unchanged. No merge to `main` is performed by this work.
+This repository's Cloudflare deployment workflow targets staging only. It does not deploy automatically; the manual workflow requires the exact `DEPLOY_STAGING` confirmation. No migration or deployment is run by a code change or pull request.

@@ -3,13 +3,6 @@ name: Deploy JOB2 staging Worker
 on:
   workflow_dispatch:
     inputs:
-      source_branch:
-        description: "JOB2 source branch (fixed to the reviewed implementation branch)"
-        required: true
-        type: choice
-        options:
-          - main
-          - feature/job2-multi-tenant-implementation
       run_live_security_tests:
         description: "Run live two-tenant and DNS-rebinding tests with temporary staging secrets, then clean them"
         required: true
@@ -31,8 +24,10 @@ jobs:
   deploy-staging:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout workflow definition
+      - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Require explicit staging deployment confirmation
         env:
@@ -45,36 +40,21 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout JOB2 source separately
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.source_branch }}
-          path: job2-source
-
-      - name: Apply reviewed staging-only Wrangler config
+      - name: Verify isolated staging configuration
         shell: bash
         run: |
           set -euo pipefail
           test -f cloudflare-worker/wrangler.staging.toml
-          cp cloudflare-worker/wrangler.staging.toml job2-source/cloudflare-worker/wrangler.staging.toml
-
-      - name: Verify source branch and isolated staging configuration
-        env:
-          SOURCE_BRANCH: ${{ inputs.source_branch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$SOURCE_BRANCH" = "main" -o "$SOURCE_BRANCH" = "feature/job2-multi-tenant-implementation"
-          test -f job2-source/cloudflare-worker/src/index.ts
-          test -f job2-source/cloudflare-worker/test/d1_concurrent_activation_live.mjs
-          test -f job2-source/cloudflare-worker/test/staging_tenant_http_auth_live.mjs
-          test -f job2-source/cloudflare-worker/test/dns_rebinding_live.mjs
-          test -f job2-source/cloudflare-worker/migrations/0008_tenant_model_fallback.sql
+          test -f cloudflare-worker/src/index.ts
+          test -f cloudflare-worker/test/d1_concurrent_activation_live.mjs
+          test -f cloudflare-worker/test/staging_tenant_http_auth_live.mjs
+          test -f cloudflare-worker/test/dns_rebinding_live.mjs
+          test -f cloudflare-worker/migrations/0008_tenant_model_fallback.sql
           python3 - <<'PY'
           import pathlib
           import tomllib
 
-          path = pathlib.Path("job2-source/cloudflare-worker/wrangler.staging.toml")
+          path = pathlib.Path("cloudflare-worker/wrangler.staging.toml")
           config = tomllib.loads(path.read_text())
           assert config.get("name") == "xiao-api-pro-relay-job2-staging"
           databases = config.get("d1_databases", [])
@@ -82,12 +62,10 @@ jobs:
           assert databases[0].get("binding") == "DB"
           assert databases[0].get("database_name") == "xiaoapipro-job2-staging"
           assert databases[0].get("database_id") == "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"
-          assert databases[0].get("database_id") != "ee57f483-c436-42a6-8535-6df5287908ef"
-          assert config.get("name") != "xiao-api-pro-relay"
           variables = config.get("vars", {})
           assert "PROVIDER_HOST_ALLOWLIST" not in variables, "dynamic providers must not require a global hostname allowlist"
-          assert "triggers" not in config, "staging must not inherit production cron triggers"
-          print("PASS: staging Worker/D1 identity, dynamic provider policy, and no production cron")
+          assert "triggers" not in config, "staging must not inherit scheduled triggers"
+          print("PASS: only the approved staging Worker and D1 are configured")
           PY
 
       - name: Ensure temporary test secrets will not overwrite staging credentials
@@ -141,7 +119,7 @@ jobs:
           done
           if (("${#missing[@]}" > 0)); then
             printf 'BLOCKED: missing independent staging Worker secrets: %s\n' "${missing[*]}"
-            echo "No deployment was attempted. Do not copy production secret values."
+            echo "No deployment was attempted."
             exit 1
           fi
           echo "PASS: required staging Worker secret names are present; secret values were not read."
@@ -154,27 +132,18 @@ jobs:
         run: |
           set -euo pipefail
           MIG_FILE="migrations/0009_voucher_renewal_receipts.sql"
-          WORKER_DIR="job2-source/cloudflare-worker"
-          mkdir -p "$WORKER_DIR/migrations"
-          if [ ! -f "$WORKER_DIR/$MIG_FILE" ]; then
-            if [ -f "cloudflare-worker/$MIG_FILE" ]; then
-              cp "cloudflare-worker/$MIG_FILE" "$WORKER_DIR/$MIG_FILE"
-            else
-              git -C job2-source fetch --no-tags origin main:refs/remotes/origin/main
-              git -C job2-source show "origin/main:cloudflare-worker/$MIG_FILE" > "$WORKER_DIR/$MIG_FILE"
-            fi
-          fi
+          WORKER_DIR="cloudflare-worker"
           npx --yes wrangler@3.90.0 d1 execute xiaoapipro-job2-staging \
             --remote \
             --config "$WORKER_DIR/wrangler.staging.toml" \
             --file="$WORKER_DIR/$MIG_FILE"
 
-      - name: Deploy isolated staging candidate
+      - name: Deploy isolated staging Worker
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: job2-source/cloudflare-worker
+          workingDirectory: cloudflare-worker
           command: deploy --config wrangler.staging.toml
 
       - name: Verify deployed staging Worker health
@@ -184,7 +153,6 @@ jobs:
             https://xiao-api-pro-relay-job2-staging.elcarlot123.workers.dev/healthz
 
       - name: Run concurrent activation against real staging D1
-        working-directory: job2-source
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -193,7 +161,6 @@ jobs:
 
       - name: Run two-tenant HTTP authorization against staging Worker
         if: ${{ inputs.run_live_security_tests }}
-        working-directory: job2-source
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -202,7 +169,6 @@ jobs:
 
       - name: Run DNS rebinding protection test against staging Worker
         if: ${{ inputs.run_live_security_tests }}
-        working-directory: job2-source
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -240,11 +206,9 @@ jobs:
 
           const d1 = `/d1/database/${database}/query`;
           const cleanupSql = [
-            // Legacy fixed-tenant DNS-rebinding fixtures.
             "DELETE FROM tenant_models WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND public_model_id LIKE 'job2-rebind-model-%'",
             "DELETE FROM tenant_providers WHERE tenant_id IN ('job2-tenant-a','job2-tenant-b') AND provider_id LIKE 'job2-rebind-%'",
             "DELETE FROM sessions WHERE (tenant_id IN ('job2-tenant-a','job2-tenant-b') AND voucher_id LIKE 'job2-%-voucher-%') OR tenant_id LIKE 'job2-http-tenant-%'",
-            // Isolated random-tenant fixtures created by the live concurrency and HTTP tests.
             "DELETE FROM vouchers WHERE (tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (id LIKE 'job2-concurrent-%' OR id LIKE 'job2-rebind-voucher-%' OR id LIKE 'job2-http-voucher-%')) OR (tenant_id LIKE 'job2-concurrent-%' AND id LIKE 'job2-concurrent-%') OR (tenant_id LIKE 'job2-http-tenant-%' AND id LIKE 'job2-http-voucher-%')",
             "DELETE FROM buyer_accounts WHERE ((tenant_id IN ('job2-tenant-a','job2-tenant-b') AND (buyer_id LIKE 'job2-buyer-%' OR buyer_id LIKE 'job2-concurrent-%' OR buyer_id LIKE 'job2-rebind-buyer-%' OR buyer_id LIKE 'job2-http-%')) OR (tenant_id LIKE 'job2-concurrent-%' AND buyer_id LIKE 'job2-buyer-%') OR (tenant_id LIKE 'job2-http-tenant-%' AND buyer_id LIKE 'job2-http-%')) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=buyer_accounts.tenant_id AND vouchers.buyer_id=buyer_accounts.buyer_id)",
             "DELETE FROM tenants WHERE (tenant_id LIKE 'job2-concurrent-%' OR tenant_id LIKE 'job2-http-tenant-%') AND NOT EXISTS (SELECT 1 FROM buyer_accounts WHERE buyer_accounts.tenant_id=tenants.tenant_id) AND NOT EXISTS (SELECT 1 FROM vouchers WHERE vouchers.tenant_id=tenants.tenant_id)",
@@ -275,8 +239,8 @@ jobs:
           const settings = await cf(`/workers/scripts/${worker}/settings`);
           const temporaryNames = new Set(["SESSION_SIGNING_SECRET", "PROVIDER_ENCRYPTION_ROOT", "PROVIDER_HOST_ALLOWLIST"]);
           const lingering = (settings.bindings || []).filter((binding) => temporaryNames.has(binding.name) && binding.type === "secret_text");
-          if (lingering.length) throw new Error("Temporary secret bindings remain after cleanup: " + lingering.map((item) => item.name).join(", "));
-          console.log("PASS: temporary test secrets removed, test fixtures cleaned, and clean staging version redeployed.");
+          if (lingering.length) throw new Error("Temporary test secret bindings remain after cleanup: " + lingering.map((item) => item.name).join(", "));
+          console.log("PASS: temporary test secrets removed, staging fixtures cleaned, and clean staging version restored.");
           NODE
 
       - name: Verify staging health after live security tests
