@@ -816,17 +816,18 @@ export async function handleTenantRoutes(
     const challengeId = typeof parsed.data.challenge_id === "string" ? parsed.data.challenge_id.trim() : "";
     const challengeHexRaw = typeof parsed.data.challenge_hex === "string" ? parsed.data.challenge_hex.trim() : "";
     const nonceRaw = typeof parsed.data.nonce === "string" ? parsed.data.nonce.trim() : "";
-    const hmacTagHex = typeof parsed.data.hmac_tag_hex === "string" ? parsed.data.hmac_tag_hex.trim() : "";
+    const hmacTagHexRaw = typeof parsed.data.hmac_tag_hex === "string" ? parsed.data.hmac_tag_hex.trim() : "";
     if (
       !CHALLENGE_ID_PATTERN.test(challengeId) ||
       !HEX_64_PATTERN.test(challengeHexRaw) ||
       !HEX_32_PATTERN.test(nonceRaw) ||
-      !HEX_64_PATTERN.test(hmacTagHex)
+      !HEX_64_PATTERN.test(hmacTagHexRaw)
     ) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
     const challengeHex = challengeHexRaw.toLowerCase();
     const nonce = nonceRaw.toLowerCase();
+    const hmacTagHex = hmacTagHexRaw.toLowerCase();
 
     const [ipKey, chKey] = await Promise.all([
       hmacSha256Hex(env.SESSION_SIGNING_SECRET, `admin-v2-verify:ip:${clientIp}`),
