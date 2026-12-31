@@ -412,8 +412,7 @@ async function getBuyer(
     .prepare(
       `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash,
               s.session_hash AS sessionHash, v.username AS username
-       FROM sessions s
-       JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
+       FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
        JOIN tenants t ON t.tenant_id=v.tenant_id
        WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
          AND s.revoked=0 AND s.expires_at_utc_ms>?3 AND v.expires_at_utc_ms>?3
@@ -1473,7 +1472,7 @@ export async function handleTenantRoutes(
         .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 ORDER BY sort_order")
         .bind(tenantId)
         .all<Record<string, unknown>>();
-      const list = (rows.results ?? []).map((item) => ({ ...item, is_active: Number(item.is_active) === 1 }));
+      const list = rows.results ?? [];
       return reply({ packages: list, server_utc_ms: now }, 200, cors);
     }
     if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
