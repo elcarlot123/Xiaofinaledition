@@ -516,7 +516,7 @@ async function fetchProviderStatusesChunked(
   env: TenantEnv,
   tenantId: string,
   providerIds: string[],
-): Promise> {
+): Promise<Map<string, string>> {
   const uniqueIds = [...new Set(providerIds)];
   const statusById = new Map<string, string>();
   for (let i = 0; i < uniqueIds.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
