@@ -367,10 +367,13 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     }
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
-    const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
-    const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url);
-    const token = (b?.api_token ?? "").trim();
+    const b = await bodyJson<{provider_name?:unknown;base_url?:unknown;api_token?:unknown;metadata?:unknown}>(req);
+    if (typeof b?.provider_name !== "string" || typeof b.api_token !== "string") {
+      return reply({error:"invalid_provider_config"},400,cors);
+    }
+    const name = b.provider_name.trim();
+    const baseUrl = validateProviderBaseUrl(b.base_url);
+    const token = b.api_token.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || token.length < 8 || token.length > 4096) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
     let metadataJson: string;
@@ -394,10 +397,14 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const current = await env.DB.prepare("SELECT provider_id FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId,providerId).first();
     if (!current) return reply({error:"provider_not_found"},404,cors);
-    const b = await bodyJson<{provider_name?:string;base_url?:string;api_token?:string;metadata?:unknown}>(req);
-    const name = (b?.provider_name ?? "").trim();
-    const baseUrl = validateProviderBaseUrl(b?.base_url);
-    const token = typeof b?.api_token === "string" ? b.api_token.trim() : "";
+    const b = await bodyJson<{provider_name?:unknown;base_url?:unknown;api_token?:unknown;metadata?:unknown}>(req);
+    if (typeof b?.provider_name !== "string" ||
+        (b.api_token !== undefined && typeof b.api_token !== "string")) {
+      return reply({error:"invalid_provider_config"},400,cors);
+    }
+    const name = b.provider_name.trim();
+    const baseUrl = validateProviderBaseUrl(b.base_url);
+    const token = typeof b.api_token === "string" ? b.api_token.trim() : "";
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name) || !baseUrl || (token.length > 0 && (token.length < 8 || token.length > 4096))) return reply({error:"invalid_provider_config"},400,cors);
     const metadata = b?.metadata ?? {};
     let metadataJson: string;
@@ -557,8 +564,10 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       return reply({packages:rows.results ?? []},200,cors);
     }
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
-    const b = await bodyJson<{packages?:Array<any>}>(req);
-    if (!b?.packages || !Array.isArray(b.packages) || b.packages.length>50) return reply({error:"invalid_packages"},400,cors);
+    const b = await bodyJson<{packages?:unknown}>(req);
+    if (!Array.isArray(b?.packages) || b.packages.length>50 || b.packages.some(item => !isRecord(item))) {
+      return reply({error:"invalid_packages"},400,cors);
+    }
     // PUT is a full tenant-local sync: omitted packages are deactivated, never deleted.
     // Keep the operation atomic with the incoming upserts so a failed sync cannot hide packages.
     const statements: D1PreparedStatement[]=[
@@ -567,9 +576,16 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     ];
     for (const p of b.packages) {
       const id=typeof p.id==="string"?p.id.trim():"", name=typeof p.name==="string"?p.name.trim():"";
-      const days=Number(p.duration_days), price=Number(p.price_idr), currency=String(p.currency??"IDR").toUpperCase();
+      const days=p.duration_days, price=p.price_idr;
+      const currency=typeof p.currency==="string"?p.currency.toUpperCase():"IDR";
       const note=typeof p.quota_note==="string"?p.quota_note.trim():"";
-      if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)||!name||name.length>80||!Number.isInteger(days)||days<1||days>3650||!Number.isFinite(price)||price<=0||price>1e9||!["IDR","USD"].includes(currency)||note.length>240) return reply({error:"invalid_package"},400,cors);
+      if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)||!name||name.length>80||
+          typeof days!=="number"||!Number.isInteger(days)||days<1||days>3650||
+          typeof price!=="number"||!Number.isFinite(price)||price<=0||price>1e9||
+          (p.currency!==undefined&&typeof p.currency!=="string")||
+          (p.is_active!==undefined&&typeof p.is_active!=="boolean")||
+          (p.sort_order!==undefined&&(typeof p.sort_order!=="number"||!Number.isInteger(p.sort_order)||p.sort_order<0))||
+          !["IDR","USD"].includes(currency)||note.length>240) return reply({error:"invalid_package"},400,cors);
       statements.push(env.DB.prepare(
         "INSERT INTO voucher_packages (id,tenant_id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(tenant_id,id) DO UPDATE SET name=excluded.name,duration_days=excluded.duration_days,price_idr=excluded.price_idr,currency=excluded.currency,quota_note=excluded.quota_note,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms",
       ).bind(id,tenantId,name,days,Math.round(price),currency,note,p.is_active===false?0:1,Number.isInteger(p.sort_order)?p.sort_order:0,now));
@@ -634,8 +650,11 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if(!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     const idem=(req.headers.get("Idempotency-Key")??"").trim();
     if(!/^[A-Za-z0-9._-]{16,64}$/.test(idem)) return reply({error:"invalid_idempotency_key"},400,cors);
-    const b=await bodyJson<{username?:string;package_id?:string}>(req);
-    const username=(b?.username??"").trim(), packageId=(b?.package_id??"").trim();
+    const b=await bodyJson<{username?:unknown;package_id?:unknown}>(req);
+    if (typeof b?.username!=="string" || typeof b.package_id!=="string") {
+      return reply({error:"invalid_payload"},400,cors);
+    }
+    const username=b.username.trim(), packageId=b.package_id.trim();
     if(!/^[A-Za-z0-9._-]{3,40}$/.test(username)||!packageId) return reply({error:"invalid_payload"},400,cors);
     if(!env.VOUCHER_RECOVERY_KEY) return reply({error:"voucher_recovery_key_missing"},503,cors);
     const idemKey=tenantId+":"+idem;
@@ -671,8 +690,11 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   if (path === "/v2/vouchers/activate" && req.method === "POST") {
     const deviceHash=req.headers.get("X-Device-ID")??"";
     if(!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
-    const b=await bodyJson<{username?:string;voucher_code?:string;nonce?:string}>(req);
-    const username=(b?.username??"").trim(), voucherCode=(b?.voucher_code??"").trim(), nonce=(b?.nonce??"").trim();
+    const b=await bodyJson<{username?:unknown;voucher_code?:unknown;nonce?:unknown}>(req);
+    if (typeof b?.username!=="string" || typeof b.voucher_code!=="string" || typeof b.nonce!=="string") {
+      return reply({error:"invalid_payload"},400,cors);
+    }
+    const username=b.username.trim(), voucherCode=b.voucher_code.trim(), nonce=b.nonce.trim();
     if(!/^[A-Za-z0-9._-]{3,40}$/.test(username)||voucherCode.length<8||voucherCode.length>64||nonce.length<12||nonce.length>128) return reply({error:"invalid_payload"},400,cors);
     const rateLimit=await reserveActivationAttempt(env,username,req.headers.get("CF-Connecting-IP")??"unknown",now);
     if(rateLimit.limited) return reply({error:"activation_rate_limited",retry_after_seconds:rateLimit.retryAfterSeconds},429,{...cors,"Retry-After":String(rateLimit.retryAfterSeconds)});
@@ -706,9 +728,12 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   if (path === "/v2/vouchers/renew" && req.method === "POST") {
     const buyer = await getBuyer(req,env);
     if (!buyer) return reply({error:"unauthorized"},401,cors);
-    const b = await bodyJson<{voucher_code?:string;nonce?:string}>(req);
-    const voucherCode = (b?.voucher_code ?? "").trim();
-    const nonce = (b?.nonce ?? "").trim();
+    const b = await bodyJson<{voucher_code?:unknown;nonce?:unknown}>(req);
+    if (typeof b?.voucher_code!=="string" || typeof b.nonce!=="string") {
+      return reply({error:"invalid_payload"},400,cors);
+    }
+    const voucherCode = b.voucher_code.trim();
+    const nonce = b.nonce.trim();
     if (voucherCode.length < 8 || voucherCode.length > 64 || nonce.length < 12 || nonce.length > 128) {
       return reply({error:"invalid_payload"},400,cors);
     }
@@ -877,10 +902,13 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   if (path === "/v2/vouchers/migrate" && req.method === "POST") {
     const deviceHash = req.headers.get("X-Device-ID") ?? "";
     if (!/^[0-9a-f]{64}$/i.test(deviceHash)) return reply({error:"invalid_device_id"},400,cors);
-    const b = await bodyJson<{username?:string;migration_code?:string;nonce?:string}>(req);
-    const username = (b?.username ?? "").trim();
-    const migrationCode = (b?.migration_code ?? "").trim();
-    const nonce = (b?.nonce ?? "").trim();
+    const b = await bodyJson<{username?:unknown;migration_code?:unknown;nonce?:unknown}>(req);
+    if (typeof b?.username!=="string" || typeof b.migration_code!=="string" || typeof b.nonce!=="string") {
+      return reply({error:"invalid_payload"},400,cors);
+    }
+    const username = b.username.trim();
+    const migrationCode = b.migration_code.trim();
+    const nonce = b.nonce.trim();
     if (!username || !migrationCode || nonce.length < 12) return reply({error:"invalid_payload"},400,cors);
     await env.DB.prepare("DELETE FROM used_nonces WHERE expires_at_utc_ms<=?1").bind(now).run();
     const nonceResult = await env.DB.prepare("INSERT OR IGNORE INTO used_nonces (nonce,expires_at_utc_ms) VALUES (?1,?2)")
