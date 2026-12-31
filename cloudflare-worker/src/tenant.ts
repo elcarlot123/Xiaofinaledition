@@ -1029,7 +1029,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const buyer=await getBuyer(req,env);
     if(!buyer) return reply({error:"unauthorized"},401,cors);
     if(!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
-    const b=await bodyJson<{model?:unknown;messages?:unknown;max_tokens?:unknown}>(req);
+    const b=await bodyJson<{model?:unknown;messages?:unknown;max_tokens?:unknown}>(req,9*1024*1024);
     const requestedModelId=typeof b?.model==="string"?b.model.trim():"";
     if ((b?.model!==undefined && (typeof b.model!=="string" || b.model.length>80)) ||
         !Array.isArray(b?.messages) || b.messages.length===0 || b.messages.length>100 ||
