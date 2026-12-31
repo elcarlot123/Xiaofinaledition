@@ -278,6 +278,14 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const tenantId = b.tenant_id.trim();
     const username = b.username.trim().toLowerCase();
     if (!tenantId || !/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username)) return reply({error:"invalid_payload"},400,cors);
+    const ip = req.headers.get("CF-Connecting-IP") ?? "unknown";
+    const authLimit = await reserveActivationAttempt(env,"admin-challenge:"+username,ip,now);
+    if (authLimit.limited) {
+      return reply({error:"admin_auth_rate_limited",retry_after_seconds:authLimit.retryAfterSeconds},429,{
+        ...cors,
+        "Retry-After":String(authLimit.retryAfterSeconds),
+      });
+    }
     const row = await env.DB.prepare(
       `SELECT i.admin_id,c.credential_ciphertext,c.credential_nonce,c.credential_tag,c.key_version
        FROM admin_identities i JOIN tenant_admins m ON m.admin_id=i.admin_id
@@ -306,6 +314,14 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         !/^[0-9a-f]{64}$/i.test(b.hmac_tag_hex)) {
       return reply({error:"invalid_payload"},400,cors);
     }
+    const ip = req.headers.get("CF-Connecting-IP") ?? "unknown";
+    const authLimit = await reserveActivationAttempt(env,"admin-verify:"+b.challenge_id,ip,now);
+    if (authLimit.limited) {
+      return reply({error:"admin_auth_rate_limited",retry_after_seconds:authLimit.retryAfterSeconds},429,{
+        ...cors,
+        "Retry-After":String(authLimit.retryAfterSeconds),
+      });
+    }
     const row = await env.DB.prepare(
       `SELECT c.*,e.credential_ciphertext,e.credential_nonce,e.credential_tag,e.key_version
        FROM tenant_admin_challenges c JOIN tenant_admin_credentials e
@@ -319,14 +335,18 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     );
     const expected = await hmacSha256Hex(secret,row.challenge_hex + ":" + row.nonce);
     if (!timingSafeEqualHex(expected,b.hmac_tag_hex)) return reply({error:"invalid_signature"},403,cors);
-    const consumed = await env.DB.prepare("UPDATE tenant_admin_challenges SET consumed=1 WHERE challenge_id=?1 AND consumed=0 AND expires_at_utc_ms>?2")
-      .bind(row.challenge_id,now).run();
-    if ((consumed.meta.changes ?? 0) !== 1) return reply({error:"challenge_replayed"},409,cors);
     const token = randomHex(32);
     const tokenHash = await pepperedHash(token,env.SESSION_SIGNING_SECRET);
     const expires = now + ADMIN_TTL;
-    await env.DB.prepare("INSERT INTO admin_sessions (token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms) VALUES (?1,?2,?3,?4,0,?5)")
-      .bind(tokenHash,row.tenant_id,row.admin_id,expires,now).run();
+    const issued = await env.DB.batch([
+      env.DB.prepare("UPDATE tenant_admin_challenges SET consumed=1 WHERE challenge_id=?1 AND consumed=0 AND expires_at_utc_ms>?2")
+        .bind(row.challenge_id,now),
+      env.DB.prepare("INSERT INTO admin_sessions (token_hash,tenant_id,admin_id,expires_at_utc_ms,revoked,created_at_utc_ms) SELECT ?1,?2,?3,?4,0,?5 WHERE changes()=1")
+        .bind(tokenHash,row.tenant_id,row.admin_id,expires,now),
+    ]);
+    if ((issued[0]?.meta?.changes ?? 0) !== 1 || (issued[1]?.meta?.changes ?? 0) !== 1) {
+      return reply({error:"challenge_replayed"},409,cors);
+    }
     return reply({verified:true,admin_proof_token:token,tenant_id:row.tenant_id,expires_at_utc_ms:expires},200,cors);
   }
 
