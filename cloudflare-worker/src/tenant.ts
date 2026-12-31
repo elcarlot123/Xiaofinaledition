@@ -243,7 +243,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       return reply({error:"invalid_admin"},400,cors);
     }
     const username = b.username.trim().toLowerCase();
-    const role = b.role ?? "admin";
+    const role = typeof b.role === "string" ? b.role : "admin";
     if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username) || !["owner","admin","operator","viewer"].includes(role)) return reply({error:"invalid_admin"},400,cors);
     const tenant = await env.DB.prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1 AND status='active'").bind(tenantId).first();
     if (!tenant) return reply({error:"tenant_not_found"},404,cors);
@@ -962,7 +962,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const requestedModelId=typeof b?.model==="string"?b.model.trim():"";
     if ((b?.model!==undefined && (typeof b.model!=="string" || b.model.length>80)) ||
         !Array.isArray(b?.messages) || b.messages.length===0 || b.messages.length>100 ||
-        (b.max_tokens!==undefined && (!Number.isInteger(b.max_tokens) || (b.max_tokens as number)<1))) {
+        (b.max_tokens!==undefined && (typeof b.max_tokens!=="number" || !Number.isInteger(b.max_tokens) || b.max_tokens<1))) {
       return reply({error:"invalid_chat_payload"},400,cors);
     }
     const messages=b.messages as unknown[];
