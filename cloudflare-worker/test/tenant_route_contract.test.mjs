@@ -185,9 +185,12 @@ test("Device migration consumes its one-time code only after the tenant voucher 
       }};
     },
     async batch(statements) {
-      batches.push(statements);
-      return statements.map(() => ({meta:{changes:1}}));
-    },
+        if (statements[0]?.sql?.includes("activation_rate_limits")) {
+          return statements.map(() => ({meta:{changes:1}}));
+        }
+        batches.push(statements);
+        return statements.map(() => ({meta:{changes:1}}));
+      },
   };
   const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/migrate",{
     method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":deviceHash},
@@ -523,7 +526,7 @@ test("Platform tenant creation rejects non-string payload fields", async () => {
         bind() {
           return {
             async first() {
-              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL") || sql.includes("FROM admin_sessions WHERE token_hash=?1")) {
                 return { expires_at_utc_ms: now + 60_000, revoked: 0 };
               }
               return null;
@@ -642,7 +645,7 @@ test("Provisioning refuses to silently reuse a disabled admin identity", async (
         bind(...args) {
           return {
             async first() {
-              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL") || sql.includes("FROM admin_sessions WHERE token_hash=?1")) {
                 return { expires_at_utc_ms: now + 60_000, revoked: 0 };
               }
               if (sql.includes("FROM tenants WHERE tenant_id=?1")) return { tenant_id: "seller_001" };
