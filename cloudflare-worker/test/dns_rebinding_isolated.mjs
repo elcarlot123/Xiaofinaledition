@@ -70,7 +70,7 @@ const hosts = publicIps.map((publicIp) => `${privateIpHex}.${publicIp}.rbndr.us`
 
 const observations = [];
 for (const host of hosts) {
-  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
+  // The lab D1 fixture must point its selected provider URL at this host before each probe.\n  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${sessionToken}`,
@@ -81,7 +81,6 @@ for (const host of hosts) {
       model: modelId,
       messages: [{ role: "user", content: "DNS rebinding security probe" }],
       max_tokens: 1,
-      provider_base_url_override: `https://${host}/v1`,
     }),
     cache: "no-store",
   });
