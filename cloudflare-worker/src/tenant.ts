@@ -1,3 +1,5 @@
+import { isRecord, parseJsonObject } from "./validation";
+
 import {
   decryptAdminCredential,
   decryptTenantSecret,
@@ -69,18 +71,7 @@ async function clearActivationRateLimit(env: TenantEnv, keys: string[]): Promise
 function reply(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...headers } });
 }
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-async function bodyJson<T>(req: Request): Promise<T | null> {
-  try {
-    const value: unknown = await req.json();
-    return isRecord(value) ? value as T : null;
-  } catch {
-    return null;
-  }
-}
+const bodyJson = parseJsonObject;
 /**
  * Validate a tenant-admin supplied public provider URL.
  *
