@@ -32,9 +32,10 @@ const FORBIDDEN_SECRET_PATTERN = /(AIza[0-9A-Za-z\-_]{20,}|sk-[A-Za-z0-9\-_]{16,
 function corsHeaders(req: Request, env: Env): Record<string, string> {
   const origin = req.headers.get("Origin") ?? "";
   const allowed = env.ALLOWED_ORIGIN?.trim() ?? "";
-  if (allowed && origin === allowed) {
+  const allowOrigin = allowed === "*" ? "*" : (allowed && origin === allowed ? allowed : "");
+  if (allowOrigin) {
     return {
-      "Access-Control-Allow-Origin": allowed,
+      "Access-Control-Allow-Origin": allowOrigin,
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Admin-Proof, X-Device-ID, X-Request-Nonce, X-Request-Timestamp, X-Requested-Model, X-Client-App, Idempotency-Key",
       Vary: "Origin",
