@@ -672,3 +672,24 @@ test("Provisioning refuses to silently reuse a disabled admin identity", async (
   assert.equal(response.status, 409);
   assert.deepEqual(await response.json(), { error: "admin_identity_disabled" });
 });
+
+
+test("Admin verify accepts generated UUID challenge identifiers", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.51" },
+      body: JSON.stringify({
+        challenge_id: "123e4567-e89b-42d3-a456-426614174000",
+        challenge_hex: "a".repeat(64),
+        nonce: "b".repeat(32),
+        hmac_tag_hex: "c".repeat(64),
+      }),
+    }),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "challenge_invalid" });
+});
