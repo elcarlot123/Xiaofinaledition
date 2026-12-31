@@ -38,3 +38,11 @@ test("scalar validators enforce exact runtime types and bounds", () => {
   assert.equal(isPositiveInteger(6, 5), false);
   assert.equal(isPositiveInteger("3"), false);
 });
+
+test("parseJsonObject rejects payloads exceeding the configured byte limit", async () => {
+  const request = new Request("https://worker.test", {
+    method: "POST",
+    body: JSON.stringify({ payload: "x".repeat(128) }),
+  });
+  assert.equal(await parseJsonObject(request, 32), null);
+});
