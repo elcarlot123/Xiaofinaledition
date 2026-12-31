@@ -10,6 +10,7 @@ const now = Date.now();
 function makeEnv(batchChanges = [1, 1, 1, 1]) {
   const batches = [];
   const standaloneRuns = [];
+  const preparedReads = [];
   const db = {
     prepare(sql) {
       return {
@@ -18,6 +19,7 @@ function makeEnv(batchChanges = [1, 1, 1, 1]) {
             sql,
             args,
             async first() {
+              preparedReads.push(sql);
               if (sql.includes("SELECT nonce FROM used_nonces")) return null;
               if (sql.includes("FROM migration_codes WHERE tenant_id = 'seller_001'")) {
                 return { voucher_id: "voucher-legacy", expires_at_utc_ms: now + 600000 };
@@ -51,6 +53,7 @@ function makeEnv(batchChanges = [1, 1, 1, 1]) {
     DB: db,
     batches,
     standaloneRuns,
+    preparedReads,
     env: {
       DB: db,
       ADMIN_HMAC_SECRET: "c".repeat(64),
@@ -130,4 +133,25 @@ test("legacy admin verify rejects malformed HMAC field types with 400", async ()
   }), state.env);
   assert.equal(response.status, 400);
   assert.equal(state.batches.length, 0);
+});
+
+test("legacy admin session endpoint only accepts platform sessions without tenant or admin membership", async () => {
+  const state = makeEnv();
+  const response = await worker.fetch(new Request("https://worker.test/v1/admin/session", {
+    method: "GET",
+    headers: { "X-Admin-Proof": "a".repeat(64) },
+  }), state.env);
+  assert.equal(response.status, 401);
+  assert.match(state.preparedReads.join("\n"), /tenant_id IS NULL AND admin_id IS NULL/);
+});
+
+test("legacy admin logout revokes only platform sessions", async () => {
+  const state = makeEnv();
+  const response = await worker.fetch(new Request("https://worker.test/v1/admin/logout", {
+    method: "POST",
+    headers: { "X-Admin-Proof": "a".repeat(64) },
+  }), state.env);
+  assert.equal(response.status, 200);
+  const update = state.standaloneRuns.find(sql => sql.startsWith("UPDATE admin_sessions"));
+  assert.match(update, /tenant_id IS NULL AND admin_id IS NULL/);
 });
