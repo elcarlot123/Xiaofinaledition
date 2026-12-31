@@ -329,7 +329,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const b = await bodyJson<{challenge_id?:unknown;challenge_hex?:unknown;nonce?:unknown;hmac_tag_hex?:unknown}>(req);
     if (typeof b?.challenge_id !== "string" || typeof b.challenge_hex !== "string" ||
         typeof b.nonce !== "string" || typeof b.hmac_tag_hex !== "string" ||
-        !/^[0-9a-f]{32}$/i.test(b.challenge_id) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(b.challenge_id) ||
         !/^[0-9a-f]{64}$/i.test(b.challenge_hex) ||
         !/^[0-9a-f]{32}$/i.test(b.nonce) ||
         !/^[0-9a-f]{64}$/i.test(b.hmac_tag_hex)) {
@@ -474,12 +474,24 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!p) return reply({error:"provider_not_found"},404,cors);
     const safeBaseUrl = validateProviderBaseUrl(p.base_url);
     if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
-    const token = await decryptTenantSecret({ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version);
     try {
-      const response = await fetch(safeBaseUrl + "/models",{method:"GET",headers:{Authorization:"Bearer " + token,Accept:"application/json"},redirect:"manual",signal:AbortSignal.timeout(10000)});
-      if (response.status >= 300 && response.status < 400) return reply({reachable:false,error:"provider_redirect_blocked"},502,cors);
+      const token = await decryptTenantSecret(
+        {ciphertext:p.token_ciphertext,nonce:p.token_nonce,tag:p.token_tag},
+        env.PROVIDER_ENCRYPTION_ROOT,tenantId,providerId,p.key_version,
+      );
+      const response = await fetch(safeBaseUrl + "/models",{
+        method:"GET",
+        headers:{Authorization:"Bearer " + token,Accept:"application/json"},
+        redirect:"manual",
+        signal:AbortSignal.timeout(10000),
+      });
+      if (response.status >= 300 && response.status < 400) {
+        return reply({reachable:false,error:"provider_redirect_blocked"},502,cors);
+      }
       return reply({reachable:response.ok,status:response.status},200,cors);
-    } catch { return reply({reachable:false,error:"provider_unreachable"},502,cors); }
+    } catch {
+      return reply({reachable:false,error:"provider_unavailable"},502,cors);
+    }
   }
 
   const providerDiscover = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/providers\/([^/]+)\/discover-models$/);
