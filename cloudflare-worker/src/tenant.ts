@@ -579,6 +579,16 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (b.models.some(m => m.is_default === true && m.is_fallback === true)) return reply({error:"default_and_fallback_must_be_different"},400,cors);
     if (b.models.some(m => m.is_default === true && m.is_active === false)) return reply({error:"default_model_must_be_active"},400,cors);
     if (b.models.some(m => m.is_fallback === true && m.is_active === false)) return reply({error:"fallback_model_must_be_active"},400,cors);
+    const providerIds = [...new Set(b.models.map(m => typeof m.provider_id === "string" ? m.provider_id.trim() : ""))];
+    if (providerIds.some(id => !id)) return reply({error:"invalid_model"},400,cors);
+    if (providerIds.length > 0) {
+      const placeholders = providerIds.map((_,index) => "?"+(index+2)).join(",");
+      const activeProviders = await env.DB.prepare(
+        "SELECT provider_id FROM tenant_providers WHERE tenant_id=?1 AND status='active' AND provider_id IN ("+placeholders+")",
+      ).bind(tenantId,...providerIds).all<{provider_id:string}>();
+      const activeIds = new Set((activeProviders.results ?? []).map(row => row.provider_id));
+      if (providerIds.some(id => !activeIds.has(id))) return reply({error:"model_provider_unavailable"},409,cors);
+    }
     const statements: D1PreparedStatement[] = [env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId)];
     for (const m of b.models) {
       if (typeof m.public_model_id !== "string" || typeof m.provider_id !== "string" ||
@@ -999,7 +1009,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const buyer=await getBuyer(req,env);
     if(!buyer) return reply({error:"unauthorized"},401,cors);
     const tenant=await env.DB.prepare("SELECT slug,display_name FROM tenants WHERE tenant_id=?1 AND status='active'").bind(buyer.tenantId).first<TenantSummaryRow>();
-    const rows=await env.DB.prepare("SELECT public_model_id,display_name,is_default,is_fallback,sort_order FROM tenant_models WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
+    const rows=await env.DB.prepare("SELECT m.public_model_id,m.display_name,m.is_default,m.is_fallback,m.sort_order FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id WHERE m.tenant_id=?1 AND m.is_active=1 AND p.status='active' ORDER BY m.sort_order")
       .bind(buyer.tenantId).all<TenantPublicModelRow>();
     const models=rows.results??[];
     const defaultModel=models.find(item=>item.is_default===1)?.public_model_id??null;
