@@ -273,7 +273,9 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/voucher/activate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; voucher_code?: string; nonce?: string }>(req);
-      if (!body?.username?.trim() || !body?.voucher_code?.trim() || !body?.nonce) {
+      if (typeof body?.username !== "string" || typeof body.voucher_code !== "string" ||
+          typeof body.nonce !== "string" || !body.username.trim() ||
+          !body.voucher_code.trim() || body.nonce.length < 12 || body.nonce.length > 128) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       if (!(await consumeNonce(env.DB, body.nonce, now))) {
@@ -362,7 +364,9 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/voucher/migrate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; migration_code?: string; nonce?: string }>(req);
-      if (!body?.username?.trim() || !body?.migration_code?.trim() || !body?.nonce) {
+      if (typeof body?.username !== "string" || typeof body.migration_code !== "string" ||
+          typeof body.nonce !== "string" || !body.username.trim() ||
+          !body.migration_code.trim() || body.nonce.length < 12 || body.nonce.length > 128) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       if (!(await consumeNonce(env.DB, body.nonce, now))) {
@@ -437,7 +441,9 @@ export default {
 
     if (req.method === "POST" && url.pathname === "/v1/admin/verify") {
       const body = await parseJsonSafe<{ challenge_hex?: string; hmac_tag_hex?: string; nonce?: string }>(req);
-      if (!body?.challenge_hex || !body?.hmac_tag_hex || !body?.nonce) {
+      if (typeof body?.challenge_hex !== "string" || !/^[0-9a-f]{64}$/i.test(body.challenge_hex) ||
+          typeof body.hmac_tag_hex !== "string" || !/^[0-9a-f]{64}$/i.test(body.hmac_tag_hex) ||
+          typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/i.test(body.nonce)) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       const ch = await env.DB
@@ -570,7 +576,8 @@ export default {
           sort_order?: number;
         }>;
       }>(req);
-      if (!body?.packages || !Array.isArray(body.packages) || body.packages.length > 50) {
+      if (!Array.isArray(body?.packages) || body.packages.length > 50 ||
+          body.packages.some(item => !item || typeof item !== "object" || Array.isArray(item))) {
         return json({ error: "Invalid packages array (max 50)" }, 400, cors);
       }
 
@@ -587,13 +594,21 @@ export default {
       }> = [];
 
       for (const item of body.packages) {
-        const id = (item.id ?? "").trim().slice(0, 64);
-        const name = (item.name ?? "").trim();
-        const duration = Number(item.duration_days);
-        const price = Number(item.price_idr);
-        const currency = ((item.currency ?? "IDR").trim().toUpperCase());
+        if (typeof item.id !== "string" || typeof item.name !== "string" ||
+            (item.currency !== undefined && typeof item.currency !== "string") ||
+            (item.quota_note !== undefined && typeof item.quota_note !== "string") ||
+            typeof item.duration_days !== "number" || typeof item.price_idr !== "number" ||
+            (item.is_active !== undefined && typeof item.is_active !== "boolean") ||
+            (item.sort_order !== undefined && (typeof item.sort_order !== "number" || !Number.isInteger(item.sort_order) || item.sort_order < 0))) {
+          return json({ error: "Invalid package fields" }, 400, cors);
+        }
+        const id = item.id.trim().slice(0, 64);
+        const name = item.name.trim();
+        const duration = item.duration_days;
+        const price = item.price_idr;
+        const currency = (item.currency ?? "IDR").toUpperCase();
         const note = (item.quota_note ?? "").trim();
-        const sortOrder = Number.isFinite(item.sort_order) ? Math.trunc(Number(item.sort_order)) : 0;
+        const sortOrder = item.sort_order ?? 0;
 
         if (!id || !name || name.length > 80) {
           return json({ error: "Package id and name (1..80 chars) required" }, 400, cors);
