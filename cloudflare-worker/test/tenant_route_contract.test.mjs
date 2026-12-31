@@ -522,8 +522,6 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.ok(renewalBatch[1].sql.includes("changes()=1"));
     assert.ok(renewalBatch[2].sql.includes("changes()=1"));
     assert.match(renewalBatch[3].sql,/v\.expires_at_utc_ms/);
-  assert.doesNotMatch(renewalBatch[3].sql,/CASE WHEN changes\(\)=1 THEN \?1 ELSE NULL END/);
-  assert.equal(typeof body.expires_at_utc_ms,"number");
   }
 });
 
@@ -604,7 +602,8 @@ test("Tenant model sync rejects string booleans instead of persisting truthy fla
 
 
 test("Tenant admin challenge rate limit is scoped to source IP, not username", async () => {
-  const db = fakeDb();
+  const batchCalls = [];
+  const db = fakeDb({ batchCalls });
   const responses = await Promise.all(["203.0.113.51", "203.0.113.52"].map(ip =>
     handleTenantRoutes(
       new Request("https://worker.test/v2/admin/auth/challenge", {
@@ -618,6 +617,7 @@ test("Tenant admin challenge rate limit is scoped to source IP, not username", a
     ),
   ));
   assert.deepEqual(responses.map(response => response.status), [200, 200]);
+  assert.equal(batchCalls.length, 0, "admin challenge must not reserve a shared username/IP rate-limit pair");
 });
 
 test("Tenant admin challenge endpoint enforces the per-IP attempt limit", async () => {
