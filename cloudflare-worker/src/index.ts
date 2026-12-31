@@ -742,14 +742,27 @@ export default {
         max_tokens?: number;
         compact_mode?: boolean;
       }>(req);
-      if (!body?.messages || !Array.isArray(body.messages) || body.messages.length === 0) {
+      if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 100) {
         return json({ error: "Messages array required" }, 400, cors);
+      }
+      if (body.model !== undefined && (typeof body.model !== "string" || !body.model.trim() || body.model.length > 160)) {
+        return json({ error: "Invalid model" }, 400, cors);
+      }
+      if (body.max_tokens !== undefined && (!Number.isInteger(body.max_tokens) || body.max_tokens < 1)) {
+        return json({ error: "Invalid max_tokens" }, 400, cors);
+      }
+      if (new TextEncoder().encode(JSON.stringify(body)).length > 9 * 1024 * 1024) {
+        return json({ error: "Request payload too large (9 MB limit)" }, 413, cors);
       }
 
       // Bound multimodal payloads before forwarding; attachment bytes are never logged or stored.
       let imageCount = 0;
       let textBytes = 0;
       for (const message of body.messages) {
+        if (!message || typeof message !== "object" || Array.isArray(message) ||
+            typeof message.role !== "string" || !["system", "user", "assistant"].includes(message.role)) {
+          return json({ error: "Invalid message role" }, 400, cors);
+        }
         if (typeof message.content === "string") {
           textBytes += new TextEncoder().encode(message.content).length;
           continue;
@@ -798,7 +811,10 @@ export default {
 
       const requestedModel = typeof body.model === "string" ? body.model.trim() : "";
       if (!requestedModel || requestedModel.length > 160) return json({ error: "model_required" }, 400, cors);
-      const maxTokens = Math.min(body.max_tokens ?? (body.compact_mode ? 512 : 2048), 4096);
+      const maxTokens = Math.max(1, Math.min(
+        Number.isInteger(body.max_tokens) ? Number(body.max_tokens) : (body.compact_mode ? 512 : 2048),
+        4096,
+      ));
 
       let activeModel = requestedModel;
       const fallbackFrom: string | null = null;
@@ -817,6 +833,31 @@ export default {
           const encoder = new TextEncoder();
           let carry = "";
           let sentFallbackBadge = false;
+          const processLine = (line: string): void => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) return;
+            const raw = trimmed.slice(5).trim();
+            if (!raw || raw === "[DONE]") return;
+            try {
+              const parsed = JSON.parse(raw);
+              const delta = provider === "openai"
+                ? (parsed?.choices?.[0]?.delta?.content ?? "")
+                : (parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");
+              if (typeof delta !== "string") return;
+              if (delta || (fallbackFrom && !sentFallbackBadge)) {
+                const payload = {
+                  delta,
+                  active_model: activeModel,
+                  fallback_from: fallbackFrom && !sentFallbackBadge ? fallbackFrom : null,
+                  done: false,
+                };
+                if (fallbackFrom) sentFallbackBadge = true;
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+              }
+            } catch {
+              // Ignore non-JSON heartbeat lines.
+            }
+          };
           try {
             while (true) {
               const { value, done } = await reader.read();
@@ -824,34 +865,16 @@ export default {
               carry += decoder.decode(value, { stream: true });
               const lines = carry.split("\n");
               carry = lines.pop() ?? "";
-              for (const line of lines) {
-                const t = line.trim();
-                if (!t.startsWith("data:")) continue;
-                const raw = t.slice(5).trim();
-                if (!raw || raw === "[DONE]") continue;
-                try {
-                  const parsed = JSON.parse(raw);
-                  const text = provider === "openai"
-                    ? (parsed?.choices?.[0]?.delta?.content ?? "")
-                    : (parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");
-                  if (text || (fallbackFrom && !sentFallbackBadge)) {
-                    const payload = {
-                      delta: text,
-                      active_model: activeModel,
-                      fallback_from: fallbackFrom && !sentFallbackBadge ? fallbackFrom : null,
-                      done: false,
-                    };
-                    if (fallbackFrom) sentFallbackBadge = true;
-                    controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-                  }
-                } catch {
-                  // Ignore non-JSON heartbeat lines
-                }
-              }
+              for (const line of lines) processLine(line);
             }
+            carry += decoder.decode();
+            if (carry.trim()) processLine(carry);
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          } catch {
+            try { await reader.cancel(); } catch { /* upstream already closed */ }
           } finally {
-            controller.close();
+            try { reader.releaseLock(); } catch { /* reader already released */ }
+            try { controller.close(); } catch { /* client cancelled the stream */ }
           }
         },
       });
