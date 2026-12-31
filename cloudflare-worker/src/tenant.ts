@@ -37,6 +37,35 @@ interface ActivationRateLimitRow {
   attempt_count: number;
 }
 
+interface ProviderSecretRow {
+  provider_id: string;
+  base_url: string;
+  token_ciphertext: string;
+  token_nonce: string;
+  token_tag: string;
+  key_version: number;
+}
+interface TenantAdminChallengeRow {
+  challenge_id: string; challenge_hex: string; nonce: string; tenant_id: string; admin_id: string;
+  credential_ciphertext: string; credential_nonce: string; credential_tag: string; key_version: number;
+}
+interface VoucherIdempotencyRow {
+  request_hash: string; encrypted_response: string | null; ciphertext_expires_at_utc_ms: number;
+  voucher_id: string; voucher_hint: string; package_id: string;
+}
+interface VoucherPackageRow { id: string; name: string; duration_days: number; is_active: number; }
+interface ActivatedVoucherRow {
+  id: string; tenant_id: string; username: string; expires_at_utc_ms: number;
+  is_banned: number; package_id: string | null;
+}
+interface TenantSummaryRow { slug: string; display_name: string; }
+interface TenantPublicModelRow {
+  public_model_id: string; display_name: string; is_default: number; is_fallback: number; sort_order: number;
+}
+interface ChatProviderModelRow extends ProviderSecretRow {
+  public_model_id: string; upstream_model_id: string; is_default: number; is_fallback: number;
+}
+
 async function reserveActivationAttempt(
   env: TenantEnv,
   username: string,
@@ -319,7 +348,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
        FROM tenant_admin_challenges c JOIN tenant_admin_credentials e
        ON e.tenant_id=c.tenant_id AND e.admin_id=c.admin_id
        WHERE c.challenge_id=?1 AND c.challenge_hex=?2 AND c.nonce=?3 AND c.consumed=0 AND c.expires_at_utc_ms>?4`,
-    ).bind(b.challenge_id,b.challenge_hex,b.nonce,now).first<any>();
+    ).bind(b.challenge_id,b.challenge_hex,b.nonce,now).first<TenantAdminChallengeRow>();
     if (!row) return reply({error:"challenge_invalid"},403,cors);
     const secret = await decryptAdminCredential(
       {ciphertext:row.credential_ciphertext,nonce:row.credential_nonce,tag:row.credential_tag},
@@ -441,7 +470,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!ctx) return reply({error:"tenant_admin_required"},403,cors);
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
-    const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<any>();
+    const p = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'").bind(tenantId,providerId).first<ProviderSecretRow>();
     if (!p) return reply({error:"provider_not_found"},404,cors);
     const safeBaseUrl = validateProviderBaseUrl(p.base_url);
     if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
@@ -461,7 +490,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if (!canWrite(ctx.role)) return reply({error:"forbidden"},403,cors);
     if (!env.PROVIDER_ENCRYPTION_ROOT) return reply({error:"provider_encryption_key_missing"},503,cors);
     const provider = await env.DB.prepare("SELECT * FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
-      .bind(tenantId,providerId).first<any>();
+      .bind(tenantId,providerId).first<ProviderSecretRow>();
     if (!provider) return reply({error:"provider_not_found"},404,cors);
     const safeBaseUrl = validateProviderBaseUrl(provider.base_url);
     if (!safeBaseUrl) return reply({error:"provider_url_rejected"},503,cors);
@@ -661,7 +690,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     const idemKey=tenantId+":"+idem;
     const requestHash=await hmacSha256Hex(env.SESSION_SIGNING_SECRET,tenantId+":"+username+":"+packageId);
     const old=await env.DB.prepare("SELECT request_hash,encrypted_response,ciphertext_expires_at_utc_ms,voucher_id,voucher_hint,package_id FROM voucher_idempotency WHERE idempotency_key=?1 AND tenant_id=?2")
-      .bind(idemKey,tenantId).first<any>();
+      .bind(idemKey,tenantId).first<VoucherIdempotencyRow>();
     if(old){
       if(old.request_hash!==requestHash) return reply({error:"idempotency_key_conflict"},409,cors);
       if(old.encrypted_response && now<old.ciphertext_expires_at_utc_ms){
@@ -669,7 +698,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
       }
       return reply({voucher_id:old.voucher_id,voucher_hint:old.voucher_hint,package_id:old.package_id,voucher_code:null,idempotent_replay:true,recovery_expired:true},200,cors);
     }
-    const pkg=await env.DB.prepare("SELECT id,name,duration_days,is_active FROM voucher_packages WHERE tenant_id=?1 AND id=?2").bind(tenantId,packageId).first<any>();
+    const pkg=await env.DB.prepare("SELECT id,name,duration_days,is_active FROM voucher_packages WHERE tenant_id=?1 AND id=?2").bind(tenantId,packageId).first<VoucherPackageRow>();
     if(!pkg||pkg.is_active!==1) return reply({error:"package_not_found_or_inactive"},404,cors);
     const voucherCode="XIAO-"+randomHex(4).toUpperCase()+"-"+randomHex(4).toUpperCase();
     const voucherId=crypto.randomUUID(), voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
@@ -704,7 +733,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
     if((nonceResult.meta.changes??0)!==1) return reply({error:"nonce_replayed"},409,cors);
     const voucherHash=await pepperedHash(voucherCode,env.VOUCHER_PEPPER);
     const voucher=await env.DB.prepare("SELECT v.id,v.tenant_id,v.username,v.expires_at_utc_ms,v.is_banned,v.package_id FROM vouchers v JOIN tenants t ON t.tenant_id=v.tenant_id AND t.status='active' WHERE v.voucher_hash=?1 AND v.username=?2")
-      .bind(voucherHash,username).first<any>();
+      .bind(voucherHash,username).first<ActivatedVoucherRow>();
     if(!voucher||voucher.is_banned!==0||now>=voucher.expires_at_utc_ms) return reply({error:"invalid_voucher"},401,cors);
     const short=deviceHash.slice(0,4)+"…"+deviceHash.slice(-4);
     const token=randomHex(32), tokenHash=await pepperedHash(token,env.SESSION_SIGNING_SECRET);
@@ -957,12 +986,12 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
   if ((path === "/v2/client/config" || path === "/v2/models") && req.method === "GET") {
     const buyer=await getBuyer(req,env);
     if(!buyer) return reply({error:"unauthorized"},401,cors);
-    const tenant=await env.DB.prepare("SELECT slug,display_name FROM tenants WHERE tenant_id=?1 AND status='active'").bind(buyer.tenantId).first<any>();
+    const tenant=await env.DB.prepare("SELECT slug,display_name FROM tenants WHERE tenant_id=?1 AND status='active'").bind(buyer.tenantId).first<TenantSummaryRow>();
     const rows=await env.DB.prepare("SELECT public_model_id,display_name,is_default,is_fallback,sort_order FROM tenant_models WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
-      .bind(buyer.tenantId).all<any>();
+      .bind(buyer.tenantId).all<TenantPublicModelRow>();
     const models=rows.results??[];
-    const defaultModel=models.find((item:any)=>item.is_default===1)?.public_model_id??null;
-    const fallbackModel=models.find((item:any)=>item.is_fallback===1)?.public_model_id??null;
+    const defaultModel=models.find(item=>item.is_default===1)?.public_model_id??null;
+    const fallbackModel=models.find(item=>item.is_fallback===1)?.public_model_id??null;
     return reply(path==="/v2/client/config"?{tenant,models,default_model:defaultModel,fallback_model:fallbackModel}:{models,default_model:defaultModel,fallback_model:fallbackModel},200,cors);
   }
 
@@ -1013,14 +1042,14 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
        FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
        WHERE m.tenant_id=?1 AND m.public_model_id=?2 AND m.is_active=1 AND p.status='active'`;
     const model=requestedModelId
-      ? await env.DB.prepare(modelSql).bind(buyer.tenantId,requestedModelId).first<any>()
+      ? await env.DB.prepare(modelSql).bind(buyer.tenantId,requestedModelId).first<ChatProviderModelRow>()
       : await env.DB.prepare(`SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
           FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
-          WHERE m.tenant_id=?1 AND m.is_default=1 AND m.is_active=1 AND p.status='active' LIMIT 1`).bind(buyer.tenantId).first<any>();
+          WHERE m.tenant_id=?1 AND m.is_default=1 AND m.is_active=1 AND p.status='active' LIMIT 1`).bind(buyer.tenantId).first<ChatProviderModelRow>();
     if(!model) return reply({error:requestedModelId?"model_not_allowed":"default_model_not_configured"},requestedModelId?403:409,cors);
 
     const maxTokens=Math.max(1,Math.min(Number.isInteger(b.max_tokens)?Number(b.max_tokens):2048,4096));
-    const providerRequest=async(candidate:any):Promise<{response:Response|null;networkError:boolean}>=>{
+    const providerRequest=async(candidate:ChatProviderModelRow):Promise<{response:Response|null;networkError:boolean}>=>{
       const base=validateProviderBaseUrl(candidate.base_url);
       if(!base) return {response:null,networkError:false};
       let token:string;
@@ -1055,7 +1084,7 @@ export async function handleTenantRoutes(req: Request, env: TenantEnv, cors: Rec
         `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
          FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
          WHERE m.tenant_id=?1 AND m.is_fallback=1 AND m.is_active=1 AND p.status='active' AND m.public_model_id<>?2 LIMIT 1`,
-      ).bind(buyer.tenantId,model.public_model_id).first<any>();
+      ).bind(buyer.tenantId,model.public_model_id).first<ChatProviderModelRow>();
       if(fallback){
         const fallbackResult=await providerRequest(fallback);
         if(fallbackResult.response?.ok&&fallbackResult.response.body){
