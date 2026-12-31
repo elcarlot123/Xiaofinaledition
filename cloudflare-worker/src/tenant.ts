@@ -342,7 +342,7 @@ function validateMetadataJson(metadata: unknown): string | null {
   }
 }
 
-async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean> {
+async function platformAuthorized(req: Request, env: TenantEnv, now = Date.now()): Promise<boolean> {
   const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
   if (proof.length < 32 || proof.length > 256 || !env.SESSION_SIGNING_SECRET?.trim()) return false;
   const hash = await pepperedHash(proof, env.SESSION_SIGNING_SECRET);
@@ -350,7 +350,7 @@ async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean
     .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash=?1 AND admin_id IS NULL AND tenant_id IS NULL")
     .bind(hash)
     .first<{ expires_at_utc_ms: number; revoked: number }>();
-  return !!row && row.revoked === 0 && Date.now() < row.expires_at_utc_ms;
+  return !!row && row.revoked === 0 && now < row.expires_at_utc_ms;
 }
 
 interface AdminContext {
@@ -733,7 +733,7 @@ export async function handleTenantRoutes(
       const retryAt = (challengeRate?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS;
       const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - now) / 1000));
       return reply(
-        { error: "rate_limited", retry_after_seconds: retryAfterSeconds },
+        { error: "admin_auth_rate_limited", retry_after_seconds: retryAfterSeconds },
         429,
         { ...cors, "Retry-After": String(retryAfterSeconds) },
       );
