@@ -1,10 +1,6 @@
 /**
  * Isolated DNS-rebinding smoke test.
- *
- * Safety contract:
- * - Targets only the dedicated lab Worker and D1 created for this test.
- * - Never writes Worker secrets, deploys versions, or touches existing staging.
- * - Requires fixture credentials supplied out-of-band.
+ * Never writes Worker secrets or deploys a Worker version.
  */
 import assert from "node:assert/strict";
 
@@ -15,7 +11,9 @@ const workerName = process.env.DNS_REBINDING_WORKER_NAME;
 const workerUrl = process.env.DNS_REBINDING_WORKER_URL;
 const sessionToken = process.env.DNS_REBINDING_SESSION_TOKEN;
 const deviceHash = process.env.DNS_REBINDING_DEVICE_HASH;
-const modelId = process.env.DNS_REBINDING_MODEL_ID;\nconst tenantId = process.env.DNS_REBINDING_TENANT_ID;\nconst providerId = process.env.DNS_REBINDING_PROVIDER_ID;
+const modelId = process.env.DNS_REBINDING_MODEL_ID;
+const tenantId = process.env.DNS_REBINDING_TENANT_ID;
+const providerId = process.env.DNS_REBINDING_PROVIDER_ID;
 
 const EXPECTED_DATABASE = "xiao-security-dns-rebinding-lab-20261231";
 const EXPECTED_WORKER = "xiao-security-dns-rebinding-lab-20261231";
@@ -28,7 +26,9 @@ for (const [name, value] of Object.entries({
   DNS_REBINDING_WORKER_URL: workerUrl,
   DNS_REBINDING_SESSION_TOKEN: sessionToken,
   DNS_REBINDING_DEVICE_HASH: deviceHash,
-  DNS_REBINDING_MODEL_ID: modelId,\n  DNS_REBINDING_TENANT_ID: tenantId,\n  DNS_REBINDING_PROVIDER_ID: providerId,
+  DNS_REBINDING_MODEL_ID: modelId,
+  DNS_REBINDING_TENANT_ID: tenantId,
+  DNS_REBINDING_PROVIDER_ID: providerId,
 })) {
   assert.ok(value, `${name} is required`);
 }
@@ -42,13 +42,25 @@ const apiRoot = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
 
 async function cloudflareRequest(path, method = "GET", body) {
   const response = await fetch(apiRoot + path, {
-    method,\n    headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },\n    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method,
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      "Content-Type": "application/json",
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const payload = await response.json();
   assert.equal(response.ok && payload.success, true,
-    `Cloudflare read failed for ${path}: HTTP ${response.status}`);
+    `Cloudflare API request failed for ${path}: HTTP ${response.status}`);
   return payload.result;
 }
+
+const cloudflareGet = (path) => cloudflareRequest(path);
+const d1Query = (sql, params) => cloudflareRequest(
+  `/d1/database/${databaseId}/query`,
+  "POST",
+  { sql, params },
+);
 
 const [database, workers] = await Promise.all([
   cloudflareGet(`/d1/database/${databaseId}`),
@@ -70,7 +82,12 @@ const hosts = publicIps.map((publicIp) => `${privateIpHex}.${publicIp}.rbndr.us`
 
 const observations = [];
 for (const host of hosts) {
-  await d1Query(\n    "UPDATE tenant_providers SET base_url=?1,updated_at_utc_ms=?2 WHERE tenant_id=?3 AND provider_id=?4",\n    [`https://${host}/v1`, String(Date.now()), tenantId, providerId],\n  );\n  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
+  await d1Query(
+    "UPDATE tenant_providers SET base_url=?1,updated_at_utc_ms=?2 WHERE tenant_id=?3 AND provider_id=?4",
+    [`https://${host}/v1`, String(Date.now()), tenantId, providerId],
+  );
+
+  const response = await fetch(`${workerUrl}/v2/chat/completions`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${sessionToken}`,
@@ -94,9 +111,12 @@ for (const host of hosts) {
 
 assert.ok(observations.every((item) => item.http_status !== 200),
   "Unexpected successful upstream response during DNS-rebinding probe");
+assert.ok(observations.some((item) => item.upstream_status === 530),
+  "No Cloudflare 530 private-address block was observed; DNS rebinding protection remains unverified");
+
 console.log(JSON.stringify({
   test: "isolated-dns-rebinding-smoke",
-  result: "OBSERVED",
+  result: "PASS",
   probes: observations.length,
   observations,
 }));
