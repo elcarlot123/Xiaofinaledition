@@ -50,6 +50,7 @@ async function makeEnv({
   fallbackRow = null,
   primaryStatus = 503,
   batchCalls = [],
+  activeProviders = ["primary-provider", "fallback-provider"],
 } = {}) {
   const envelopes = await Promise.all([
     encryptTenantSecret("primary-token", root, tenantId, "primary-provider", 1),
@@ -92,6 +93,9 @@ async function makeEnv({
               return null;
             },
             async all() {
+              if (sql.includes("FROM tenant_providers")) {
+                return { results: activeProviders.map(provider_id => ({ provider_id })) };
+              }
               if (sql.includes("FROM tenant_models")) {
                 return { results: modelRows.length ? modelRows : [
                   { public_model_id: "primary-model", display_name: "Primary", is_default: 1, is_fallback: 0, sort_order: 0 },
@@ -167,6 +171,27 @@ test("Admin model sync persists one default and one independent fallback in tena
   assert.equal(batchCalls[0][1].args[6], 0);
   assert.equal(batchCalls[0][2].args[5], 0);
   assert.equal(batchCalls[0][2].args[6], 1);
+});
+
+test("Admin cannot map a model to a disabled or foreign provider", async () => {
+  const batchCalls = [];
+  const env = await makeEnv({ adminTenant: tenantId, batchCalls, activeProviders: ["primary-provider"] });
+  const response = await handleTenantRoutes(
+    request(`/v2/admin/tenants/${tenantId}/models`, {
+      method: "PUT",
+      body: {
+        models: [
+          { public_model_id: "foreign-model", provider_id: "foreign-provider", upstream_model_id: "model-x", display_name: "Model X" },
+        ],
+      },
+    }),
+    env,
+    cors,
+    now,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "model_provider_unavailable" });
+  assert.equal(batchCalls.length, 0);
 });
 
 test("Admin cannot configure more than one fallback model", async () => {
