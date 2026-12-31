@@ -273,7 +273,9 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/voucher/activate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; voucher_code?: string; nonce?: string }>(req);
-      if (!body?.username?.trim() || !body?.voucher_code?.trim() || !body?.nonce) {
+      if (typeof body?.username !== "string" || typeof body.voucher_code !== "string" ||
+          typeof body.nonce !== "string" || !body.username.trim() ||
+          !body.voucher_code.trim() || body.nonce.length < 12 || body.nonce.length > 128) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       if (!(await consumeNonce(env.DB, body.nonce, now))) {
@@ -362,7 +364,9 @@ export default {
     if (req.method === "POST" && url.pathname === "/v1/voucher/migrate") {
       if (deviceHash.length !== 64) return json({ error: "Invalid X-Device-ID" }, 400, cors);
       const body = await parseJsonSafe<{ username?: string; migration_code?: string; nonce?: string }>(req);
-      if (!body?.username?.trim() || !body?.migration_code?.trim() || !body?.nonce) {
+      if (typeof body?.username !== "string" || typeof body.migration_code !== "string" ||
+          typeof body.nonce !== "string" || !body.username.trim() ||
+          !body.migration_code.trim() || body.nonce.length < 12 || body.nonce.length > 128) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       if (!(await consumeNonce(env.DB, body.nonce, now))) {
@@ -437,7 +441,9 @@ export default {
 
     if (req.method === "POST" && url.pathname === "/v1/admin/verify") {
       const body = await parseJsonSafe<{ challenge_hex?: string; hmac_tag_hex?: string; nonce?: string }>(req);
-      if (!body?.challenge_hex || !body?.hmac_tag_hex || !body?.nonce) {
+      if (typeof body?.challenge_hex !== "string" || !/^[0-9a-f]{64}$/i.test(body.challenge_hex) ||
+          typeof body.hmac_tag_hex !== "string" || !/^[0-9a-f]{64}$/i.test(body.hmac_tag_hex) ||
+          typeof body.nonce !== "string" || !/^[0-9a-f]{32}$/i.test(body.nonce)) {
         return json({ error: "Malformed request payload" }, 400, cors);
       }
       const ch = await env.DB
@@ -570,7 +576,8 @@ export default {
           sort_order?: number;
         }>;
       }>(req);
-      if (!body?.packages || !Array.isArray(body.packages) || body.packages.length > 50) {
+      if (!Array.isArray(body?.packages) || body.packages.length > 50 ||
+          body.packages.some(item => !item || typeof item !== "object" || Array.isArray(item))) {
         return json({ error: "Invalid packages array (max 50)" }, 400, cors);
       }
 
@@ -587,13 +594,21 @@ export default {
       }> = [];
 
       for (const item of body.packages) {
-        const id = (item.id ?? "").trim().slice(0, 64);
-        const name = (item.name ?? "").trim();
-        const duration = Number(item.duration_days);
-        const price = Number(item.price_idr);
-        const currency = ((item.currency ?? "IDR").trim().toUpperCase());
+        if (typeof item.id !== "string" || typeof item.name !== "string" ||
+            (item.currency !== undefined && typeof item.currency !== "string") ||
+            (item.quota_note !== undefined && typeof item.quota_note !== "string") ||
+            typeof item.duration_days !== "number" || typeof item.price_idr !== "number" ||
+            (item.is_active !== undefined && typeof item.is_active !== "boolean") ||
+            (item.sort_order !== undefined && (typeof item.sort_order !== "number" || !Number.isInteger(item.sort_order) || item.sort_order < 0))) {
+          return json({ error: "Invalid package fields" }, 400, cors);
+        }
+        const id = item.id.trim().slice(0, 64);
+        const name = item.name.trim();
+        const duration = item.duration_days;
+        const price = item.price_idr;
+        const currency = (item.currency ?? "IDR").toUpperCase();
         const note = (item.quota_note ?? "").trim();
-        const sortOrder = Number.isFinite(item.sort_order) ? Math.trunc(Number(item.sort_order)) : 0;
+        const sortOrder = item.sort_order ?? 0;
 
         if (!id || !name || name.length > 80) {
           return json({ error: "Package id and name (1..80 chars) required" }, 400, cors);
@@ -742,14 +757,27 @@ export default {
         max_tokens?: number;
         compact_mode?: boolean;
       }>(req);
-      if (!body?.messages || !Array.isArray(body.messages) || body.messages.length === 0) {
+      if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 100) {
         return json({ error: "Messages array required" }, 400, cors);
+      }
+      if (body.model !== undefined && (typeof body.model !== "string" || !body.model.trim() || body.model.length > 160)) {
+        return json({ error: "Invalid model" }, 400, cors);
+      }
+      if (body.max_tokens !== undefined && (!Number.isInteger(body.max_tokens) || body.max_tokens < 1)) {
+        return json({ error: "Invalid max_tokens" }, 400, cors);
+      }
+      if (new TextEncoder().encode(JSON.stringify(body)).length > 9 * 1024 * 1024) {
+        return json({ error: "Request payload too large (9 MB limit)" }, 413, cors);
       }
 
       // Bound multimodal payloads before forwarding; attachment bytes are never logged or stored.
       let imageCount = 0;
       let textBytes = 0;
       for (const message of body.messages) {
+        if (!message || typeof message !== "object" || Array.isArray(message) ||
+            typeof message.role !== "string" || !["system", "user", "assistant"].includes(message.role)) {
+          return json({ error: "Invalid message role" }, 400, cors);
+        }
         if (typeof message.content === "string") {
           textBytes += new TextEncoder().encode(message.content).length;
           continue;
@@ -798,7 +826,10 @@ export default {
 
       const requestedModel = typeof body.model === "string" ? body.model.trim() : "";
       if (!requestedModel || requestedModel.length > 160) return json({ error: "model_required" }, 400, cors);
-      const maxTokens = Math.min(body.max_tokens ?? (body.compact_mode ? 512 : 2048), 4096);
+      const maxTokens = Math.max(1, Math.min(
+        Number.isInteger(body.max_tokens) ? Number(body.max_tokens) : (body.compact_mode ? 512 : 2048),
+        4096,
+      ));
 
       let activeModel = requestedModel;
       const fallbackFrom: string | null = null;
@@ -817,6 +848,31 @@ export default {
           const encoder = new TextEncoder();
           let carry = "";
           let sentFallbackBadge = false;
+          const processLine = (line: string): void => {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) return;
+            const raw = trimmed.slice(5).trim();
+            if (!raw || raw === "[DONE]") return;
+            try {
+              const parsed = JSON.parse(raw);
+              const delta = provider === "openai"
+                ? (parsed?.choices?.[0]?.delta?.content ?? "")
+                : (parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");
+              if (typeof delta !== "string") return;
+              if (delta || (fallbackFrom && !sentFallbackBadge)) {
+                const payload = {
+                  delta,
+                  active_model: activeModel,
+                  fallback_from: fallbackFrom && !sentFallbackBadge ? fallbackFrom : null,
+                  done: false,
+                };
+                if (fallbackFrom) sentFallbackBadge = true;
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
+              }
+            } catch {
+              // Ignore non-JSON heartbeat lines.
+            }
+          };
           try {
             while (true) {
               const { value, done } = await reader.read();
@@ -824,34 +880,16 @@ export default {
               carry += decoder.decode(value, { stream: true });
               const lines = carry.split("\n");
               carry = lines.pop() ?? "";
-              for (const line of lines) {
-                const t = line.trim();
-                if (!t.startsWith("data:")) continue;
-                const raw = t.slice(5).trim();
-                if (!raw || raw === "[DONE]") continue;
-                try {
-                  const parsed = JSON.parse(raw);
-                  const text = provider === "openai"
-                    ? (parsed?.choices?.[0]?.delta?.content ?? "")
-                    : (parsed?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");
-                  if (text || (fallbackFrom && !sentFallbackBadge)) {
-                    const payload = {
-                      delta: text,
-                      active_model: activeModel,
-                      fallback_from: fallbackFrom && !sentFallbackBadge ? fallbackFrom : null,
-                      done: false,
-                    };
-                    if (fallbackFrom) sentFallbackBadge = true;
-                    controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-                  }
-                } catch {
-                  // Ignore non-JSON heartbeat lines
-                }
-              }
+              for (const line of lines) processLine(line);
             }
+            carry += decoder.decode();
+            if (carry.trim()) processLine(carry);
             controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          } catch {
+            try { await reader.cancel(); } catch { /* upstream already closed */ }
           } finally {
-            controller.close();
+            try { reader.releaseLock(); } catch { /* reader already released */ }
+            try { controller.close(); } catch { /* client cancelled the stream */ }
           }
         },
       });

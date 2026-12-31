@@ -33,7 +33,7 @@ jobs:
         working-directory: cloudflare-worker
 
       - name: Type-check Worker source
-        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts
+        run: npx tsc --noEmit --target ES2022 --module ESNext --moduleResolution Bundler --skipLibCheck --types @cloudflare/workers-types src/index.ts src/tenant.ts src/crypto.ts src/validation.ts
         working-directory: cloudflare-worker
 
       - name: Bundle isolated staging Worker without deployment
@@ -47,6 +47,9 @@ jobs:
 
       - name: Run Worker tenant route contract tests
         run: npx tsx --test cloudflare-worker/test/tenant_route_contract.test.mjs
+
+      - name: Run shared runtime validation contract tests
+        run: npx tsx --test cloudflare-worker/test/validation_contract.test.mjs
 
       - name: Run provider URL security contract tests
         run: npx tsx --test cloudflare-worker/test/provider_url_contract.test.mjs

@@ -100,3 +100,34 @@ test("legacy migration reports conflict when voucher rebind did not win the cond
   assert.equal(state.batches.length, 1);
   assert.equal(state.standaloneRuns.some(sql => /UPDATE migration_codes SET used=1/.test(sql)), false);
 });
+
+
+test("legacy migration rejects non-string fields with 400 instead of throwing", async () => {
+  const state = makeEnv();
+  const response = await worker.fetch(new Request("https://worker.test/v1/voucher/migrate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Device-ID": deviceHash },
+    body: JSON.stringify({
+      username: 42,
+      migration_code: "XIAO-MIG-ONE-TIME",
+      nonce: "unique-migration-nonce-456",
+    }),
+  }), state.env);
+  assert.equal(response.status, 400);
+  assert.equal(state.batches.length, 0);
+});
+
+test("legacy admin verify rejects malformed HMAC field types with 400", async () => {
+  const state = makeEnv();
+  const response = await worker.fetch(new Request("https://worker.test/v1/admin/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      challenge_hex: 123,
+      hmac_tag_hex: "a".repeat(64),
+      nonce: "b".repeat(32),
+    }),
+  }), state.env);
+  assert.equal(response.status, 400);
+  assert.equal(state.batches.length, 0);
+});

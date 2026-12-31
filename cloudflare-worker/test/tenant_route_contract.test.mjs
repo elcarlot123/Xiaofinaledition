@@ -499,3 +499,197 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
   }
 });
+
+
+test("Tenant admin session cannot authorize platform endpoints", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/platform/tenants", {
+      headers: { "X-Admin-Proof": adminToken },
+    }),
+    env(fakeDb({ adminTenant: "seller_001" })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: "platform_admin_required" });
+});
+
+test("Platform tenant creation rejects non-string payload fields", async () => {
+  const sqlSeen = [];
+  const db = {
+    prepare(sql) {
+      sqlSeen.push(sql);
+      return {
+        bind() {
+          return {
+            async first() {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+                return { expires_at_utc_ms: now + 60_000, revoked: 0 };
+              }
+              return null;
+            },
+            async run() { return { meta: { changes: 1 } }; },
+            async all() { return { results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() { return []; },
+  };
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/platform/tenants", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({ slug: 42, display_name: "Invalid Tenant" }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_tenant" });
+});
+
+test("Tenant model sync rejects string booleans instead of persisting truthy flags", async () => {
+  const batches = [];
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/tenants/seller_001/models", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({
+        models: [{
+          public_model_id: "model-one",
+          provider_id: "provider-one",
+          upstream_model_id: "upstream-one",
+          display_name: "Model One",
+          is_default: "true",
+        }],
+      }),
+    }),
+    env(fakeDb({ adminTenant: "seller_001", batchCalls: batches })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_model_flags" });
+  assert.equal(batches.length, 0);
+});
+
+
+test("Tenant admin challenge endpoint applies username and IP rate limits", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": "203.0.113.50",
+      },
+      body: JSON.stringify({ tenant_id: "seller_001", username: "admin-one" }),
+    }),
+    env(fakeDb({ activationAttempts: 6 })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "admin_auth_rate_limited");
+});
+
+
+test("Voucher activation rejects non-string credentials without throwing", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/vouchers/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Device-ID": deviceHash },
+      body: JSON.stringify({ username: 123, voucher_code: "XIAO-ABCD-EFGH", nonce: "nonce-value-123" }),
+    }),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_payload" });
+});
+
+test("Package sync rejects numeric strings and non-boolean active flags", async () => {
+  const batches = [];
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/tenants/seller_001/packages", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({
+        packages: [{
+          id: "pkg-one",
+          name: "Package One",
+          duration_days: "30",
+          price_idr: 10000,
+          is_active: "true",
+        }],
+      }),
+    }),
+    env(fakeDb({ adminTenant: "seller_001", batchCalls: batches })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_package" });
+  assert.equal(batches.length, 0);
+});
+
+test("Provisioning refuses to silently reuse a disabled admin identity", async () => {
+  const db = {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async first() {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+                return { expires_at_utc_ms: now + 60_000, revoked: 0 };
+              }
+              if (sql.includes("FROM tenants WHERE tenant_id=?1")) return { tenant_id: "seller_001" };
+              if (sql.includes("FROM admin_identities WHERE username=?1")) {
+                return { admin_id: "disabled-admin", status: "disabled" };
+              }
+              return null;
+            },
+            async run() { return { meta: { changes: 1 } }; },
+            async all() { return { results: [] }; },
+          };
+        },
+      };
+    },
+    async batch() { throw new Error("batch must not run for disabled identity"); },
+  };
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/platform/tenants/seller_001/admins", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Admin-Proof": adminToken },
+      body: JSON.stringify({ username: "admin-one", role: "admin" }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: "admin_identity_disabled" });
+});
+
+
+test("Admin verify accepts generated UUID challenge identifiers", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.51" },
+      body: JSON.stringify({
+        challenge_id: "123e4567-e89b-42d3-a456-426614174000",
+        challenge_hex: "a".repeat(64),
+        nonce: "b".repeat(32),
+        hmac_tag_hex: "c".repeat(64),
+      }),
+    }),
+    env(fakeDb()),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { error: "challenge_invalid" });
+});
