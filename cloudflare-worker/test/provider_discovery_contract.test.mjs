@@ -183,7 +183,7 @@ test("provider edit can update metadata and Base URL without resending the exist
   const response = await handleTenantRoutes(
     request(`/v2/admin/tenants/${tenantId}/providers/${providerId}`, "PUT", {
       provider_name: "Renamed Vendor",
-      base_url: "https://api.renamed-vendor.io/v1",
+      base_url: "https://gateway.vendor.net/v1/renamed",
       metadata: { region: "global" },
     }),
     env,
@@ -196,7 +196,7 @@ test("provider edit can update metadata and Base URL without resending the exist
     provider: {
       provider_id: providerId,
       provider_name: "Renamed Vendor",
-      base_url: "https://api.renamed-vendor.io/v1",
+      base_url: "https://gateway.vendor.net/v1/renamed",
       status: "active",
     },
     token_stored: true,
@@ -205,4 +205,21 @@ test("provider edit can update metadata and Base URL without resending the exist
   assert.ok(update);
   assert.match(update.sql, /metadata_json=\?3/);
   assert.equal(update.sql.includes("token_ciphertext"), false);
+});
+
+test("provider edit cannot move the stored token to another host", async () => {
+  const { env, statements } = await makeHarness();
+  const response = await handleTenantRoutes(
+    request(`/v2/admin/tenants/${tenantId}/providers/${providerId}`, "PUT", {
+      provider_name: "Renamed Vendor",
+      base_url: "https://api.renamed-vendor.io/v1",
+    }),
+    env,
+    cors,
+    now,
+  );
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "api_token_required_for_new_base_url" });
+  assert.equal(statements.some((entry) => entry.sql?.startsWith("UPDATE tenant_providers")), false);
 });
