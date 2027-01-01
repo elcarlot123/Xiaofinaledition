@@ -109,6 +109,12 @@ interface VoucherApiService {
         @Header("X-Admin-Proof") adminProofToken: String,
     ): retrofit2.Response<Unit>
 
+    @retrofit2.http.DELETE
+    suspend fun deleteTenantModel(
+        @Url endpointUrl: String,
+        @Header("X-Admin-Proof") adminProofToken: String,
+    ): retrofit2.Response<Unit>
+
     @POST
     suspend fun testTenantProvider(
         @Url endpointUrl: String,

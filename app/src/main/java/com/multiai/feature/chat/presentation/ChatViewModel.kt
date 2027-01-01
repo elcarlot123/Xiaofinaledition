@@ -30,6 +30,7 @@ import com.multiai.core.network.model.TenantDiscoveredModelDto
 import com.multiai.core.network.model.TenantModelsMutationRequest
 import com.multiai.core.network.model.TenantModelMappingDto
 import com.multiai.core.network.model.TenantModelResponseDto
+import com.multiai.feature.settings.domain.TenantModelMappingRules
 import com.multiai.core.network.model.TenantBuyerConfigResponse
 import com.multiai.core.network.model.TenantVoucherPackagesMutationRequest
 import com.multiai.core.network.model.TenantVoucherRenewRequest
@@ -625,7 +626,7 @@ class ChatViewModel(
         }
     }
 
-    fun createTenantProvider(providerName: String, baseUrl: String, apiToken: String) {
+    fun createTenantProvider(providerName: String, baseUrl: String, apiToken: String, adapterType: String) {
         viewModelScope.launch {
             val context = tenantAdminContext() ?: return@launch
             val cleanToken = apiToken.trim()
@@ -639,7 +640,7 @@ class ChatViewModel(
                 val response = voucherApiService.createTenantProvider(
                     "${context.relay}/v2/admin/tenants/$tenantPath/providers",
                     context.proof,
-                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), cleanToken),
+                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), cleanToken, adapterType),
                 )
                 _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Provider tersimpan. Token hanya tersimpan terenkripsi di server.", error = false) }
                 refreshTenantProviderAdminSettings()
@@ -649,7 +650,13 @@ class ChatViewModel(
         }
     }
 
-    fun updateTenantProvider(providerId: String, providerName: String, baseUrl: String, replacementToken: String) {
+    fun updateTenantProvider(
+        providerId: String,
+        providerName: String,
+        baseUrl: String,
+        replacementToken: String,
+        adapterType: String,
+    ) {
         viewModelScope.launch {
             val context = tenantAdminContext() ?: return@launch
             val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
@@ -660,7 +667,7 @@ class ChatViewModel(
                 voucherApiService.updateTenantProvider(
                     "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath",
                     context.proof,
-                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), token),
+                    TenantProviderMutationRequest(providerName.trim(), baseUrl.trim(), token, adapterType),
                 )
                 _tenantProviderAdminState.update { it.copy(isBusy = false, message = if (token == null) "Provider diperbarui; credential lama dipertahankan." else "Provider dan credential pengganti tersimpan.", error = false) }
                 refreshTenantProviderAdminSettings()
@@ -677,12 +684,21 @@ class ChatViewModel(
             val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
             _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
             try {
-                voucherApiService.deleteTenantProvider(
+                val response = voucherApiService.deleteTenantProvider(
                     "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath",
                     context.proof,
                 )
-                _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Provider dihapus.", error = false) }
-                refreshTenantProviderAdminSettings()
+                if (response.isSuccessful) {
+                    _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Provider dihapus.", error = false) }
+                    refreshTenantProviderAdminSettings()
+                } else {
+                    val reason = if (response.code() == 409) {
+                        "Provider masih dipakai model. Hapus mapping-nya dulu, atau nonaktifkan provider."
+                    } else {
+                        "Gagal menghapus provider (HTTP ${response.code()})."
+                    }
+                    _tenantProviderAdminState.update { it.copy(isBusy = false, message = reason, error = true) }
+                }
             } catch (t: Throwable) {
                 _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menghapus provider."), error = true) }
             }
@@ -739,55 +755,99 @@ class ChatViewModel(
         }
     }
 
-    fun saveTenantModelMapping(
+    fun setTenantProviderEnabled(providerId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val provider = _tenantProviderAdminState.value.providers.firstOrNull { it.providerId == providerId }
+                ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val providerPath = java.net.URLEncoder.encode(providerId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                voucherApiService.updateTenantProvider(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/providers/$providerPath",
+                    context.proof,
+                    TenantProviderMutationRequest(
+                        providerName = provider.providerName,
+                        baseUrl = provider.baseUrl,
+                        status = if (enabled) "active" else "disabled",
+                    ),
+                )
+                _tenantProviderAdminState.update { it.copy(isBusy = false, error = false) }
+                refreshTenantProviderAdminSettings()
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal mengubah status provider."), error = true) }
+            }
+        }
+    }
+
+    fun saveDiscoveredTenantModel(
         providerId: String,
         publicModelId: String,
         discovered: TenantDiscoveredModelDto,
         makeDefault: Boolean,
         makeFallback: Boolean,
     ) {
+        val mapping = TenantModelMappingRules.fromDiscovery(
+            current = _tenantProviderAdminState.value.models,
+            providerId = providerId,
+            publicModelId = publicModelId,
+            discovered = discovered,
+            makeDefault = makeDefault,
+            makeFallback = makeFallback,
+        )
+        if (mapping == null) {
+            _tenantProviderAdminState.update {
+                it.copy(message = "Public Model ID sudah dipakai mapping lain. Gunakan ID berbeda.", error = true)
+            }
+            return
+        }
+        saveTenantModel(mapping)
+    }
+
+    /** Upserts one mapping. The Worker leaves every other mapping untouched. */
+    fun saveTenantModel(mapping: TenantModelMappingDto) {
         viewModelScope.launch {
             val context = tenantAdminContext() ?: return@launch
-            if (makeDefault && makeFallback) {
+            if (mapping.isDefault && mapping.isFallback) {
                 _tenantProviderAdminState.update { it.copy(message = "Model default dan fallback harus berbeda.", error = true) }
                 return@launch
             }
             val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
-            val current = _tenantProviderAdminState.value.models
-            val newMapping = TenantModelMappingDto(
-                publicModelId = publicModelId.trim(),
-                providerId = providerId,
-                upstreamModelId = discovered.upstreamModelId,
-                displayName = discovered.displayName,
-                isDefault = makeDefault,
-                isFallback = makeFallback,
-                isActive = true,
-                sortOrder = current.size,
-            )
-            val mappings = current.filterNot { it.publicModelId == newMapping.publicModelId }
-                .map {
-                    TenantModelMappingDto(
-                        publicModelId = it.publicModelId,
-                        providerId = it.providerId,
-                        upstreamModelId = it.upstreamModelId,
-                        displayName = it.displayName,
-                        isDefault = if (makeDefault) false else it.isDefault == 1,
-                        isFallback = if (makeFallback) false else it.isFallback == 1,
-                        isActive = it.isActive == 1,
-                        sortOrder = it.sortOrder,
-                    )
-                } + newMapping
             _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
             try {
                 voucherApiService.saveTenantModels(
                     "${context.relay}/v2/admin/tenants/$tenantPath/models",
                     context.proof,
-                    TenantModelsMutationRequest(mappings),
+                    TenantModelsMutationRequest(listOf(mapping)),
                 )
                 _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Model tenant tersimpan.", error = false) }
                 refreshTenantProviderAdminSettings()
             } catch (t: Throwable) {
                 _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menyimpan model."), error = true) }
+            }
+        }
+    }
+
+    fun deleteTenantModel(publicModelId: String) {
+        viewModelScope.launch {
+            val context = tenantAdminContext() ?: return@launch
+            val tenantPath = java.net.URLEncoder.encode(context.tenantId, Charsets.UTF_8.name())
+            val modelPath = java.net.URLEncoder.encode(publicModelId, Charsets.UTF_8.name())
+            _tenantProviderAdminState.update { it.copy(isBusy = true, message = null) }
+            try {
+                val response = voucherApiService.deleteTenantModel(
+                    "${context.relay}/v2/admin/tenants/$tenantPath/models/$modelPath",
+                    context.proof,
+                )
+                if (response.isSuccessful) {
+                    _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Mapping model dihapus.", error = false) }
+                    refreshTenantProviderAdminSettings()
+                } else {
+                    _tenantProviderAdminState.update { it.copy(isBusy = false, message = "Gagal menghapus model (HTTP ${response.code()}).", error = true) }
+                }
+            } catch (t: Throwable) {
+                _tenantProviderAdminState.update { it.copy(isBusy = false, message = SecretRedactor.redact(t.message ?: "Gagal menghapus model."), error = true) }
             }
         }
     }
@@ -1773,6 +1833,9 @@ class ChatViewModel(
                             _streamingMessageId.value = null
                             if (event.isLockout) {
                                 _destination.value = AppDestination.VOUCHER_ACTIVATION
+                            } else if (tenantSession) {
+                                // The Admin may have disabled the model since the catalog was loaded.
+                                refreshTenantBuyerConfig()
                             }
                         }
                     }

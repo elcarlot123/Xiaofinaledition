@@ -287,7 +287,7 @@ test("Chat selects the tenant's configured default when no model ID is supplied"
   const calls = [];
   const response = await withFetch(async input => {
     calls.push(String(input));
-    return new Response("data: [DONE]\\n\\n", { status: 200 });
+    return new Response("data: [DONE]\n\n", { status: 200 });
   }, () => handleTenantRoutes(
     request("/v2/chat/completions", {
       method: "POST",

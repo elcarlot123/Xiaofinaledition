@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.multiai.core.common.result.AppResult
 import com.multiai.core.network.model.TenantAdminChallengeResponse
 import com.multiai.core.network.model.TenantDiscoveredModelDto
+import com.multiai.core.network.model.TenantModelMappingDto
 import com.multiai.core.network.model.TenantProviderDto
 import com.multiai.feature.chat.presentation.TenantProviderAdminUiState
 import kotlinx.coroutines.launch
@@ -46,12 +47,15 @@ fun TenantProviderSettingsSection(
     onRequestChallenge: suspend (tenantId: String, username: String) -> AppResult<TenantAdminChallengeResponse>,
     onVerifyChallenge: suspend (tenantId: String, challenge: TenantAdminChallengeResponse, signatureHex: String) -> AppResult<Unit>,
     onRefresh: () -> Unit,
-    onCreateProvider: (providerName: String, baseUrl: String, apiToken: String) -> Unit,
-    onUpdateProvider: (providerId: String, providerName: String, baseUrl: String, replacementToken: String) -> Unit,
+    onCreateProvider: (providerName: String, baseUrl: String, apiToken: String, adapterType: String) -> Unit,
+    onUpdateProvider: (providerId: String, providerName: String, baseUrl: String, replacementToken: String, adapterType: String) -> Unit,
     onDeleteProvider: (String) -> Unit,
     onTestProvider: (String) -> Unit,
     onDiscoverModels: (String) -> Unit,
     onSaveModel: (providerId: String, publicModelId: String, discovered: TenantDiscoveredModelDto, makeDefault: Boolean, makeFallback: Boolean) -> Unit,
+    onSetProviderEnabled: (providerId: String, enabled: Boolean) -> Unit,
+    onEditModel: (TenantModelMappingDto) -> Unit,
+    onDeleteModel: (publicModelId: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -68,6 +72,7 @@ fun TenantProviderSettingsSection(
     var selectedProviderId by remember { mutableStateOf<String?>(null) }
     var providerMenuExpanded by remember { mutableStateOf(false) }
     var isEditing by remember { mutableStateOf(false) }
+    var adapterType by remember { mutableStateOf(DEFAULT_ADAPTER_TYPE) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -216,6 +221,7 @@ fun TenantProviderSettingsSection(
                                     selectedProviderId = provider.providerId
                                     providerName = provider.providerName
                                     baseUrl = provider.baseUrl
+                                    adapterType = provider.adapterType
                                     apiToken = ""
                                     isEditing = true
                                     providerMenuExpanded = false
@@ -228,6 +234,7 @@ fun TenantProviderSettingsSection(
                             selectedProviderId = null
                             providerName = ""
                             baseUrl = ""
+                            adapterType = DEFAULT_ADAPTER_TYPE
                             apiToken = ""
                             isEditing = false
                         },
@@ -240,6 +247,10 @@ fun TenantProviderSettingsSection(
                     label = { Text("Provider Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
+                )
+                ProviderAdapterSelector(
+                    selected = adapterType,
+                    onSelected = { adapterType = it },
                 )
                 OutlinedTextField(
                     value = baseUrl,
@@ -259,9 +270,9 @@ fun TenantProviderSettingsSection(
                 Button(
                     onClick = {
                         if (isEditing && selectedProviderId != null) {
-                            onUpdateProvider(selectedProviderId!!, providerName, baseUrl, apiToken)
+                            onUpdateProvider(selectedProviderId!!, providerName, baseUrl, apiToken, adapterType)
                         } else {
-                            onCreateProvider(providerName, baseUrl, apiToken)
+                            onCreateProvider(providerName, baseUrl, apiToken, adapterType)
                         }
                         apiToken = ""
                     },
@@ -285,6 +296,12 @@ fun TenantProviderSettingsSection(
                             modifier = Modifier.weight(1f),
                         ) { Text("Discover Models") }
                     }
+                    val enabled = providerSelected!!.status == "active"
+                    OutlinedButton(
+                        onClick = { onSetProviderEnabled(providerSelected!!.providerId, !enabled) },
+                        enabled = !state.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (enabled) "Nonaktifkan Provider" else "Aktifkan Provider") }
                     TextButton(
                         onClick = { onDeleteProvider(providerSelected!!.providerId) },
                         enabled = !state.isBusy,
@@ -296,19 +313,13 @@ fun TenantProviderSettingsSection(
                 }
 
                 if (state.providers.isNotEmpty()) {
-                    Text("Model aktif tenant", style = MaterialTheme.typography.titleSmall)
-                    state.models.forEach { model ->
-                        val markers = buildList {
-                            if (model.isDefault == 1) add("Default")
-                            if (model.isFallback == 1) add("Fallback")
-                            if (model.isActive == 0) add("Nonaktif")
-                        }
-                        Text(
-                            "${model.displayName} (${model.publicModelId})" +
-                                if (markers.isEmpty()) "" else " · ${markers.joinToString()}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                    TenantModelManagementSection(
+                        providers = state.providers,
+                        models = state.models,
+                        isBusy = state.isBusy,
+                        onSave = onEditModel,
+                        onDelete = onDeleteModel,
+                    )
                 }
 
                 if (state.discovered.isNotEmpty() && providerSelected != null) {

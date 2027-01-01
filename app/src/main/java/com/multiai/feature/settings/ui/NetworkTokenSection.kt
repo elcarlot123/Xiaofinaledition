@@ -63,6 +63,7 @@ import com.multiai.core.security.auth.AdminGateVerifier
 import com.multiai.feature.chat.presentation.AdminVoucherCreationState
 import com.multiai.feature.chat.presentation.TenantProviderAdminUiState
 import com.multiai.core.network.model.TenantDiscoveredModelDto
+import com.multiai.core.network.model.TenantModelMappingDto
 
 /**
  * Admin Settings screen — Relay Endpoint Override, Voucher Package Catalog & Logout Control.
@@ -120,8 +121,11 @@ fun NetworkTokenSection(
     onRequestTenantAdminChallenge: (suspend (String, String) -> AppResult<TenantAdminChallengeResponse>)? = null,
     onVerifyTenantAdminChallenge: (suspend (String, TenantAdminChallengeResponse, String) -> AppResult<Unit>)? = null,
     onRefreshTenantProviderSettings: () -> Unit = {},
-    onCreateTenantProvider: (String, String, String) -> Unit = { _, _, _ -> },
-    onUpdateTenantProvider: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onCreateTenantProvider: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onUpdateTenantProvider: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onSetTenantProviderEnabled: (String, Boolean) -> Unit = { _, _ -> },
+    onEditTenantModel: (TenantModelMappingDto) -> Unit = {},
+    onDeleteTenantModel: (String) -> Unit = {},
     onDeleteTenantProvider: (String) -> Unit = {},
     onTestTenantProvider: (String) -> Unit = {},
     onDiscoverTenantModels: (String) -> Unit = {},
@@ -496,6 +500,9 @@ fun NetworkTokenSection(
                         onTestProvider = onTestTenantProvider,
                         onDiscoverModels = onDiscoverTenantModels,
                         onSaveModel = onSaveTenantModel,
+                        onSetProviderEnabled = onSetTenantProviderEnabled,
+                        onEditModel = onEditTenantModel,
+                        onDeleteModel = onDeleteTenantModel,
                     )
                 }
 

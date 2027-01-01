@@ -243,7 +243,10 @@ fun XiaoApiProApp(container: AppContainer) {
                     onDeleteTenantProvider = vm::deleteTenantProvider,
                     onTestTenantProvider = vm::testTenantProvider,
                     onDiscoverTenantModels = vm::discoverTenantProviderModels,
-                    onSaveTenantModel = vm::saveTenantModelMapping,
+                    onSaveTenantModel = vm::saveDiscoveredTenantModel,
+                    onSetTenantProviderEnabled = vm::setTenantProviderEnabled,
+                    onEditTenantModel = vm::saveTenantModel,
+                    onDeleteTenantModel = vm::deleteTenantModel,
                 )
             }
         }
