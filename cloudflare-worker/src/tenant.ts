@@ -1205,8 +1205,12 @@ export async function handleTenantRoutes(
     }
     const metadataJson = validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
-    const adapterType = parsed.data.adapter_type === undefined ? current.adapter_type : parsed.data.adapter_type;
-    const status = parsed.data.status === undefined ? current.status : parsed.data.status;
+    const adapterType = parsed.data.adapter_type === undefined
+      ? (current.adapter_type === "gemini_native" || current.adapter_type === "claude_native" ? current.adapter_type : "openai_compatible")
+      : parsed.data.adapter_type;
+    const status = parsed.data.status === undefined
+      ? (current.status === "disabled" ? "disabled" : "active")
+      : parsed.data.status;
     if ((adapterType !== "openai_compatible" && adapterType !== "gemini_native" && adapterType !== "claude_native") || (status !== "active" && status !== "disabled")) return reply({ error: "invalid_provider_config" }, 400, cors);
 
     // A stored token must never follow the provider to a different host.
