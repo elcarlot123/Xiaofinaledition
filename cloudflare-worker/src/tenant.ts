@@ -422,6 +422,24 @@ async function getBuyer(
     .first<{ tenantId: string; voucherId: string; deviceHash: string; sessionHash: string; username: string }>();
 }
 
+// Renewal alone may authenticate an expired buyer session. The stored bearer token
+// and device binding are still required; all other buyer routes use getBuyer().
+async function getBuyerForRenewal(req: Request, env: TenantEnv): Promise<{ tenantId: string; voucherId: string; deviceHash: string; sessionHash: string; username: string } | null> {
+  const auth = req.headers.get("Authorization") ?? "";
+  const deviceHash = req.headers.get("X-Device-ID") ?? "";
+  if (!auth.startsWith("Bearer ") || !DEVICE_HASH_PATTERN.test(deviceHash) || !env.SESSION_SIGNING_SECRET?.trim()) return null;
+  const token = auth.slice(7).trim();
+  if (token.length < 32 || token.length > 256) return null;
+  const tokenHash = await pepperedHash(token, env.SESSION_SIGNING_SECRET);
+  return env.DB.prepare(
+    `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash,
+            s.session_hash AS sessionHash, v.username AS username
+     FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
+     JOIN tenants t ON t.tenant_id=v.tenant_id
+     WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
+       AND s.revoked=0 AND v.is_banned=0 AND t.status='active'`,
+  ).bind(tokenHash, deviceHash).first<{ tenantId: string; voucherId: string; deviceHash: string; sessionHash: string; username: string }>();
+}
 async function findTenantVoucherIdempotency(
   env: TenantEnv,
   tenantId: string,
@@ -752,15 +770,6 @@ export async function handleTenantRoutes(
     if (!tenantId || tenantId.length > 128 || !ADMIN_USERNAME_PATTERN.test(username)) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
-    const challengePair = await reserveRateLimitPair(env, "admin-challenge", `${tenantId}:${username}`, clientIp, now);
-    if (challengePair.limited) {
-      return reply(
-        { error: "admin_auth_rate_limited", retry_after_seconds: challengePair.retryAfterSeconds },
-        429,
-        { ...cors, "Retry-After": String(challengePair.retryAfterSeconds) },
-      );
-    }
-
     await env.DB
       .prepare("DELETE FROM tenant_admin_challenges WHERE expires_at_utc_ms<=?1")
       .bind(now)
@@ -1842,7 +1851,7 @@ export async function handleTenantRoutes(
     if (!env.VOUCHER_PEPPER?.trim() || !env.SESSION_SIGNING_SECRET?.trim()) {
       return reply({ error: "server_misconfigured" }, 503, cors);
     }
-    const buyer = await getBuyer(req, env);
+    const buyer = await getBuyerForRenewal(req, env);
     if (!buyer) return reply({ error: "unauthorized" }, 401, cors);
     const parsed = await parseJsonLimited<{ voucher_code?: unknown; nonce?: unknown }>(req);
     if (!parsed.ok) {
@@ -1954,9 +1963,9 @@ export async function handleTenantRoutes(
                  SELECT 1 FROM sessions s JOIN vouchers current
                    ON current.tenant_id=s.tenant_id AND current.id=s.voucher_id
                  WHERE s.session_hash=?8 AND s.tenant_id=?4 AND s.voucher_id=?9
-                   AND s.device_hash=?1 AND s.revoked=0 AND s.expires_at_utc_ms>?3
+                   AND s.device_hash=?1 AND s.revoked=0
                    AND current.username=?7 AND current.bound_device_hash=?1
-                   AND current.is_banned=0 AND current.expires_at_utc_ms>?3
+                   AND current.is_banned=0
                )`,
           )
           .bind(
@@ -1973,9 +1982,9 @@ export async function handleTenantRoutes(
         env.DB
           .prepare(
             `UPDATE vouchers
-             SET expires_at_utc_ms=expires_at_utc_ms+?1
+             SET expires_at_utc_ms=MAX(expires_at_utc_ms,?6)+?1
              WHERE tenant_id=?2 AND id=?3 AND username=?4 AND bound_device_hash=?5
-               AND is_banned=0 AND expires_at_utc_ms>?6 AND changes()=1`,
+               AND is_banned=0 AND changes()=1`,
           )
           .bind(extensionMs, buyer.tenantId, buyer.voucherId, buyer.username, buyer.deviceHash, now),
         env.DB
@@ -1986,7 +1995,7 @@ export async function handleTenantRoutes(
                WHERE v.tenant_id=?1 AND v.id=?2 AND v.bound_device_hash=?3 AND v.is_banned=0
              )
              WHERE session_hash=?4 AND tenant_id=?1 AND voucher_id=?2
-               AND device_hash=?3 AND revoked=0 AND expires_at_utc_ms>?5 AND changes()=1`,
+               AND device_hash=?3 AND revoked=0 AND changes()=1`,
           )
           .bind(buyer.tenantId, buyer.voucherId, buyer.deviceHash, buyer.sessionHash, now),
         env.DB
@@ -2196,7 +2205,13 @@ export async function handleTenantRoutes(
       .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
       .bind(buyer.tenantId)
       .all<Record<string, unknown>>();
-      return reply({ packages: rows.results ?? [], server_utc_ms: now }, 200, cors);
+      return reply({
+        packages: (rows.results ?? []).map((row) => ({
+          ...row,
+          is_active: row.is_active === 1,
+        })),
+        server_utc_ms: now,
+      }, 200, cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {

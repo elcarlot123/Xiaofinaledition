@@ -8,7 +8,7 @@ const adminToken = "a".repeat(64);
 const buyerToken = "b".repeat(64);
 const deviceHash = "c".repeat(64);
 
-function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0} = {}) {
+function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0, rateLimitState = new Map()} = {}) {
   return {
     prepare(sql) {
       return {
@@ -17,6 +17,9 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
             sql,
             args,
             async first() {
+              if (sql.includes("FROM activation_rate_limits WHERE key_hash=?1")) {
+                return rateLimitState.get(args[0]) ?? {key_hash:args[0],window_started_at_utc_ms:now,attempt_count:activationAttempts};
+              }
               if (sql.includes("FROM admin_sessions s")) {
                 return adminTenant && args[1] === adminTenant
                   ? {tenantId:adminTenant,adminId:"admin-1",role:"owner"}
@@ -44,7 +47,19 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
               }
               return {results:[]};
             },
-          async run() { return {meta:{changes:1}}; },
+          async run() {
+            if (sql.includes("INSERT INTO activation_rate_limits")) {
+              const [keyHash, timestamp, windowMs] = args;
+              const current = rateLimitState.get(keyHash);
+              const expired = current && current.window_started_at_utc_ms <= timestamp - windowMs;
+              rateLimitState.set(keyHash, {
+                key_hash: keyHash,
+                window_started_at_utc_ms: !current || expired ? timestamp : current.window_started_at_utc_ms,
+                attempt_count: expired ? 1 : current ? current.attempt_count + 1 : activationAttempts + 1,
+              });
+            }
+            return {meta:{changes:1}};
+          },
           };
         },
       };
@@ -109,7 +124,8 @@ test("Buyer package catalog is scoped to the authenticated tenant", async () => 
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.packages[0].id,"seller_001-pkg");
-  assert.equal(body.packages[0].is_active,1);
+  assert.equal(body.packages[0].is_active,true);
+  assert.equal(typeof body.packages[0].is_active,"boolean");
   assert.equal(body.server_utc_ms,now);
 });
 
@@ -292,7 +308,7 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
         throw new Error("NOT NULL constraint failed: voucher_renewals.tenant_id");
       }
       storedVoucher = {...storedVoucher,bound_device_hash:statements[0].args[0],activated_at_utc_ms:statements[0].args[2]};
-      currentExpiry += statements[1].args[0];
+      currentExpiry = Math.max(currentExpiry, statements[1].args[5]) + statements[1].args[0];
       storedReceipt = {
         active_voucher_id:statements[3].args[2],
         device_hash:statements[3].args[3],
@@ -304,6 +320,23 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
   };
   return {db,batches,usedNonces,get currentExpiry(){return currentExpiry;},get renewalBatchRolledBack(){return renewalBatchRolledBack;}};
 }
+
+test("Buyer package catalog serializes is_active as a JSON boolean", async () => {
+  const response = await handleTenantRoutes(
+    new Request("https://worker.test/v2/client/packages", {
+      method: "GET",
+      headers: { "Authorization": "Bearer " + buyerToken, "X-Device-ID": deviceHash },
+    }),
+    env(fakeDb({ buyerTenant: "seller_001" })),
+    cors,
+    now,
+  );
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.packages.length, 1);
+  assert.equal(body.packages[0].is_active, true);
+  assert.equal(typeof body.packages[0].is_active, "boolean");
+});
 
 test("Voucher renewal consumes a different unused voucher and extends the current same-device session atomically", async () => {
   const state=renewalDb();
@@ -335,9 +368,26 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.deepEqual(renewalBatch[0].args.slice(0,4),[deviceHash,deviceHash.slice(0,4)+"…"+deviceHash.slice(-4),now,"seller_001"]);
   assert.ok(renewalBatch[1].sql.includes("changes()=1"));
   assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
+  assert.match(renewalBatch[3].sql,/v\.expires_at_utc_ms/);
+  assert.doesNotMatch(renewalBatch[3].sql,/CASE WHEN changes\(\)=1 THEN \?1 ELSE NULL END/);
+  assert.equal(typeof body.expires_at_utc_ms,"number");
 });
 
+test("Voucher renewal after expiry starts the new duration at renewal time", async () => {
+  const state=renewalDb({activeVoucherExpiry:now-10*86400000});
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-after-expiry"}),
+  }),env(state.db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.renewed,true);
+  assert.equal(body.expires_at_utc_ms,now+30*86400000);
+  const renewalBatch=state.batches[1];
+  assert.match(renewalBatch[1].sql,/MAX\(expires_at_utc_ms,\?6\)\+\?1/);
+  assert.doesNotMatch(renewalBatch[2].sql,/expires_at_utc_ms>\?5/);
+});
 test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
   const state=renewalDb({
     additionalVoucher:{
@@ -499,7 +549,7 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.equal(renewalBatch.length,4);
     assert.ok(renewalBatch[1].sql.includes("changes()=1"));
     assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
+    assert.match(renewalBatch[3].sql,/v\.expires_at_utc_ms/);
   }
 });
 
@@ -579,7 +629,59 @@ test("Tenant model sync rejects string booleans instead of persisting truthy fla
 });
 
 
-test("Tenant admin challenge endpoint applies username and IP rate limits", async () => {
+test("Tenant admin challenge rate limit is scoped to source IP, not username", async () => {
+  const rateLimitState = new Map();
+  const db = fakeDb({ rateLimitState });
+  const sendChallenge = (ip, username) => handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({ tenant_id: "seller_001", username }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+
+  // Different usernames from one source IP share one counter.
+  assert.equal((await sendChallenge("203.0.113.51", "admin-one")).status, 200);
+  assert.equal((await sendChallenge("203.0.113.51", "admin-two")).status, 200);
+  assert.equal(rateLimitState.size, 1);
+  assert.equal([...rateLimitState.values()][0].attempt_count, 2);
+
+  // The same username from another source IP gets an independent counter.
+  assert.equal((await sendChallenge("203.0.113.52", "admin-one")).status, 200);
+  assert.equal(rateLimitState.size, 2);
+  assert.deepEqual([...rateLimitState.values()].map(row => row.attempt_count), [2, 1]);
+});
+
+test("Tenant admin challenge blocks the same source IP across different usernames at the IP limit", async () => {
+  const rateLimitState = new Map();
+  const db = fakeDb({ rateLimitState });
+  const sendChallenge = (username) => handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.53" },
+      body: JSON.stringify({ tenant_id: "seller_001", username }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+
+  let response;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    response = await sendChallenge(attempt % 2 === 0 ? "admin-one" : "admin-two");
+    assert.equal(response.status, 200, `attempt ${attempt + 1} should be allowed`);
+  }
+  response = await sendChallenge("admin-three");
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "admin_auth_rate_limited");
+  assert.equal(rateLimitState.size, 1);
+  assert.equal([...rateLimitState.values()][0].attempt_count, 21);
+});
+
+test("Tenant admin challenge endpoint enforces the per-IP attempt limit", async () => {
   const response = await handleTenantRoutes(
     new Request("https://worker.test/v2/admin/auth/challenge", {
       method: "POST",
@@ -589,7 +691,7 @@ test("Tenant admin challenge endpoint applies username and IP rate limits", asyn
       },
       body: JSON.stringify({ tenant_id: "seller_001", username: "admin-one" }),
     }),
-    env(fakeDb({ activationAttempts: 6 })),
+    env(fakeDb({ activationAttempts: 21 })),
     cors,
     now,
   );

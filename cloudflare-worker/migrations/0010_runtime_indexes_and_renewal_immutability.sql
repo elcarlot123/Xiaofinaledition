@@ -38,3 +38,9 @@ BEFORE UPDATE ON voucher_renewals
 BEGIN
   SELECT RAISE(ABORT, 'voucher renewal receipt is immutable');
 END;
+
+CREATE TRIGGER IF NOT EXISTS trg_voucher_renewals_no_delete
+BEFORE DELETE ON voucher_renewals
+BEGIN
+  SELECT RAISE(ABORT, 'voucher renewal receipt is immutable');
+END;
