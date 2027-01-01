@@ -12,6 +12,7 @@ on:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
 
+# Isolated PR #59 follow-up branch is included in push triggers for pre-PR verification.
 permissions:
   contents: read
 
