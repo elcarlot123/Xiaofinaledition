@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.multiai.app.MultiAiApplication
 import com.multiai.app.XiaoApiProApp
+import com.multiai.core.designsystem.components.TapSparkleOverlay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -17,7 +18,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val appContainer = (application as MultiAiApplication).container
         setContent {
-            XiaoApiProApp(container = appContainer)
+            TapSparkleOverlay {
+                XiaoApiProApp(container = appContainer)
+            }
         }
     }
 }
