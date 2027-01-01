@@ -56,41 +56,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.collect
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.common.time.ServerClock
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.database.entity.ThreadEntity
 import com.multiai.core.designsystem.components.CapsuleComposer
-import com.multiai.feature.chat.attachments.ChatAttachment
-import com.multiai.feature.chat.attachments.ChatAttachmentControls
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
+import com.multiai.core.designsystem.components.rainbowShimmerBorder
 import com.multiai.core.designsystem.theme.ThemePresetLoader
-import com.multiai.core.security.storage.EncryptedSessionStore
 import com.multiai.core.network.model.TenantPublicModelDto
+import com.multiai.core.security.storage.EncryptedSessionStore
+import com.multiai.feature.chat.attachments.ChatAttachment
+import com.multiai.feature.chat.attachments.ChatAttachmentControls
 import com.multiai.feature.settings.ui.PeanutAdminTrigger
 import com.multiai.feature.voucher.ui.VoucherUtcWarningBanner
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -113,7 +109,7 @@ fun ChatScreen(
     onNewThread: () -> Unit,
     onDeleteThread: (String) -> Unit,
     onSendMessage: () -> Unit,
-    onSendMessageWithAttachments: (List<Map<String, Any>>) -> Unit,
+    onSendMessageWithAttachments: (List>) -> Unit,
     onCancelStream: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleCompactMode: () -> Unit,
@@ -245,6 +241,7 @@ fun ChatScreen(
                     }
 
                     // Local Room search
+                    val searchShape = RoundedCornerShape(14.dp)
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchChange,
@@ -257,11 +254,17 @@ fun ChatScreen(
                             )
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = searchShape,
                         textStyle = MaterialTheme.typography.bodySmall,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp)
+                            .rainbowShimmerBorder(
+                                shape = searchShape,
+                                width = 1.dp,
+                                alpha = 0.65f,
+                                smokeEnabled = false,
+                            )
                             .testTag("drawer_search_input"),
                     )
 
@@ -288,12 +291,13 @@ fun ChatScreen(
                         } else {
                             items(threads, key = { it.id }) { thread ->
                                 val isSelected = thread.id == activeThreadId
+                                val threadShape = RoundedCornerShape(12.dp)
                                 Surface(
                                     onClick = {
                                         onSelectThread(thread.id)
                                         scope.launch { drawerState.close() }
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = threadShape,
                                     color = if (isSelected) {
                                         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                                     } else {
@@ -301,6 +305,18 @@ fun ChatScreen(
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(
+                                            if (isSelected) {
+                                                Modifier.rainbowShimmerBorder(
+                                                    shape = threadShape,
+                                                    width = 1.dp,
+                                                    alpha = 0.7f,
+                                                    smokeEnabled = false,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .testTag("thread_item_${thread.id}"),
                                 ) {
                                     Row(
@@ -402,16 +418,23 @@ fun ChatScreen(
                     Spacer(Modifier.height(8.dp))
 
                     // Buyer voucher package picker shortcut
+                    val packageButtonShape = RoundedCornerShape(12.dp)
                     Surface(
                         onClick = {
                             scope.launch { drawerState.close() }
                             onOpenPackageCatalog()
                         },
-                        shape = RoundedCornerShape(12.dp),
+                        shape = packageButtonShape,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 8.dp)
+                            .rainbowShimmerBorder(
+                                shape = packageButtonShape,
+                                width = 1.dp,
+                                alpha = 0.65f,
+                                smokeEnabled = false,
+                            )
                             .testTag("drawer_package_catalog_button"),
                     ) {
                         Row(
@@ -607,7 +630,11 @@ fun ChatScreen(
                         },
                         onSend = {
                             if (pendingAttachments.isEmpty()) onSendMessage()
-                            else { onSendMessageWithAttachments(pendingAttachments.map { it.apiPart }); pendingAttachments = emptyList(); attachmentClearSignal++ }
+                            else {
+                                onSendMessageWithAttachments(pendingAttachments.map { it.apiPart })
+                                pendingAttachments = emptyList()
+                                attachmentClearSignal++
+                            }
                         },
                         onCancelStream = onCancelStream,
                     )
@@ -625,12 +652,19 @@ fun ChatScreen(
                     )
 
                     if (pinnedMessages.isNotEmpty()) {
+                        val pinnedShape = RoundedCornerShape(12.dp)
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = pinnedShape,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .rainbowShimmerBorder(
+                                    shape = pinnedShape,
+                                    width = 1.dp,
+                                    alpha = 0.65f,
+                                    smokeEnabled = false,
+                                ),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -691,7 +725,6 @@ fun ChatScreen(
             onDismiss = { showModelSheet = false },
         )
     }
-
 }
 
 @Composable
