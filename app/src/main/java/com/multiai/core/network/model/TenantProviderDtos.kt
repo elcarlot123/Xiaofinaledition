@@ -39,6 +39,7 @@ data class TenantProviderDto(
     @Json(name = "provider_id") val providerId: String,
     @Json(name = "provider_name") val providerName: String,
     @Json(name = "base_url") val baseUrl: String,
+    @Json(name = "adapter_type") val adapterType: String = "openai_compatible",
     val status: String,
 )
 
@@ -52,6 +53,7 @@ data class TenantProviderMutationRequest(
     @Json(name = "provider_name") val providerName: String,
     @Json(name = "base_url") val baseUrl: String,
     @Json(name = "api_token") val apiToken: String? = null,
+    @Json(name = "adapter_type") val adapterType: String = "openai_compatible",
     val metadata: Map<String, String> = emptyMap(),
 )
 
