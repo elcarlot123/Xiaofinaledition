@@ -110,8 +110,8 @@ def verify_renewal_batch_atomicity() -> None:
                     extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
                    SELECT 'tenant-a','extra','active','device-a',3000,
                           CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,1000
-                   FROM vouchers v
-                   WHERE v.tenant_id='tenant-a' AND v.id='active'
+                   FROM (SELECT 1) AS renewal_guard
+                   LEFT JOIN vouchers v ON v.tenant_id='tenant-a' AND v.id='active'
                      AND v.bound_device_hash='device-a' AND v.is_banned=0"""
             )
             conn.execute("COMMIT")
