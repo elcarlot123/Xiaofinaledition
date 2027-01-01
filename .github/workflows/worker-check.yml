@@ -7,11 +7,15 @@ on:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
   push:
-    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation", "reconcile/pr30-job6-security-qa"]
+    branches: ["main", "feature/admin-session-30-days", "feature/job2-multi-tenant-implementation", "reconcile/pr30-job6-security-qa", "fix/pr59-followup-contract-hardening"]
     paths:
       - "cloudflare-worker/**"
       - ".github/workflows/worker-check.yml"
 
+# Isolated PR #59 follow-up branch is included in push triggers for pre-PR verification.
+# The latest smoke-test alignment is included in this run.
+# Package JSON contract assertion updated for boolean serialization.
+# Seller-admin catalog keeps its integer contract; buyer catalog emits a JSON boolean.
 permissions:
   contents: read
 
