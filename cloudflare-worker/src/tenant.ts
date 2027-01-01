@@ -770,21 +770,6 @@ export async function handleTenantRoutes(
     if (!tenantId || tenantId.length > 128 || !ADMIN_USERNAME_PATTERN.test(username)) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
-    // Rate limit per source IP so a known username cannot lock out its owner.
-    const challengeIpKey = await hmacSha256Hex(
-      env.SESSION_SIGNING_SECRET,
-      `admin-v2-challenge:ip:${clientIp}`,
-    );
-    const challengeRate = await incrementRateLimitKey(env, challengeIpKey, now);
-    if ((challengeRate?.attempt_count ?? 0) > ADMIN_CHALLENGE_RATE_MAX_IP) {
-      const retryAt = (challengeRate?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS;
-      const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - now) / 1000));
-      return reply(
-        { error: "admin_auth_rate_limited", retry_after_seconds: retryAfterSeconds },
-        429,
-        { ...cors, "Retry-After": String(retryAfterSeconds) },
-      );
-    }
     await env.DB
       .prepare("DELETE FROM tenant_admin_challenges WHERE expires_at_utc_ms<=?1")
       .bind(now)
