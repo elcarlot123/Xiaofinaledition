@@ -102,7 +102,7 @@ class AdminGateVerifier(
         val cleanChallenge = challengeHex.trim()
         if (cleanChallenge.length != CHALLENGE_HEX_LENGTH || !HEX_REGEX.matches(cleanChallenge)) {
             return GateValidationResult.Denied(
-                "Invalid challenge format: expected 64-byte hex ($CHALLENGE_HEX_LENGTH hex chars).",
+                "Invalid challenge format: expected 32-byte challenge (64 hex characters).",
             )
         }
 
@@ -121,8 +121,8 @@ class AdminGateVerifier(
     }
 
     companion object {
-        const val CHALLENGE_BYTES = 64
-        const val CHALLENGE_HEX_LENGTH = 128
+        const val CHALLENGE_BYTES = 32
+        const val CHALLENGE_HEX_LENGTH = 64
         const val HMAC_SHA256_HEX_LENGTH = 64
         const val SHA256_BYTES = 32
         const val CHALLENGE_TTL_MS = 5L * 60L * 1000L
