@@ -89,7 +89,8 @@ test("Seller Admin can read packages in its own tenant", async () => {
   assert.equal(response.status,200);
   const body=await response.json();
   assert.equal(body.packages[0].id,"seller_001-pkg");
-  assert.equal(body.packages[0].is_active,1);
+  assert.equal(body.packages[0].is_active,true);
+  assert.equal(typeof body.packages[0].is_active,"boolean");
 });
 
 test("Buyer tenant is derived from session, not caller query parameters", async () => {
