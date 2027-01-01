@@ -3,7 +3,6 @@ package com.multiai.core.designsystem.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +73,9 @@ fun CapsuleComposer(
         else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
     }
 
+    val composerShape = RoundedCornerShape(28.dp)
+    val compactToggleShape = RoundedCornerShape(14.dp)
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -82,15 +84,16 @@ fun CapsuleComposer(
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = composerShape,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(28.dp),
+                .rainbowShimmerBorder(
+                    shape = composerShape,
+                    width = 1.25.dp,
+                    smokeEnabled = true,
+                    smokeIntensity = 0.24f,
                 ),
         ) {
             Column(modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)) {
@@ -145,7 +148,7 @@ fun CapsuleComposer(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onToggleCompactMode()
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = compactToggleShape,
                             color = if (compactMode) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                             } else {
@@ -153,6 +156,18 @@ fun CapsuleComposer(
                             },
                             modifier = Modifier
                                 .padding(start = 4.dp)
+                                .then(
+                                    if (compactMode) {
+                                        Modifier.rainbowShimmerBorder(
+                                            shape = compactToggleShape,
+                                            width = 1.dp,
+                                            alpha = 0.7f,
+                                            smokeEnabled = false,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .testTag("compact_mode_toggle"),
                         ) {
                             Row(
