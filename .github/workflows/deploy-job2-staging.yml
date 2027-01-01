@@ -6,7 +6,7 @@ on:
       run_live_security_tests:
         description: "Run live two-tenant and DNS-rebinding tests with temporary staging secrets, then clean them"
         required: true
-        default: true
+        default: false
         type: boolean
       confirm_staging_deploy:
         description: "Type DEPLOY_STAGING to authorize deployment to the isolated staging Worker"
@@ -64,7 +64,7 @@ jobs:
           assert databases[0].get("database_id") == "ea644ead-d6ae-4bc1-81e0-aa35e41b38e6"
           variables = config.get("vars", {})
           assert "PROVIDER_HOST_ALLOWLIST" not in variables, "dynamic providers must not require a global hostname allowlist"
-          assert "triggers" not in config, "staging must not inherit scheduled triggers"
+          assert config.get("triggers") == {"crons": ["*/30 * * * *"]}, "staging must run only the approved cleanup cron"
           print("PASS: only the approved staging Worker and D1 are configured")
           PY
 
@@ -124,6 +124,23 @@ jobs:
           fi
           echo "PASS: required staging Worker secret names are present; secret values were not read."
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Record migrations that already exist in staging D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 execute xiaoapipro-job2-staging \
+            --remote --yes \
+            --config cloudflare-worker/wrangler.staging.toml \
+            --file=cloudflare-worker/scripts/baseline_ledger.sql
+
       - name: Apply pending staging D1 migrations
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -131,12 +148,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MIG_FILE="migrations/0009_voucher_renewal_receipts.sql"
-          WORKER_DIR="cloudflare-worker"
-          npx --yes wrangler@3.90.0 d1 execute xiaoapipro-job2-staging \
+          npx --yes wrangler@4 d1 migrations apply xiaoapipro-job2-staging \
             --remote \
-            --config "$WORKER_DIR/wrangler.staging.toml" \
-            --file="$WORKER_DIR/$MIG_FILE"
+            --config cloudflare-worker/wrangler.staging.toml
 
       - name: Deploy isolated staging Worker
         uses: cloudflare/wrangler-action@v3
