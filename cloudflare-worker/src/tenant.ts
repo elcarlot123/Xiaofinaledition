@@ -42,6 +42,8 @@ const ADMIN_CHALLENGE_RATE_MAX_IP = 20;
 const ADMIN_VERIFY_RATE_MAX_CHALLENGE = 3;
 const ADMIN_VERIFY_RATE_MAX_IP = 10;
 const ADMIN_VERIFY_RATE_MAX_ADMIN = 10;
+const CHAT_RATE_MAX_VOUCHER = 60;
+const CHAT_RATE_MAX_TENANT = 600;
 
 const NONCE_PATTERN = /^[A-Za-z0-9_-]{12,128}$/;
 const DEVICE_HASH_PATTERN = /^[0-9a-f]{64}$/i;
@@ -295,6 +297,27 @@ async function clearRateLimitKeys(env: TenantEnv, keys: string[]): Promise<void>
     .run();
 }
 
+/** Counts one chat request against the voucher and tenant quota of the current window. */
+export async function reserveChatQuota(
+  env: Pick<TenantEnv, "DB" | "SESSION_SIGNING_SECRET">,
+  tenantId: string,
+  voucherId: string,
+  now: number,
+): Promise<{ limited: boolean; retryAfterSeconds: number }> {
+  const take = async (subject: string, maximum: number) => {
+    const key = await hmacSha256Hex(env.SESSION_SIGNING_SECRET, `chat:${subject}`);
+    const row = await incrementRateLimitKey(env as TenantEnv, key, now);
+    const limited = (row?.attempt_count ?? 0) > maximum;
+    const retryAt = (row?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS;
+    return { limited, retryAfterSeconds: limited ? Math.max(1, Math.ceil((retryAt - now) / 1000)) : 0 };
+  };
+  // The tenant counter only moves when the voucher is still within its own quota,
+  // so one buyer cannot use up the quota of the whole tenant.
+  const voucher = await take(`voucher:${tenantId}:${voucherId}`, CHAT_RATE_MAX_VOUCHER);
+  if (voucher.limited) return voucher;
+  return take(`tenant:${tenantId}`, CHAT_RATE_MAX_TENANT);
+}
+
 /**
  * Validate a tenant-admin supplied public provider URL.
  *
@@ -325,6 +348,11 @@ export function validateProviderBaseUrl(value: unknown, _legacyAllowlistRaw?: st
   } catch {
     return null;
   }
+}
+
+function validatedOrigin(value: unknown): string | null {
+  const url = validateProviderBaseUrl(value);
+  return url ? new URL(url).origin : null;
 }
 
 function validateMetadataJson(metadata: unknown): string | null {
@@ -648,6 +676,34 @@ export async function handleTenantRoutes(
     );
   }
 
+  const tenantStatus = path.match(/^\/v2\/platform\/tenants\/([^/]+)\/status$/);
+  if (tenantStatus && req.method === "POST") {
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
+    const parsed = await parseJsonLimited<{ status?: unknown }>(req);
+    const status = parsed.ok ? parsed.data.status : undefined;
+    if (status !== "active" && status !== "suspended") return reply({ error: "invalid_status" }, 400, cors);
+    const tenantId = tenantStatus[1];
+    const tenant = await env.DB
+      .prepare("SELECT tenant_id FROM tenants WHERE tenant_id=?1")
+      .bind(tenantId)
+      .first();
+    if (!tenant) return reply({ error: "tenant_not_found" }, 404, cors);
+    const statements = [
+      env.DB
+        .prepare("UPDATE tenants SET status=?1,updated_at_utc_ms=?2 WHERE tenant_id=?3")
+        .bind(status, now, tenantId),
+    ];
+    if (status === "suspended") {
+      statements.push(
+        env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1").bind(tenantId),
+        env.DB.prepare("UPDATE admin_sessions SET revoked=1 WHERE tenant_id=?1").bind(tenantId),
+      );
+    }
+    await env.DB.batch(statements);
+    await auditTenant(env, tenantId, "TENANT_STATUS_CHANGED", `Tenant status set to ${status}`, "platform_admin");
+    return reply({ tenant_id: tenantId, status }, 200, cors);
+  }
+
   const adminProvision = path.match(/^\/v2\/platform\/tenants\/([^/]+)\/admins$/);
   if (adminProvision && req.method === "POST") {
     if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
@@ -887,7 +943,7 @@ export async function handleTenantRoutes(
 
     const adminKey = await hmacSha256Hex(
       env.SESSION_SIGNING_SECRET,
-      `admin-v2-verify:admin:${row.tenant_id}:${row.admin_id}`,
+      `admin-v2-verify:admin:${row.tenant_id}:${row.admin_id}:${clientIp}`,
     );
     const adminLimit = await isRateLimitExceeded(env, adminKey, ADMIN_VERIFY_RATE_MAX_ADMIN, now);
     if (adminLimit.limited) {
@@ -928,7 +984,7 @@ export async function handleTenantRoutes(
         incrementRateLimitKey(env, adminKey, now),
       ]);
       await auditTenant(env, row.tenant_id, "ADMIN_VERIFY_FAIL", `HMAC mismatch for admin ${row.admin_id}`);
-      return reply({ error: "invalid_signature" }, 403, cors);
+      return reply({ error: "challenge_invalid" }, 403, cors);
     }
 
     if (
@@ -1110,9 +1166,9 @@ export async function handleTenantRoutes(
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
     const current = await env.DB
-      .prepare("SELECT provider_id,status,key_version FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
+      .prepare("SELECT provider_id,base_url,status,key_version FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
       .bind(tenantId, providerId)
-      .first<{ provider_id: string; status: string; key_version: number }>();
+      .first<{ provider_id: string; base_url: string; status: string; key_version: number }>();
     if (!current) return reply({ error: "provider_not_found" }, 404, cors);
 
     const parsed = await parseJsonLimited<{
@@ -1144,6 +1200,11 @@ export async function handleTenantRoutes(
     }
     const metadataJson = validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
+
+    // A stored token must never follow the provider to a different host.
+    if (!token && new URL(baseUrl).origin !== validatedOrigin(current.base_url)) {
+      return reply({ error: "api_token_required_for_new_base_url" }, 400, cors);
+    }
 
     // Preserve existing status and key_version rather than reactivating disabled providers.
     const keyVersion = Number.isInteger(current.key_version) && current.key_version >= 1 ? current.key_version : 1;
@@ -1633,6 +1694,25 @@ export async function handleTenantRoutes(
       `One-time device migration code issued for voucher ${voucherId}`,
     );
     return reply({ migration_code: migrationCode, expires_at_utc_ms: expiresAt, one_time: true }, 201, cors);
+  }
+
+  const voucherBan = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers\/([^/]+)\/ban$/);
+  if (voucherBan && req.method === "POST") {
+    const [, tenantId, voucherId] = voucherBan;
+    const ctx = await tenantAdmin(req, env, tenantId);
+    if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
+    if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
+    const voucher = await env.DB
+      .prepare("SELECT id FROM vouchers WHERE tenant_id=?1 AND id=?2")
+      .bind(tenantId, voucherId)
+      .first();
+    if (!voucher) return reply({ error: "voucher_not_found" }, 404, cors);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE vouchers SET is_banned=1 WHERE tenant_id=?1 AND id=?2").bind(tenantId, voucherId),
+      env.DB.prepare("UPDATE sessions SET revoked=1 WHERE tenant_id=?1 AND voucher_id=?2").bind(tenantId, voucherId),
+    ]);
+    await auditTenant(env, tenantId, "VOUCHER_BANNED", `Voucher ${voucherId} banned`);
+    return reply({ voucher_id: voucherId, banned: true }, 200, cors);
   }
 
   const vouchers = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/vouchers$/);
@@ -2291,6 +2371,15 @@ export async function handleTenantRoutes(
     }
     if (imageCount > 4 || textBytes > 1024 * 1024) {
       return reply({ error: "chat_payload_too_large" }, 413, cors);
+    }
+
+    const quota = await reserveChatQuota(env, buyer.tenantId, buyer.voucherId, now);
+    if (quota.limited) {
+      return reply(
+        { error: "chat_rate_limited", retry_after_seconds: quota.retryAfterSeconds },
+        429,
+        { ...cors, "Retry-After": String(quota.retryAfterSeconds) },
+      );
     }
 
     type CandidateModel = {
