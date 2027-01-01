@@ -13,6 +13,7 @@ on:
       - ".github/workflows/worker-check.yml"
 
 # Isolated PR #59 follow-up branch is included in push triggers for pre-PR verification.
+# The latest smoke-test alignment is included in this run.
 permissions:
   contents: read
 
