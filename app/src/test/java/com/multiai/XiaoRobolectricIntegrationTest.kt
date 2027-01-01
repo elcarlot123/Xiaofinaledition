@@ -114,9 +114,9 @@ class XiaoRobolectricIntegrationTest {
         assertFalse(malformed.isPasswordConfigured())
         assertTrue(malformed.verifyPassword(testPassword) is AdminGateVerifier.PasswordVerifyResult.Denied)
 
-        // Separate server X-Admin-Proof challenge helper still enforces 64B hex, expiry, and 64-hex HMAC tag.
+        // Separate server X-Admin-Proof challenge helper enforces 32-byte (64-hex) challenge, expiry, and 64-hex HMAC tag.
         val ch = verifier.generateLocalPreviewChallenge()
-        assertEquals(128, ch.challenge64ByteHex.length)
+        assertEquals(64, ch.challenge64ByteHex.length)
         assertTrue(verifier.validateChallengeAndTagFormat("abcd", "f".repeat(64), ch.expiresAtUtcMs) is AdminGateVerifier.GateValidationResult.Denied)
         assertTrue(
             verifier.validateChallengeAndTagFormat(ch.challenge64ByteHex, "f".repeat(64), ServerClock.nowUtcMs() - 1000L)
