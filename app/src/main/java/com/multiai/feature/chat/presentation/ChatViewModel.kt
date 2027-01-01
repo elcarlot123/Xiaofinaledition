@@ -745,7 +745,12 @@ class ChatViewModel(
                     it.copy(
                         isBusy = false,
                         discovered = result.models,
-                        message = "Ditemukan ${result.models.size} model; ${result.totalAvailable} tersedia di provider.",
+                        message = if (result.truncated) {
+                            "PERINGATAN: katalog terpotong, hanya ${result.models.size} model ditampilkan. " +
+                                "Model yang tidak muncul bisa ditambahkan manual lewat Upstream Model ID."
+                        } else {
+                            "Ditemukan ${result.models.size} model."
+                        },
                         error = false,
                     )
                 }
