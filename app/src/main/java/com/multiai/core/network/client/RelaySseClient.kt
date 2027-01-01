@@ -74,14 +74,15 @@ class RelaySseClient(
             val fallbackFromHeader = response.headers()["X-Xiao-Fallback-From"]
             if (!response.isSuccessful) {
                 val code = response.code()
-                val locked = code == 401 || code == 403
-                emit(
-                    StreamEvent.Failed(
-                        if (locked) "HTTP $code — tenant session tidak valid atau tidak berwenang."
-                        else "Tenant provider error HTTP $code.",
-                        isLockout = locked,
-                    ),
-                )
+                // 403 means the model is no longer allowed; only 401 ends the session.
+                val locked = code == 401
+                val message = when (code) {
+                    401 -> "HTTP 401 — tenant session tidak valid atau sudah berakhir."
+                    403 -> "Model ini tidak lagi tersedia. Pilih model lain."
+                    429 -> "Batas pemakaian tercapai. Coba lagi beberapa saat."
+                    else -> "Tenant provider error HTTP $code."
+                }
+                emit(StreamEvent.Failed(message, isLockout = locked))
                 return@flow
             }
             body = response.body()
@@ -130,8 +131,7 @@ class RelaySseClient(
             emit(StreamEvent.Completed(finalModel = activeModelHeader ?: lastModel))
         } catch (http: retrofit2.HttpException) {
             val code = http.code()
-            val locked = code == 401 || code == 403
-            emit(StreamEvent.Failed("Tenant HTTP $code.", isLockout = locked))
+            emit(StreamEvent.Failed("Tenant HTTP $code.", isLockout = code == 401))
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
             emit(StreamEvent.Failed(SecretRedactor.redact(t.message ?: "Tenant stream interrupted.")))

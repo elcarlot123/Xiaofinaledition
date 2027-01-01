@@ -53,8 +53,10 @@ data class TenantProviderMutationRequest(
     @Json(name = "provider_name") val providerName: String,
     @Json(name = "base_url") val baseUrl: String,
     @Json(name = "api_token") val apiToken: String? = null,
-    @Json(name = "adapter_type") val adapterType: String = "openai_compatible",
-    val metadata: Map<String, String> = emptyMap(),
+    // Null fields are omitted from the JSON, so the Worker keeps the stored value.
+    @Json(name = "adapter_type") val adapterType: String? = null,
+    val status: String? = null,
+    val metadata: Map<String, String>? = null,
 )
 
 @JsonClass(generateAdapter = true)

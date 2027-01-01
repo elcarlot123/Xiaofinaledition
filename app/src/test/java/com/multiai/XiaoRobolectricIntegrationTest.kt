@@ -519,6 +519,11 @@ class XiaoRobolectricIntegrationTest {
                 adminProofToken: String,
             ) = error("unused")
 
+            override suspend fun deleteTenantModel(
+                endpointUrl: String,
+                adminProofToken: String,
+            ) = error("unused")
+
             override suspend fun testTenantProvider(
                 endpointUrl: String,
                 adminProofToken: String,

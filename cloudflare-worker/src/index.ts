@@ -9,6 +9,7 @@ import {
   timingSafeEqualHex,
 } from "./crypto";
 import { handleTenantRoutes, validateProviderBaseUrl, reserveChatQuota } from "./tenant";
+import { openProviderStream } from "./providers/relay";
 
 export interface Env {
   DB: D1Database;
@@ -28,7 +29,6 @@ const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const ADMIN_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const VOUCHER_RECOVERY_TTL_MS = 15 * 60 * 1000;
 const ACTIVATION_RATE_WINDOW_MS = 15 * 60 * 1000;
-const UPSTREAM_HEADER_TIMEOUT_MS = 30_000;
 
 const DEFAULT_MAX_JSON_BYTES = 1024 * 1024;
 const CHAT_MAX_JSON_BYTES = 9 * 1024 * 1024;
@@ -402,6 +402,7 @@ async function callUpstreamStream(
   messages: Array<{ role: string; content: string | Array<Record<string, unknown>> }>,
   maxTokens: number,
   env: Env,
+  adapterType: string | undefined,
 ): Promise<{ ok: boolean; status: number; body: ReadableStream | null; provider: "openai" }> {
   const baseUrl = validateProviderBaseUrl(env.ZEPHROUTER_BASE_URL);
   const apiKey = (env.ZEPHROUTER_API_KEY ?? "").trim();
@@ -409,48 +410,15 @@ async function callUpstreamStream(
   if (!baseUrl || !apiKey || !targetModel) {
     return { ok: false, status: 503, body: null, provider: "openai" };
   }
-
-  // Timeout applies only until response headers arrive so long SSE streams are not truncated.
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_HEADER_TIMEOUT_MS);
-  let res: Response;
-  try {
-    res = await fetch(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      redirect: "manual",
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model: targetModel,
-        stream: true,
-        max_tokens: maxTokens,
-        messages: messages.map((m) => ({
-          role: m.role === "assistant" ? "assistant" : m.role === "system" ? "system" : "user",
-          // Preserve OpenAI-compatible multimodal content parts (text/image_url) verbatim.
-          content: m.content,
-        })),
-      }),
-    });
-  } catch {
-    return { ok: false, status: 502, body: null, provider: "openai" };
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  if (res.status >= 300 && res.status < 400) {
-    try { await res.body?.cancel(); } catch { /* ignore */ }
-    return { ok: false, status: 502, body: null, provider: "openai" };
-  }
-
-  if (!res.ok) {
-    try { await res.body?.cancel(); } catch { /* ignore */ }
-    return { ok: false, status: res.status, body: null, provider: "openai" };
-  }
-
-  return { ok: true, status: res.status, body: res.body, provider: "openai" };
+  // Every adapter emits OpenAI-style chunks, so the legacy reframing below is unchanged.
+  const result = await openProviderStream(
+    adapterType,
+    { baseUrl, apiKey, upstreamModel: targetModel, messages, maxTokens },
+    targetModel,
+  );
+  return result.ok
+    ? { ok: true, status: 200, body: result.stream, provider: "openai" }
+    : { ok: false, status: result.status, body: null, provider: "openai" };
 }
 
 export default {
@@ -1269,9 +1237,10 @@ export default {
       }
 
       let relayEnv: Env = env;
+      let legacyAdapterType: string | undefined;
       const legacyProvider = await env.DB
         .prepare(
-          "SELECT provider_id,base_url,token_ciphertext,token_nonce,token_tag,key_version FROM tenant_providers WHERE tenant_id = 'seller_001' AND provider_id = 'provider_legacy_zephrouter' AND status = 'active'",
+          "SELECT provider_id,base_url,token_ciphertext,token_nonce,token_tag,key_version,adapter_type FROM tenant_providers WHERE tenant_id = 'seller_001' AND provider_id = 'provider_legacy_zephrouter' AND status = 'active'",
         )
         .first<{
           provider_id: string;
@@ -1280,6 +1249,7 @@ export default {
           token_nonce: string;
           token_tag: string;
           key_version: number;
+          adapter_type?: string;
         }>();
       if (legacyProvider) {
         if (!env.PROVIDER_ENCRYPTION_ROOT) {
@@ -1297,6 +1267,7 @@ export default {
             legacyProvider.provider_id,
             legacyProvider.key_version,
           );
+          legacyAdapterType = legacyProvider.adapter_type;
           relayEnv = { ...env, ZEPHROUTER_API_KEY: token, ZEPHROUTER_BASE_URL: legacyProvider.base_url };
         } catch {
           return json({ error: "provider_decryption_failed" }, 503, cors);
@@ -1329,7 +1300,7 @@ export default {
 
       const activeModel = requestedModel;
       const fallbackFrom: string | null = null;
-      const upstream = await callUpstreamStream(requestedModel, validatedMessages, maxTokens, relayEnv);
+      const upstream = await callUpstreamStream(requestedModel, validatedMessages, maxTokens, relayEnv, legacyAdapterType);
 
       if (!upstream.ok || !upstream.body) {
         return json(
@@ -1355,6 +1326,11 @@ export default {
             if (!raw || raw === "[DONE]") return;
             try {
               const parsedLine = JSON.parse(raw);
+              if (parsedLine?.error) {
+                const failure = { delta: "", error: "Aliran provider terputus.", done: false };
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify(failure)}\n\n`));
+                return;
+              }
               const delta = provider === "openai"
                 ? (parsedLine?.choices?.[0]?.delta?.content ?? "")
                 : (parsedLine?.candidates?.[0]?.content?.parts?.[0]?.text ?? "");

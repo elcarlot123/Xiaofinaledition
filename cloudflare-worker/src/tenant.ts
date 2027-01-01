@@ -10,6 +10,9 @@ import {
   randomHex,
   timingSafeEqualHex,
 } from "./crypto";
+import { adapterFor, isAdapterType } from "./providers/registry";
+import { openProviderStream, relayFailure, type RelayResult } from "./providers/relay";
+import type { ChatMessage } from "./providers/types";
 
 export interface TenantEnv {
   DB: D1Database;
@@ -30,7 +33,6 @@ const VOUCHER_RECOVERY_TTL_MS = 15 * 60 * 1000;
 const LEGACY_TENANT = "seller_001";
 const ACTIVATION_RATE_WINDOW_MS = 15 * 60 * 1000;
 
-const UPSTREAM_HEADER_TIMEOUT_MS = 30_000;
 const DISCOVERY_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_JSON_BYTES = 1_048_576;
 const CHAT_MAX_JSON_BYTES = 9 * 1024 * 1024;
@@ -1144,7 +1146,7 @@ export async function handleTenantRoutes(
     const metadataJson = validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
     const adapterType = parsed.data.adapter_type === undefined ? "openai_compatible" : parsed.data.adapter_type;
-    if (adapterType !== "openai_compatible" && adapterType !== "gemini_native" && adapterType !== "claude_native") return reply({ error: "invalid_provider_adapter" }, 400, cors);
+    if (!isAdapterType(adapterType)) return reply({ error: "invalid_provider_adapter" }, 400, cors);
 
     const providerId = crypto.randomUUID();
     const sealed = await encryptTenantSecret(token, env.PROVIDER_ENCRYPTION_ROOT, tenantId, providerId, 1);
@@ -1169,9 +1171,9 @@ export async function handleTenantRoutes(
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
     const current = await env.DB
-      .prepare("SELECT provider_id,base_url,status,key_version,adapter_type FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
+      .prepare("SELECT provider_id,base_url,status,key_version,adapter_type,metadata_json FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
       .bind(tenantId, providerId)
-      .first<{ provider_id: string; base_url: string; status: string; key_version: number; adapter_type: string }>();
+      .first<{ provider_id: string; base_url: string; status: string; key_version: number; adapter_type: string; metadata_json: string }>();
     if (!current) return reply({ error: "provider_not_found" }, 404, cors);
 
     const parsed = await parseJsonLimited<{
@@ -1203,15 +1205,17 @@ export async function handleTenantRoutes(
     ) {
       return reply({ error: "invalid_provider_config" }, 400, cors);
     }
-    const metadataJson = validateMetadataJson(parsed.data.metadata);
+    const metadataJson = parsed.data.metadata === undefined
+      ? (current.metadata_json ?? "{}")
+      : validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
     const adapterType = parsed.data.adapter_type === undefined
-      ? (current.adapter_type === "gemini_native" || current.adapter_type === "claude_native" ? current.adapter_type : "openai_compatible")
+      ? (isAdapterType(current.adapter_type) ? current.adapter_type : "openai_compatible")
       : parsed.data.adapter_type;
     const status = parsed.data.status === undefined
       ? (current.status === "disabled" ? "disabled" : "active")
       : parsed.data.status;
-    if ((adapterType !== "openai_compatible" && adapterType !== "gemini_native" && adapterType !== "claude_native") || (status !== "active" && status !== "disabled")) return reply({ error: "invalid_provider_config" }, 400, cors);
+    if (!isAdapterType(adapterType) || (status !== "active" && status !== "disabled")) return reply({ error: "invalid_provider_config" }, 400, cors);
 
     // A stored token must never follow the provider to a different host.
     if (!token && new URL(baseUrl).origin !== validatedOrigin(current.base_url)) {
@@ -1261,11 +1265,16 @@ export async function handleTenantRoutes(
     const ctx = await tenantAdmin(req, env, tenantId);
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (ctx.role !== "owner" && ctx.role !== "admin") return reply({ error: "forbidden" }, 403, cors);
-    const results = await env.DB.batch([
-      env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId, providerId),
-      env.DB.prepare("DELETE FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId, providerId),
-    ]);
-    const deleted = (results[1]?.meta.changes ?? 0) === 1;
+    const used = await env.DB
+      .prepare("SELECT 1 FROM tenant_models WHERE tenant_id=?1 AND provider_id=?2 LIMIT 1")
+      .bind(tenantId, providerId)
+      .first();
+    if (used) return reply({ error: "provider_in_use" }, 409, cors);
+    const result = await env.DB
+      .prepare("DELETE FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
+      .bind(tenantId, providerId)
+      .run();
+    const deleted = (result.meta.changes ?? 0) === 1;
     if (deleted) {
       await auditTenant(env, tenantId, "PROVIDER_DELETED", `Provider ${providerId} deleted`);
     }
@@ -1282,9 +1291,9 @@ export async function handleTenantRoutes(
       return reply({ error: "provider_encryption_key_missing" }, 503, cors);
     }
     const p = await env.DB
-      .prepare("SELECT base_url,token_ciphertext,token_nonce,token_tag,key_version FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
+      .prepare("SELECT base_url,token_ciphertext,token_nonce,token_tag,key_version,adapter_type FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
       .bind(tenantId, providerId)
-      .first<{ base_url: string; token_ciphertext: string; token_nonce: string; token_tag: string; key_version: number }>();
+      .first<{ base_url: string; token_ciphertext: string; token_nonce: string; token_tag: string; key_version: number; adapter_type?: string }>();
     if (!p) return reply({ error: "provider_not_found" }, 404, cors);
     const safeBaseUrl = validateProviderBaseUrl(p.base_url);
     if (!safeBaseUrl) return reply({ error: "provider_url_rejected" }, 503, cors);
@@ -1301,9 +1310,10 @@ export async function handleTenantRoutes(
       return reply({ error: "provider_credential_unavailable" }, 503, cors);
     }
     try {
-      const response = await fetch(`${safeBaseUrl}/models`, {
+      const request = adapterFor(p.adapter_type).modelsRequest(safeBaseUrl, token);
+      const response = await fetch(request.url, {
         method: "GET",
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        headers: request.headers,
         redirect: "manual",
         signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
       });
@@ -1327,9 +1337,9 @@ export async function handleTenantRoutes(
       return reply({ error: "provider_encryption_key_missing" }, 503, cors);
     }
     const provider = await env.DB
-      .prepare("SELECT base_url,token_ciphertext,token_nonce,token_tag,key_version FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
+      .prepare("SELECT base_url,token_ciphertext,token_nonce,token_tag,key_version,adapter_type FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2 AND status='active'")
       .bind(tenantId, providerId)
-      .first<{ base_url: string; token_ciphertext: string; token_nonce: string; token_tag: string; key_version: number }>();
+      .first<{ base_url: string; token_ciphertext: string; token_nonce: string; token_tag: string; key_version: number; adapter_type?: string }>();
     if (!provider) return reply({ error: "provider_not_found" }, 404, cors);
     const safeBaseUrl = validateProviderBaseUrl(provider.base_url);
     if (!safeBaseUrl) return reply({ error: "provider_url_rejected" }, 503, cors);
@@ -1346,9 +1356,11 @@ export async function handleTenantRoutes(
       return reply({ error: "provider_credential_unavailable" }, 503, cors);
     }
     try {
-      const response = await fetch(`${safeBaseUrl}/models`, {
+      const adapter = adapterFor(provider.adapter_type);
+      const request = adapter.modelsRequest(safeBaseUrl, token);
+      const response = await fetch(request.url, {
         method: "GET",
-        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        headers: request.headers,
         redirect: "manual",
         signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
       });
@@ -1361,38 +1373,15 @@ export async function handleTenantRoutes(
         return reply({ error: "provider_model_discovery_failed", provider_status: response.status }, 502, cors);
       }
       const payload = await readJsonResponseLimited(response);
-      if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-        return reply({ error: "provider_model_catalog_invalid" }, 502, cors);
-      }
-      const record = payload as Record<string, unknown>;
-      const rawModels = Array.isArray(record.data) ? record.data : Array.isArray(record.models) ? record.models : null;
-      if (!rawModels) return reply({ error: "provider_model_catalog_invalid" }, 502, cors);
-      const unique = new Map<string, { upstream_model_id: string; display_name: string }>();
-      let inspected = 0;
-      for (const item of rawModels) {
-        if (inspected >= 100) break;
-        inspected += 1;
-        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
-        const model = item as Record<string, unknown>;
-        const modelId = typeof model.id === "string" ? model.id.trim() : "";
-        if (!/^[\x21-\x7e]{1,160}$/.test(modelId) || unique.has(modelId)) continue;
-        const displayCandidate =
-          typeof model.name === "string"
-            ? model.name
-            : typeof model.display_name === "string"
-              ? model.display_name
-              : modelId;
-        const displayName = displayCandidate.trim().slice(0, 80) || modelId;
-        unique.set(modelId, { upstream_model_id: modelId, display_name: displayName });
-        if (unique.size >= 100) break;
-      }
-      if (unique.size === 0) return reply({ error: "provider_model_catalog_empty" }, 502, cors);
+      const catalog = adapter.parseModels(payload);
+      if (!catalog) return reply({ error: "provider_model_catalog_invalid" }, 502, cors);
+      if (catalog.models.length === 0) return reply({ error: "provider_model_catalog_empty" }, 502, cors);
       return reply(
         {
           provider_id: providerId,
-          models: [...unique.values()],
-          total_available: rawModels.length,
-          truncated: rawModels.length > inspected,
+          models: catalog.models,
+          total_available: catalog.totalAvailable,
+          truncated: catalog.truncated,
         },
         200,
         cors,
@@ -1507,14 +1496,20 @@ export async function handleTenantRoutes(
       }
     }
 
+    // Upsert only: mappings that are not in this request stay untouched. Removal
+    // is explicit through DELETE .../models/{public_model_id}.
     const statements: D1PreparedStatement[] = [
-      env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1").bind(tenantId),
+      env.DB
+        .prepare(
+          "UPDATE tenant_models SET is_default=CASE WHEN ?2=1 THEN 0 ELSE is_default END, is_fallback=CASE WHEN ?3=1 THEN 0 ELSE is_fallback END, updated_at_utc_ms=?4 WHERE tenant_id=?1 AND ((?2=1 AND is_default=1) OR (?3=1 AND is_fallback=1))",
+        )
+        .bind(tenantId, defaults, fallbacks, now),
     ];
     for (const m of normalized) {
       statements.push(
         env.DB
           .prepare(
-            "INSERT INTO tenant_models (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+            "INSERT INTO tenant_models (tenant_id,public_model_id,provider_id,upstream_model_id,display_name,is_default,is_fallback,is_active,sort_order,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10) ON CONFLICT(tenant_id,public_model_id) DO UPDATE SET provider_id=excluded.provider_id,upstream_model_id=excluded.upstream_model_id,display_name=excluded.display_name,is_default=excluded.is_default,is_fallback=excluded.is_fallback,is_active=excluded.is_active,sort_order=excluded.sort_order,updated_at_utc_ms=excluded.updated_at_utc_ms",
           )
           .bind(
             tenantId,
@@ -1545,6 +1540,22 @@ export async function handleTenantRoutes(
       200,
       cors,
     );
+  }
+
+  const modelItem = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/models\/([^/]+)$/);
+  if (modelItem && req.method === "DELETE") {
+    const [, tenantId, publicModelId] = modelItem;
+    const ctx = await tenantAdmin(req, env, tenantId);
+    if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
+    if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
+    if (!PUBLIC_MODEL_ID_PATTERN.test(publicModelId)) return reply({ error: "invalid_model" }, 400, cors);
+    const result = await env.DB
+      .prepare("DELETE FROM tenant_models WHERE tenant_id=?1 AND public_model_id=?2")
+      .bind(tenantId, publicModelId)
+      .run();
+    const deleted = (result.meta.changes ?? 0) === 1;
+    if (deleted) await auditTenant(env, tenantId, "MODEL_DELETED", `Model ${publicModelId} deleted`);
+    return reply({ deleted }, deleted ? 200 : 404, cors);
   }
 
   const packages = path.match(/^\/v2\/admin\/tenants\/([^/]+)\/packages$/);
@@ -2334,7 +2345,7 @@ export async function handleTenantRoutes(
     let imageCount = 0;
     let textBytes = 0;
     const textEncoder = new TextEncoder();
-    const validatedMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
+    const validatedMessages: ChatMessage[] = [];
     for (const rawMessage of b.messages) {
       if (!rawMessage || typeof rawMessage !== "object" || Array.isArray(rawMessage)) {
         return reply({ error: "invalid_message_role" }, 400, cors);
@@ -2400,22 +2411,34 @@ export async function handleTenantRoutes(
       token_nonce: string;
       token_tag: string;
       key_version: number;
+      adapter_type?: string;
     };
 
-    const modelSql = `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+    const modelSql = `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version,p.adapter_type
        FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
        WHERE m.tenant_id=?1 AND m.public_model_id=?2 AND m.is_active=1 AND p.status='active'`;
     const model = requestedModelId
       ? await env.DB.prepare(modelSql).bind(buyer.tenantId, requestedModelId).first<CandidateModel>()
       : await env.DB
           .prepare(
-            `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
+            `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version,p.adapter_type
              FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
              WHERE m.tenant_id=?1 AND m.is_default=1 AND m.is_active=1 AND p.status='active' LIMIT 1`,
           )
           .bind(buyer.tenantId)
           .first<CandidateModel>();
-    if (!model) {
+    const findFallback = (excludedId: string) =>
+      env.DB
+        .prepare(
+          `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version,p.adapter_type
+           FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
+           WHERE m.tenant_id=?1 AND m.is_fallback=1 AND m.is_active=1 AND p.status='active' AND m.public_model_id<>?2 LIMIT 1`,
+        )
+        .bind(buyer.tenantId, excludedId)
+        .first<CandidateModel>();
+    // A buyer who names no model still gets an answer when the default provider is disabled.
+    const selected = model ?? (requestedModelId ? null : await findFallback(""));
+    if (!selected) {
       return reply(
         { error: requestedModelId ? "model_not_allowed" : "default_model_not_configured" },
         requestedModelId ? 403 : 409,
@@ -2427,14 +2450,12 @@ export async function handleTenantRoutes(
       1,
       Math.min(typeof b.max_tokens === "number" && Number.isInteger(b.max_tokens) ? b.max_tokens : 2048, 4096),
     );
-    const providerRequest = async (
-      candidate: CandidateModel,
-    ): Promise<{ response: Response | null; networkError: boolean; redirectBlocked: boolean }> => {
+    const providerRequest = async (candidate: CandidateModel): Promise<RelayResult> => {
       const base = validateProviderBaseUrl(candidate.base_url);
-      if (!base) return { response: null, networkError: false, redirectBlocked: false };
-      let token: string;
+      if (!base) return relayFailure(502, true);
+      let apiKey: string;
       try {
-        token = await decryptTenantSecret(
+        apiKey = await decryptTenantSecret(
           {
             ciphertext: candidate.token_ciphertext,
             nonce: candidate.token_nonce,
@@ -2446,70 +2467,35 @@ export async function handleTenantRoutes(
           candidate.key_version,
         );
       } catch {
-        return { response: null, networkError: false, redirectBlocked: false };
+        return relayFailure(502, true);
       }
-      // Abort timeout applies only while awaiting response headers so long SSE streams are not truncated.
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_HEADER_TIMEOUT_MS);
-      try {
-        const response = await fetch(`${base}/chat/completions`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-          body: JSON.stringify({
-            model: candidate.upstream_model_id,
-            messages: validatedMessages,
-            stream: true,
-            max_tokens: maxTokens,
-          }),
-          redirect: "manual",
-          signal: controller.signal,
-        });
-        if (response.status >= 300 && response.status < 400) {
-          try { await response.body?.cancel(); } catch { /* ignore */ }
-          return { response: null, networkError: false, redirectBlocked: true };
-        }
-        return { response, networkError: false, redirectBlocked: false };
-      } catch {
-        return { response: null, networkError: true, redirectBlocked: false };
-      } finally {
-        clearTimeout(timeoutId);
-      }
+      return openProviderStream(
+        candidate.adapter_type,
+        { baseUrl: base, apiKey, upstreamModel: candidate.upstream_model_id, messages: validatedMessages, maxTokens },
+        candidate.public_model_id,
+      );
     };
 
-    const primary = await providerRequest(model);
-    const primaryResponse = primary.response;
-    const retryable =
-      primary.networkError || (!!primaryResponse && (primaryResponse.status === 429 || primaryResponse.status >= 500));
-    let activeResponse = primaryResponse;
-    let activeModelId = model.public_model_id;
+    let result = await providerRequest(selected);
+    let activeModelId = selected.public_model_id;
     let fallbackFrom: string | null = null;
-    let failureStatus = primaryResponse?.status ?? 502;
-    if (retryable) {
-      const fallback = await env.DB
-        .prepare(
-          `SELECT m.public_model_id,m.upstream_model_id,m.is_default,m.is_fallback,p.provider_id,p.base_url,p.token_ciphertext,p.token_nonce,p.token_tag,p.key_version
-           FROM tenant_models m JOIN tenant_providers p ON p.tenant_id=m.tenant_id AND p.provider_id=m.provider_id
-           WHERE m.tenant_id=?1 AND m.is_fallback=1 AND m.is_active=1 AND p.status='active' AND m.public_model_id<>?2 LIMIT 1`,
-        )
-        .bind(buyer.tenantId, model.public_model_id)
-        .first<CandidateModel>();
+    if (!result.ok && result.retryable) {
+      const fallback = await findFallback(selected.public_model_id);
       if (fallback) {
         const fallbackResult = await providerRequest(fallback);
-        if (fallbackResult.response?.ok && fallbackResult.response.body) {
-          try { await primaryResponse?.body?.cancel(); } catch { /* ignore */ }
-          activeResponse = fallbackResult.response;
+        if (fallbackResult.ok) {
           activeModelId = fallback.public_model_id;
-          fallbackFrom = model.public_model_id;
-        } else if (fallbackResult.response) {
-          failureStatus = fallbackResult.response.status;
-          try { await fallbackResult.response.body?.cancel(); } catch { /* ignore */ }
+          fallbackFrom = selected.public_model_id;
         }
+        result = fallbackResult.ok ? fallbackResult : { ...result, status: fallbackResult.status };
       }
     }
-    if (!activeResponse?.ok || !activeResponse.body) {
-      try { await activeResponse?.body?.cancel(); } catch { /* ignore */ }
+    if (!result.ok) {
       return reply(
-        { error: retryable ? "provider_unavailable" : primary.redirectBlocked ? "provider_redirect_blocked" : "provider_error", status: failureStatus },
+        {
+          error: result.retryable ? "provider_unavailable" : result.redirectBlocked ? "provider_redirect_blocked" : "provider_error",
+          status: result.status,
+        },
         502,
         cors,
       );
@@ -2522,7 +2508,7 @@ export async function handleTenantRoutes(
       "X-Xiao-Active-Model": activeModelId,
     };
     if (fallbackFrom) responseHeaders["X-Xiao-Fallback-From"] = fallbackFrom;
-    return new Response(activeResponse.body, { status: 200, headers: responseHeaders });
+    return new Response(result.stream, { status: 200, headers: responseHeaders });
   }
 
   return null;

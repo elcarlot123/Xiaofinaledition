@@ -66,3 +66,9 @@ jobs:
 
       - name: Run legacy voucher migration contract tests
         run: npx tsx --test cloudflare-worker/test/legacy_migration_contract.test.mjs
+
+      - name: Run native adapter and stream normalization tests
+        run: npx tsx --test cloudflare-worker/test/provider_adapters.test.mjs
+
+      - name: Run multi-provider route, fallback, security and tenant isolation tests
+        run: npx tsx --test cloudflare-worker/test/multi_provider_routes.test.mjs
