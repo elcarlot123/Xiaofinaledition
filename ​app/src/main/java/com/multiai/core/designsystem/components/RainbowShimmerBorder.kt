@@ -16,11 +16,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -114,27 +116,20 @@ fun Modifier.rainbowShimmerBorder(
     baseModifier.drawBehind {
         val outline = shape.createOutline(size, layoutDirection, this)
         val path = when (outline) {
-            is Outline.Rounded -> androidx.compose.ui.graphics.Path().apply {
-                addRoundRect(outline.roundRect)
-            }
-            is Outline.Rectangle -> androidx.compose.ui.graphics.Path().apply {
-                addRect(outline.rect)
-            }
+            is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+            is Outline.Rectangle -> Path().apply { addRect(outline.rect) }
             is Outline.Generic -> outline.path
         }
 
-        val measure = PathMeasure()
-        measure.setPath(path, false)
+        val measure = PathMeasure().apply { setPath(path, false) }
         val totalLength = measure.length.coerceAtLeast(1f)
         val center = Offset(size.width / 2f, size.height / 2f)
 
         for (i in 0 until safePuffs) {
-            // Fase acak deterministik per titik semburan agar tidak seragam
             val seedA = ((i * 73 + 19) % 97) / 97f
             val seedB = ((i * 137 + 41) % 101) / 101f
             val life = (clock * (1.25f + seedA * 0.85f) + seedB) % 1f
 
-            // Muncul-hilang halus (fade-in cepat, fade-out panjang)
             val envelope = when {
                 life < 0.2f -> life / 0.2f
                 else -> (1f - ((life - 0.2f) / 0.8f)).coerceAtLeast(0f)
@@ -146,8 +141,7 @@ fun Modifier.rainbowShimmerBorder(
             val pos = measure.getPosition(anchorDist)
             if (pos == Offset.Unspecified) continue
 
-            // Arah semburan keluar menjauhi pusat + sedikit goyangan acak
-            val radialAngle = kotlin.math.atan2(pos.y - center.y, pos.x - center.x)
+            val radialAngle = atan2(pos.y - center.y, pos.x - center.x)
             val driftAngle = radialAngle + sin((life * 2f * PI + i).toDouble()).toFloat() * 0.45f
             val travelPx = (4.dp.toPx() + seedB * 14.dp.toPx()) * life
 
