@@ -5,7 +5,7 @@ import { handleTenantRoutes } from "../src/tenant.ts";
 
 const tenantId = "seller_001";
 const adminProof = "a".repeat(64);
-const buyerToken = "buyer-session-token";
+const buyerToken = "b".repeat(64);
 const deviceHash = "b".repeat(64);
 const root = "c".repeat(64);
 const signing = "d".repeat(64);
@@ -92,6 +92,9 @@ async function makeEnv({
               return null;
             },
             async all() {
+              if (sql.includes("FROM tenant_providers WHERE tenant_id=?1 AND provider_id IN")) {
+                return { results: args.slice(1).map(provider_id => ({ provider_id, status: "active" })) };
+              }
               if (sql.includes("FROM tenant_models")) {
                 return { results: modelRows.length ? modelRows : [
                   { public_model_id: "primary-model", display_name: "Primary", is_default: 1, is_fallback: 0, sort_order: 0 },
