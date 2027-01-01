@@ -23,6 +23,7 @@ async function makeHarness({ adminTenant = tenantId, providerBaseUrl = "https://
     token_nonce: envelope.nonce,
     token_tag: envelope.tag,
     key_version: 1,
+    adapter_type: "openai_compatible",
     status: "active",
   };
   const statements = [];
@@ -197,6 +198,7 @@ test("provider edit can update metadata and Base URL without resending the exist
       provider_id: providerId,
       provider_name: "Renamed Vendor",
       base_url: "https://gateway.vendor.net/v1/renamed",
+      adapter_type: "openai_compatible",
       status: "active",
     },
     token_stored: true,

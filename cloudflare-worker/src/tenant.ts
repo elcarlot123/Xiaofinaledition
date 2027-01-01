@@ -1106,7 +1106,7 @@ export async function handleTenantRoutes(
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (req.method === "GET") {
       const rows = await env.DB
-        .prepare("SELECT provider_id,provider_name,base_url,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms FROM tenant_providers WHERE tenant_id=?1 ORDER BY created_at_utc_ms")
+        .prepare("SELECT provider_id,provider_name,base_url,adapter_type,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms FROM tenant_providers WHERE tenant_id=?1 ORDER BY created_at_utc_ms")
         .bind(tenantId)
         .all();
       return reply({ providers: rows.results ?? [] }, 200, cors);
@@ -1120,6 +1120,7 @@ export async function handleTenantRoutes(
       base_url?: unknown;
       api_token?: unknown;
       metadata?: unknown;
+      adapter_type?: unknown;
     }>(req);
     if (!parsed.ok) {
       return reply(
@@ -1142,18 +1143,20 @@ export async function handleTenantRoutes(
     }
     const metadataJson = validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
+    const adapterType = parsed.data.adapter_type === undefined ? "openai_compatible" : parsed.data.adapter_type;
+    if (adapterType !== "openai_compatible" && adapterType !== "gemini_native" && adapterType !== "claude_native") return reply({ error: "invalid_provider_adapter" }, 400, cors);
 
     const providerId = crypto.randomUUID();
     const sealed = await encryptTenantSecret(token, env.PROVIDER_ENCRYPTION_ROOT, tenantId, providerId, 1);
     await env.DB
       .prepare(
-        "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,'active',?9,?9)",
+        "INSERT INTO tenant_providers (provider_id,tenant_id,provider_name,base_url,token_ciphertext,token_nonce,token_tag,key_version,metadata_json,status,created_at_utc_ms,updated_at_utc_ms,adapter_type) VALUES (?1,?2,?3,?4,?5,?6,?7,1,?8,'active',?9,?9,?10)",
       )
-      .bind(providerId, tenantId, name, baseUrl, sealed.ciphertext, sealed.nonce, sealed.tag, metadataJson, now)
+      .bind(providerId, tenantId, name, baseUrl, sealed.ciphertext, sealed.nonce, sealed.tag, metadataJson, now, adapterType)
       .run();
     await auditTenant(env, tenantId, "PROVIDER_CREATED", `Provider ${name} created`);
     return reply(
-      { provider: { provider_id: providerId, provider_name: name, base_url: baseUrl, status: "active" }, token_stored: true },
+      { provider: { provider_id: providerId, provider_name: name, base_url: baseUrl, adapter_type: adapterType, status: "active" }, token_stored: true },
       201,
       cors,
     );
@@ -1166,9 +1169,9 @@ export async function handleTenantRoutes(
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
     const current = await env.DB
-      .prepare("SELECT provider_id,base_url,status,key_version FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
+      .prepare("SELECT provider_id,base_url,status,key_version,adapter_type FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
       .bind(tenantId, providerId)
-      .first<{ provider_id: string; base_url: string; status: string; key_version: number }>();
+      .first<{ provider_id: string; base_url: string; status: string; key_version: number; adapter_type: string }>();
     if (!current) return reply({ error: "provider_not_found" }, 404, cors);
 
     const parsed = await parseJsonLimited<{
@@ -1176,6 +1179,8 @@ export async function handleTenantRoutes(
       base_url?: unknown;
       api_token?: unknown;
       metadata?: unknown;
+      adapter_type?: unknown;
+      status?: unknown;
     }>(req);
     if (!parsed.ok) {
       return reply(
@@ -1200,6 +1205,13 @@ export async function handleTenantRoutes(
     }
     const metadataJson = validateMetadataJson(parsed.data.metadata);
     if (!metadataJson) return reply({ error: "invalid_provider_metadata" }, 400, cors);
+    const adapterType = parsed.data.adapter_type === undefined
+      ? (current.adapter_type === "gemini_native" || current.adapter_type === "claude_native" ? current.adapter_type : "openai_compatible")
+      : parsed.data.adapter_type;
+    const status = parsed.data.status === undefined
+      ? (current.status === "disabled" ? "disabled" : "active")
+      : parsed.data.status;
+    if ((adapterType !== "openai_compatible" && adapterType !== "gemini_native" && adapterType !== "claude_native") || (status !== "active" && status !== "disabled")) return reply({ error: "invalid_provider_config" }, 400, cors);
 
     // A stored token must never follow the provider to a different host.
     if (!token && new URL(baseUrl).origin !== validatedOrigin(current.base_url)) {
@@ -1221,22 +1233,22 @@ export async function handleTenantRoutes(
       );
       await env.DB
         .prepare(
-          "UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=?6,metadata_json=?7,updated_at_utc_ms=?8 WHERE tenant_id=?9 AND provider_id=?10",
+          "UPDATE tenant_providers SET provider_name=?1,base_url=?2,token_ciphertext=?3,token_nonce=?4,token_tag=?5,key_version=?6,metadata_json=?7,status=?8,adapter_type=?9,updated_at_utc_ms=?10 WHERE tenant_id=?11 AND provider_id=?12",
         )
-        .bind(name, baseUrl, sealed.ciphertext, sealed.nonce, sealed.tag, keyVersion, metadataJson, now, tenantId, providerId)
+        .bind(name, baseUrl, sealed.ciphertext, sealed.nonce, sealed.tag, keyVersion, metadataJson, status, adapterType, now, tenantId, providerId)
         .run();
     } else {
       await env.DB
         .prepare(
-          "UPDATE tenant_providers SET provider_name=?1,base_url=?2,metadata_json=?3,updated_at_utc_ms=?4 WHERE tenant_id=?5 AND provider_id=?6",
+          "UPDATE tenant_providers SET provider_name=?1,base_url=?2,metadata_json=?3,status=?4,adapter_type=?5,updated_at_utc_ms=?6 WHERE tenant_id=?7 AND provider_id=?8",
         )
-        .bind(name, baseUrl, metadataJson, now, tenantId, providerId)
+        .bind(name, baseUrl, metadataJson, status, adapterType, now, tenantId, providerId)
         .run();
     }
     await auditTenant(env, tenantId, "PROVIDER_UPDATED", `Provider ${name} updated`);
     return reply(
       {
-        provider: { provider_id: providerId, provider_name: name, base_url: baseUrl, status: current.status },
+        provider: { provider_id: providerId, provider_name: name, base_url: baseUrl, adapter_type: adapterType, status },
         token_stored: true,
       },
       200,
@@ -1249,16 +1261,11 @@ export async function handleTenantRoutes(
     const ctx = await tenantAdmin(req, env, tenantId);
     if (!ctx) return reply({ error: "tenant_admin_required" }, 403, cors);
     if (ctx.role !== "owner" && ctx.role !== "admin") return reply({ error: "forbidden" }, 403, cors);
-    const used = await env.DB
-      .prepare("SELECT 1 FROM tenant_models WHERE tenant_id=?1 AND provider_id=?2 LIMIT 1")
-      .bind(tenantId, providerId)
-      .first();
-    if (used) return reply({ error: "provider_in_use" }, 409, cors);
-    const result = await env.DB
-      .prepare("DELETE FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
-      .bind(tenantId, providerId)
-      .run();
-    const deleted = (result.meta.changes ?? 0) === 1;
+    const results = await env.DB.batch([
+      env.DB.prepare("DELETE FROM tenant_models WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId, providerId),
+      env.DB.prepare("DELETE FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2").bind(tenantId, providerId),
+    ]);
+    const deleted = (results[1]?.meta.changes ?? 0) === 1;
     if (deleted) {
       await auditTenant(env, tenantId, "PROVIDER_DELETED", `Provider ${providerId} deleted`);
     }
