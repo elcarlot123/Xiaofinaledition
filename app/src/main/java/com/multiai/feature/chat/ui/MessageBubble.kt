@@ -1,5 +1,12 @@
 package com.multiai.feature.chat.ui
 
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.style.ReplacementSpan
+import android.util.TypedValue
+import android.widget.TextView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -25,12 +32,12 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,32 +55,108 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import android.graphics.Typeface
-import android.util.TypedValue
-import android.widget.TextView
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import io.noties.markwon.Markwon
-import io.noties.markwon.ext.latex.JLatexMathPlugin
-import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.database.entity.MessageEntity
 import com.multiai.core.designsystem.theme.LocalXiaoPreset
+import io.noties.markwon.AbstractMarkwonPlugin
+import io.noties.markwon.Markwon
+import io.noties.markwon.MarkwonSpansFactory
+import io.noties.markwon.core.MarkwonTheme
+import io.noties.markwon.ext.latex.JLatexMathPlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import kotlinx.coroutines.delay
+import org.commonmark.node.Code
 
 private sealed interface MessageSegment {
     data class Prose(val text: String) : MessageSegment
     data class CodeBlock(val language: String, val code: String) : MessageSegment
+}
+
+private class SoftInlineCodeSpan(
+    private val bgColor: Int,
+    private val textColor: Int,
+    private val padHorizontalPx: Float,
+    private val padVerticalPx: Float,
+    private val cornerRadiusPx: Float,
+) : ReplacementSpan() {
+
+    private val rect = RectF()
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = bgColor
+    }
+
+    override fun getSize(
+        paint: Paint,
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        fm: Paint.FontMetricsInt?,
+    ): Int {
+        val prevTypeface = paint.typeface
+        paint.typeface = Typeface.MONOSPACE
+        val width = paint.measureText(text, start, end)
+        val metrics = paint.fontMetricsInt
+        paint.typeface = prevTypeface
+
+        val padV = padVerticalPx.toInt()
+        fm?.let {
+            it.ascent = metrics.ascent - padV
+            it.descent = metrics.descent + padV
+            it.top = metrics.top - padV
+            it.bottom = metrics.bottom + padV
+        }
+        return (width + padHorizontalPx * 2f).toInt()
+    }
+
+    override fun draw(
+        canvas: Canvas,
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        x: Float,
+        top: Int,
+        y: Int,
+        bottom: Int,
+        paint: Paint,
+    ) {
+        val prevColor = paint.color
+        val prevTypeface = paint.typeface
+        paint.typeface = Typeface.MONOSPACE
+
+        val textWidth = paint.measureText(text, start, end)
+        val fm = paint.fontMetrics
+        val boxTop = y + fm.ascent - padVerticalPx * 0.55f
+        val boxBottom = y + fm.descent + padVerticalPx * 0.55f
+        rect.set(
+            x,
+            boxTop,
+            x + textWidth + padHorizontalPx * 2f,
+            boxBottom,
+        )
+
+        val radius = cornerRadiusPx.coerceAtMost(rect.height() / 2f)
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        paint.color = textColor
+        canvas.drawText(text, start, end, x + padHorizontalPx, y.toFloat(), paint)
+
+        paint.color = prevColor
+        paint.typeface = prevTypeface
+    }
 }
 
 /**
@@ -115,6 +198,8 @@ fun MessageBubble(
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromHere: (MessageEntity) -> Unit,
     modifier: Modifier = Modifier,
+    codeBlockRadius: Dp = 22.dp,
+    inlineCodeRadius: Dp = 8.dp,
 ) {
     val isUser = message.role == "user"
     val preset = LocalXiaoPreset.current
@@ -133,8 +218,8 @@ fun MessageBubble(
         bottomEnd = 20.dp,
     )
 
-    // Slow, continuous rainbow shimmering glow along the user bubble border
-    val shimmerTransition = rememberInfiniteTransition(label = "user_bubble_rainbow_shimmer")
+    // Slow, continuous rainbow shimmering glow shared across user bubble & code blocks
+    val shimmerTransition = rememberInfiniteTransition(label = "chat_rainbow_shimmer")
     val shimmerPhase by shimmerTransition.animateFloat(
         initialValue = -1f,
         targetValue = 2f,
@@ -142,7 +227,21 @@ fun MessageBubble(
             animation = tween(durationMillis = 7200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "user_bubble_rainbow_phase",
+        label = "chat_rainbow_phase",
+    )
+
+    val rainbowGlowBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFFFF5F6D).copy(alpha = 0.85f),
+            Color(0xFFFFC371).copy(alpha = 0.85f),
+            Color(0xFF4ADE80).copy(alpha = 0.85f),
+            Color(0xFF38BDF8).copy(alpha = 0.90f),
+            Color(0xFFA855F7).copy(alpha = 0.90f),
+            Color(0xFFF472B6).copy(alpha = 0.85f),
+            Color(0xFFFF5F6D).copy(alpha = 0.85f),
+        ),
+        start = Offset(x = shimmerPhase * 520f, y = 0f),
+        end = Offset(x = (shimmerPhase + 1.4f) * 520f, y = 240f),
     )
 
     Column(
@@ -201,19 +300,6 @@ fun MessageBubble(
         if (isUser) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val maxBubbleWidth = (maxWidth * 0.80f).coerceAtMost(560.dp)
-                val rainbowGlowBrush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFFFF5F6D).copy(alpha = 0.85f),
-                        Color(0xFFFFC371).copy(alpha = 0.85f),
-                        Color(0xFF4ADE80).copy(alpha = 0.85f),
-                        Color(0xFF38BDF8).copy(alpha = 0.90f),
-                        Color(0xFFA855F7).copy(alpha = 0.90f),
-                        Color(0xFFF472B6).copy(alpha = 0.85f),
-                        Color(0xFFFF5F6D).copy(alpha = 0.85f),
-                    ),
-                    start = Offset(x = shimmerPhase * 520f, y = 0f),
-                    end = Offset(x = (shimmerPhase + 1.4f) * 520f, y = 240f),
-                )
 
                 Surface(
                     shape = userShape,
@@ -245,12 +331,15 @@ fun MessageBubble(
                                         },
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fillMaxWidth = false,
+                                        inlineCodeRadius = inlineCodeRadius,
                                     )
                                 }
                                 is MessageSegment.CodeBlock -> {
                                     CodeBlockCard(
                                         language = segment.language,
                                         code = segment.code,
+                                        cornerRadius = codeBlockRadius,
+                                        borderBrush = rainbowGlowBrush,
                                         onCopy = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
@@ -298,12 +387,15 @@ fun MessageBubble(
                                     MaterialTheme.colorScheme.onSurface
                                 },
                                 fillMaxWidth = true,
+                                inlineCodeRadius = inlineCodeRadius,
                             )
                         }
                         is MessageSegment.CodeBlock -> {
                             CodeBlockCard(
                                 language = segment.language,
                                 code = segment.code,
+                                cornerRadius = codeBlockRadius,
+                                borderBrush = rainbowGlowBrush,
                                 onCopy = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
@@ -380,7 +472,6 @@ fun MessageBubble(
     }
 }
 
-
 /**
  * Renders Markdown and LaTeX with Android-native TextView spans/drawables.
  * Kept inside the existing Compose bubble so the surrounding UI remains unchanged.
@@ -390,13 +481,20 @@ private fun MarkdownText(
     text: String,
     color: Color,
     fillMaxWidth: Boolean = true,
+    inlineCodeRadius: Dp = 8.dp,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val style = MaterialTheme.typography.bodyLarge
     val textSizePx = with(density) { style.fontSize.toPx() }
     val lineHeightPx = with(density) { style.lineHeight.toPx() }
-    val markwon = remember(context, textSizePx) {
+    val padHorizontalPx = with(density) { 6.dp.toPx() }
+    val padVerticalPx = with(density) { 2.dp.toPx() }
+    val cornerRadiusPx = with(density) { inlineCodeRadius.toPx() }
+    val pillBgArgb = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f).toArgb()
+    val pillTextArgb = MaterialTheme.colorScheme.onSurface.toArgb()
+
+    val markwon = remember(context, textSizePx, pillBgArgb, pillTextArgb, cornerRadiusPx) {
         Markwon.builder(context)
             .usePlugin(
                 JLatexMathPlugin.create(textSizePx) { builder ->
@@ -404,6 +502,26 @@ private fun MarkdownText(
                 },
             )
             .usePlugin(MarkwonInlineParserPlugin.create())
+            .usePlugin(
+                object : AbstractMarkwonPlugin() {
+                    override fun configureTheme(builder: MarkwonTheme.Builder) {
+                        builder.codeBackgroundColor(pillBgArgb)
+                        builder.codeTextColor(pillTextArgb)
+                    }
+
+                    override fun configureSpansFactory(builder: MarkwonSpansFactory.Builder) {
+                        builder.setFactory(Code::class.java) { _, _ ->
+                            SoftInlineCodeSpan(
+                                bgColor = pillBgArgb,
+                                textColor = pillTextArgb,
+                                padHorizontalPx = padHorizontalPx,
+                                padVerticalPx = padVerticalPx,
+                                cornerRadiusPx = cornerRadiusPx,
+                            )
+                        }
+                    }
+                },
+            )
             .build()
     }
     val normalizedText = remember(text) {
@@ -425,8 +543,6 @@ private fun MarkdownText(
         },
         update = { textView ->
             textView.setTextColor(color.toArgb())
-            // Parent recompositions can call update even when this message is unchanged.
-            // Avoid replacing the native TextView's Markdown/LaTeX spans in that case.
             if (textView.tag != normalizedText) {
                 textView.tag = normalizedText
                 markwon.setMarkdown(textView, normalizedText)
@@ -439,6 +555,8 @@ private fun MarkdownText(
 private fun CodeBlockCard(
     language: String,
     code: String,
+    cornerRadius: Dp = 22.dp,
+    borderBrush: Brush,
     onCopy: () -> Unit,
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -449,29 +567,32 @@ private fun CodeBlockCard(
         }
     }
 
+    val clampedRadius = cornerRadius.coerceIn(20.dp, 24.dp)
+    val cardShape = RoundedCornerShape(clampedRadius)
+    val cardBackground = Color(0xFF121316)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.background)
+            .clip(cardShape)
+            .background(cardBackground)
             .border(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(12.dp),
+                width = 1.15.dp,
+                brush = borderBrush,
+                shape = cardShape,
             ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                .padding(start = 12.dp, end = 2.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = language.lowercase(),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = Color(0xFFE2E4E9),
             )
             IconButton(
                 onClick = {
@@ -483,7 +604,7 @@ private fun CodeBlockCard(
                 Icon(
                     imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                     contentDescription = stringResource(R.string.cd_copy_code),
-                    tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (copied) MaterialTheme.colorScheme.primary else Color(0xFFE2E4E9),
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -492,14 +613,14 @@ private fun CodeBlockCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(12.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
         ) {
             Text(
                 text = code,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = Color(0xFFF3F4F6),
             )
         }
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(4.dp))
     }
 }
