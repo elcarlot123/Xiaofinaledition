@@ -197,6 +197,7 @@ test("provider edit can update metadata and Base URL without resending the exist
       provider_id: providerId,
       provider_name: "Renamed Vendor",
       base_url: "https://gateway.vendor.net/v1/renamed",
+      adapter_type: "openai_compatible",
       status: "active",
     },
     token_stored: true,
