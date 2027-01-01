@@ -8,12 +8,6 @@ import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.widget.TextView
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -52,8 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -70,6 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.database.entity.MessageEntity
+import com.multiai.core.designsystem.components.rainbowShimmerBorder
 import com.multiai.core.designsystem.theme.LocalXiaoPreset
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
@@ -218,32 +211,6 @@ fun MessageBubble(
         bottomEnd = 20.dp,
     )
 
-    // Slow, continuous rainbow shimmering glow shared across user bubble & code blocks
-    val shimmerTransition = rememberInfiniteTransition(label = "chat_rainbow_shimmer")
-    val shimmerPhase by shimmerTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "chat_rainbow_phase",
-    )
-
-    val rainbowGlowBrush = Brush.linearGradient(
-        colors = listOf(
-            Color(0xFFFF5F6D).copy(alpha = 0.85f),
-            Color(0xFFFFC371).copy(alpha = 0.85f),
-            Color(0xFF4ADE80).copy(alpha = 0.85f),
-            Color(0xFF38BDF8).copy(alpha = 0.90f),
-            Color(0xFFA855F7).copy(alpha = 0.90f),
-            Color(0xFFF472B6).copy(alpha = 0.85f),
-            Color(0xFFFF5F6D).copy(alpha = 0.85f),
-        ),
-        start = Offset(x = shimmerPhase * 520f, y = 0f),
-        end = Offset(x = (shimmerPhase + 1.4f) * 520f, y = 240f),
-    )
-
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -310,10 +277,11 @@ fun MessageBubble(
                         .align(Alignment.CenterEnd)
                         .widthIn(max = maxBubbleWidth)
                         .animateContentSize()
-                        .border(
-                            width = 1.5.dp,
-                            brush = rainbowGlowBrush,
+                        .rainbowShimmerBorder(
                             shape = userShape,
+                            width = 1.5.dp,
+                            smokeEnabled = true,
+                            smokeIntensity = 0.22f,
                         ),
                 ) {
                     Column(
@@ -339,7 +307,6 @@ fun MessageBubble(
                                         language = segment.language,
                                         code = segment.code,
                                         cornerRadius = codeBlockRadius,
-                                        borderBrush = rainbowGlowBrush,
                                         onCopy = {
                                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
@@ -395,7 +362,6 @@ fun MessageBubble(
                                 language = segment.language,
                                 code = segment.code,
                                 cornerRadius = codeBlockRadius,
-                                borderBrush = rainbowGlowBrush,
                                 onCopy = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
@@ -556,7 +522,6 @@ private fun CodeBlockCard(
     language: String,
     code: String,
     cornerRadius: Dp = 22.dp,
-    borderBrush: Brush,
     onCopy: () -> Unit,
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -576,10 +541,10 @@ private fun CodeBlockCard(
             .fillMaxWidth()
             .clip(cardShape)
             .background(cardBackground)
-            .border(
-                width = 1.15.dp,
-                brush = borderBrush,
+            .rainbowShimmerBorder(
                 shape = cardShape,
+                width = 1.15.dp,
+                smokeEnabled = false,
             ),
     ) {
         Row(
