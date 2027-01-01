@@ -1171,7 +1171,7 @@ export async function handleTenantRoutes(
     const current = await env.DB
       .prepare("SELECT provider_id,base_url,status,key_version,adapter_type FROM tenant_providers WHERE tenant_id=?1 AND provider_id=?2")
       .bind(tenantId, providerId)
-      .first<{ provider_id: string; base_url: string; status: string; key_version: number }>();
+      .first<{ provider_id: string; base_url: string; status: string; key_version: number; adapter_type: string }>();
     if (!current) return reply({ error: "provider_not_found" }, 404, cors);
 
     const parsed = await parseJsonLimited<{
