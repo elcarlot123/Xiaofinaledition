@@ -8,7 +8,7 @@ const adminToken = "a".repeat(64);
 const buyerToken = "b".repeat(64);
 const deviceHash = "c".repeat(64);
 
-function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0} = {}) {
+function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, activationAttempts = 0, rateLimitState = new Map()} = {}) {
   return {
     prepare(sql) {
       return {
@@ -18,7 +18,7 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
             args,
             async first() {
               if (sql.includes("FROM activation_rate_limits WHERE key_hash=?1")) {
-                return {key_hash:args[0],window_started_at_utc_ms:now,attempt_count:activationAttempts};
+                return rateLimitState.get(args[0]) ?? {key_hash:args[0],window_started_at_utc_ms:now,attempt_count:activationAttempts};
               }
               if (sql.includes("FROM admin_sessions s")) {
                 return adminTenant && args[1] === adminTenant
@@ -47,7 +47,19 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
               }
               return {results:[]};
             },
-          async run() { return {meta:{changes:1}}; },
+          async run() {
+            if (sql.includes("INSERT INTO activation_rate_limits")) {
+              const [keyHash, timestamp, windowMs] = args;
+              const current = rateLimitState.get(keyHash);
+              const expired = current && current.window_started_at_utc_ms <= timestamp - windowMs;
+              rateLimitState.set(keyHash, {
+                key_hash: keyHash,
+                window_started_at_utc_ms: !current || expired ? timestamp : current.window_started_at_utc_ms,
+                attempt_count: !current || expired ? 1 : current.attempt_count + 1,
+              });
+            }
+            return {meta:{changes:1}};
+          },
           };
         },
       };
@@ -618,22 +630,55 @@ test("Tenant model sync rejects string booleans instead of persisting truthy fla
 
 
 test("Tenant admin challenge rate limit is scoped to source IP, not username", async () => {
-  const batchCalls = [];
-  const db = fakeDb({ batchCalls });
-  const responses = await Promise.all(["203.0.113.51", "203.0.113.52"].map(ip =>
-    handleTenantRoutes(
-      new Request("https://worker.test/v2/admin/auth/challenge", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
-        body: JSON.stringify({ tenant_id: "seller_001", username: "admin-one" }),
-      }),
-      env(db),
-      cors,
-      now,
-    ),
-  ));
-  assert.deepEqual(responses.map(response => response.status), [200, 200]);
-  assert.equal(batchCalls.length, 0, "admin challenge must not reserve a shared username/IP rate-limit pair");
+  const rateLimitState = new Map();
+  const db = fakeDb({ rateLimitState });
+  const sendChallenge = (ip, username) => handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({ tenant_id: "seller_001", username }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+
+  // Different usernames from one source IP share one counter.
+  assert.equal((await sendChallenge("203.0.113.51", "admin-one")).status, 200);
+  assert.equal((await sendChallenge("203.0.113.51", "admin-two")).status, 200);
+  assert.equal(rateLimitState.size, 1);
+  assert.equal([...rateLimitState.values()][0].attempt_count, 2);
+
+  // The same username from another source IP gets an independent counter.
+  assert.equal((await sendChallenge("203.0.113.52", "admin-one")).status, 200);
+  assert.equal(rateLimitState.size, 2);
+  assert.deepEqual([...rateLimitState.values()].map(row => row.attempt_count), [2, 1]);
+});
+
+test("Tenant admin challenge blocks the same source IP across different usernames at the IP limit", async () => {
+  const rateLimitState = new Map();
+  const db = fakeDb({ rateLimitState });
+  const sendChallenge = (username) => handleTenantRoutes(
+    new Request("https://worker.test/v2/admin/auth/challenge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.53" },
+      body: JSON.stringify({ tenant_id: "seller_001", username }),
+    }),
+    env(db),
+    cors,
+    now,
+  );
+
+  let response;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    response = await sendChallenge(attempt % 2 === 0 ? "admin-one" : "admin-two");
+    assert.equal(response.status, 200, `attempt ${attempt + 1} should be allowed`);
+  }
+  response = await sendChallenge("admin-three");
+  assert.equal(response.status, 429);
+  assert.equal((await response.json()).error, "admin_auth_rate_limited");
+  assert.equal(rateLimitState.size, 1);
+  assert.equal([...rateLimitState.values()][0].attempt_count, 21);
 });
 
 test("Tenant admin challenge endpoint enforces the per-IP attempt limit", async () => {
