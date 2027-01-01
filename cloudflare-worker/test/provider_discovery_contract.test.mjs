@@ -23,6 +23,7 @@ async function makeHarness({ adminTenant = tenantId, providerBaseUrl = "https://
     token_nonce: envelope.nonce,
     token_tag: envelope.tag,
     key_version: 1,
+    adapter_type: "openai_compatible",
     status: "active",
   };
   const statements = [];
