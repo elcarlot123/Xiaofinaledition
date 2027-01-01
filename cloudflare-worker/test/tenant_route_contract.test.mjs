@@ -55,7 +55,7 @@ function fakeDb({adminTenant = null, buyerTenant = null, batchCalls = null, acti
               rateLimitState.set(keyHash, {
                 key_hash: keyHash,
                 window_started_at_utc_ms: !current || expired ? timestamp : current.window_started_at_utc_ms,
-                attempt_count: !current || expired ? 1 : current.attempt_count + 1,
+                attempt_count: expired ? 1 : current ? current.attempt_count + 1 : activationAttempts + 1,
               });
             }
             return {meta:{changes:1}};
