@@ -150,7 +150,7 @@ fun ServerAdminProofSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Challenge Server (64B) • ${ServerClock.formatRemainingShort(env.expiresAtUtcMs)}",
+                            text = "Challenge Server (64 karakter HEX) • ${ServerClock.formatRemainingShort(env.expiresAtUtcMs)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
