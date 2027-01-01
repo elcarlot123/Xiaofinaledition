@@ -295,7 +295,7 @@ function renewalDb({additionalVoucher = null, renewalReceipt = null, renewalChan
         throw new Error("NOT NULL constraint failed: voucher_renewals.tenant_id");
       }
       storedVoucher = {...storedVoucher,bound_device_hash:statements[0].args[0],activated_at_utc_ms:statements[0].args[2]};
-      currentExpiry += statements[1].args[0];
+      currentExpiry = Math.max(currentExpiry, statements[1].args[5]) + statements[1].args[0];
       storedReceipt = {
         active_voucher_id:statements[3].args[2],
         device_hash:statements[3].args[3],
@@ -360,6 +360,21 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.equal(typeof body.expires_at_utc_ms,"number");
 });
 
+test("Voucher renewal after expiry starts the new duration at renewal time", async () => {
+  const state=renewalDb({activeVoucherExpiry:now-10*86400000});
+  const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/renew",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","Authorization":"Bearer "+buyerToken,"X-Device-ID":deviceHash},
+    body:JSON.stringify({voucher_code:"XIAO-NEW-CODE-1234",nonce:"renewal-nonce-after-expiry"}),
+  }),env(state.db),cors,now);
+  assert.equal(response.status,200);
+  const body=await response.json();
+  assert.equal(body.renewed,true);
+  assert.equal(body.expires_at_utc_ms,now+30*86400000);
+  const renewalBatch=state.batches[1];
+  assert.match(renewalBatch[1].sql,/MAX\(expires_at_utc_ms,\?6\)\+\?1/);
+  assert.doesNotMatch(renewalBatch[2].sql,/expires_at_utc_ms>\?5/);
+});
 test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
   const state=renewalDb({
     additionalVoucher:{
