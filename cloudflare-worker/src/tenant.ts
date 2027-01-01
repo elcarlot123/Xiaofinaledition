@@ -342,7 +342,7 @@ function validateMetadataJson(metadata: unknown): string | null {
   }
 }
 
-async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean> {
+async function platformAuthorized(req: Request, env: TenantEnv, now = Date.now()): Promise<boolean> {
   const proof = req.headers.get("X-Admin-Proof")?.trim() ?? "";
   if (proof.length < 32 || proof.length > 256 || !env.SESSION_SIGNING_SECRET?.trim()) return false;
   const hash = await pepperedHash(proof, env.SESSION_SIGNING_SECRET);
@@ -350,7 +350,7 @@ async function platformAuthorized(req: Request, env: TenantEnv): Promise<boolean
     .prepare("SELECT expires_at_utc_ms, revoked FROM admin_sessions WHERE token_hash=?1 AND admin_id IS NULL AND tenant_id IS NULL")
     .bind(hash)
     .first<{ expires_at_utc_ms: number; revoked: number }>();
-  return !!row && row.revoked === 0 && Date.now() < row.expires_at_utc_ms;
+  return !!row && row.revoked === 0 && now < row.expires_at_utc_ms;
 }
 
 interface AdminContext {
@@ -412,8 +412,7 @@ async function getBuyer(
     .prepare(
       `SELECT v.tenant_id AS tenantId, v.id AS voucherId, s.device_hash AS deviceHash,
               s.session_hash AS sessionHash, v.username AS username
-       FROM sessions s
-       JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
+       FROM sessions s JOIN vouchers v ON v.id=s.voucher_id AND v.tenant_id=s.tenant_id
        JOIN tenants t ON t.tenant_id=v.tenant_id
        WHERE s.session_hash=?1 AND s.tenant_id=v.tenant_id AND s.device_hash=?2 AND v.bound_device_hash=s.device_hash
          AND s.revoked=0 AND s.expires_at_utc_ms>?3 AND v.expires_at_utc_ms>?3
@@ -516,7 +515,7 @@ async function fetchProviderStatusesChunked(
   env: TenantEnv,
   tenantId: string,
   providerIds: string[],
-): Promise> {
+): Promise<Map<string, string>> {
   const uniqueIds = [...new Set(providerIds)];
   const statusById = new Map<string, string>();
   for (let i = 0; i < uniqueIds.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
@@ -544,7 +543,7 @@ export async function handleTenantRoutes(
   const clientIp = req.headers.get("CF-Connecting-IP") ?? "unknown";
 
   if (path === "/v2/platform/tenants" && req.method === "GET") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     const rows = await env.DB
       .prepare("SELECT tenant_id,slug,display_name,status,created_at_utc_ms,updated_at_utc_ms FROM tenants ORDER BY created_at_utc_ms")
       .all();
@@ -552,7 +551,7 @@ export async function handleTenantRoutes(
   }
 
   if (path === "/v2/platform/tenants" && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     const parsed = await parseJsonLimited<{ slug?: unknown; display_name?: unknown }>(req);
     if (!parsed.ok) {
       return reply(
@@ -580,7 +579,7 @@ export async function handleTenantRoutes(
   }
 
   if (path === "/v2/platform/legacy-provider/import" && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     if (
       !env.PROVIDER_ENCRYPTION_ROOT ||
       !HEX_64_PATTERN.test(env.PROVIDER_ENCRYPTION_ROOT) ||
@@ -633,7 +632,7 @@ export async function handleTenantRoutes(
 
   const adminProvision = path.match(/^\/v2\/platform\/tenants\/([^/]+)\/admins$/);
   if (adminProvision && req.method === "POST") {
-    if (!(await platformAuthorized(req, env))) return reply({ error: "platform_admin_required" }, 401, cors);
+    if (!(await platformAuthorized(req, env, now))) return reply({ error: "platform_admin_required" }, 401, cors);
     if (!env.ADMIN_CREDENTIAL_ENCRYPTION_KEY || !HEX_64_PATTERN.test(env.ADMIN_CREDENTIAL_ENCRYPTION_KEY)) {
       return reply({ error: "admin_credential_key_missing" }, 503, cors);
     }
@@ -665,7 +664,7 @@ export async function handleTenantRoutes(
       .bind(username)
       .first<{ admin_id: string; status: string }>();
     if (identity && identity.status !== "active") {
-      return reply({ error: "admin_identity_inactive" }, 409, cors);
+      return reply({ error: "admin_identity_disabled" }, 409, cors);
     }
     const adminId = identity?.admin_id ?? crypto.randomUUID();
     const existingMembership = await env.DB
@@ -734,7 +733,7 @@ export async function handleTenantRoutes(
       const retryAt = (challengeRate?.window_started_at_utc_ms ?? now) + ACTIVATION_RATE_WINDOW_MS;
       const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - now) / 1000));
       return reply(
-        { error: "rate_limited", retry_after_seconds: retryAfterSeconds },
+        { error: "admin_auth_rate_limited", retry_after_seconds: retryAfterSeconds },
         429,
         { ...cors, "Retry-After": String(retryAfterSeconds) },
       );
@@ -752,6 +751,14 @@ export async function handleTenantRoutes(
     const username = typeof parsed.data.username === "string" ? parsed.data.username.trim().toLowerCase() : "";
     if (!tenantId || tenantId.length > 128 || !ADMIN_USERNAME_PATTERN.test(username)) {
       return reply({ error: "invalid_payload" }, 400, cors);
+    }
+    const challengePair = await reserveRateLimitPair(env, "admin-challenge", `${tenantId}:${username}`, clientIp, now);
+    if (challengePair.limited) {
+      return reply(
+        { error: "admin_auth_rate_limited", retry_after_seconds: challengePair.retryAfterSeconds },
+        429,
+        { ...cors, "Retry-After": String(challengePair.retryAfterSeconds) },
+      );
     }
 
     await env.DB
@@ -816,17 +823,18 @@ export async function handleTenantRoutes(
     const challengeId = typeof parsed.data.challenge_id === "string" ? parsed.data.challenge_id.trim() : "";
     const challengeHexRaw = typeof parsed.data.challenge_hex === "string" ? parsed.data.challenge_hex.trim() : "";
     const nonceRaw = typeof parsed.data.nonce === "string" ? parsed.data.nonce.trim() : "";
-    const hmacTagHex = typeof parsed.data.hmac_tag_hex === "string" ? parsed.data.hmac_tag_hex.trim() : "";
+    const hmacTagHexRaw = typeof parsed.data.hmac_tag_hex === "string" ? parsed.data.hmac_tag_hex.trim() : "";
     if (
       !CHALLENGE_ID_PATTERN.test(challengeId) ||
       !HEX_64_PATTERN.test(challengeHexRaw) ||
       !HEX_32_PATTERN.test(nonceRaw) ||
-      !HEX_64_PATTERN.test(hmacTagHex)
+      !HEX_64_PATTERN.test(hmacTagHexRaw)
     ) {
       return reply({ error: "invalid_payload" }, 400, cors);
     }
     const challengeHex = challengeHexRaw.toLowerCase();
     const nonce = nonceRaw.toLowerCase();
+    const hmacTagHex = hmacTagHexRaw.toLowerCase();
 
     const [ipKey, chKey] = await Promise.all([
       hmacSha256Hex(env.SESSION_SIGNING_SECRET, `admin-v2-verify:ip:${clientIp}`),
@@ -1368,7 +1376,7 @@ export async function handleTenantRoutes(
         (m.is_active !== undefined && typeof m.is_active !== "boolean") ||
         (m.sort_order !== undefined && (typeof m.sort_order !== "number" || !Number.isInteger(m.sort_order) || m.sort_order < 0))
       ) {
-        return reply({ error: "invalid_model" }, 400, cors);
+        return reply({ error: "invalid_model_flags" }, 400, cors);
       }
       const publicId = typeof m.public_model_id === "string" ? m.public_model_id.trim() : "";
       const providerId = typeof m.provider_id === "string" ? m.provider_id.trim() : "";
@@ -1472,7 +1480,7 @@ export async function handleTenantRoutes(
         .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 ORDER BY sort_order")
         .bind(tenantId)
         .all<Record<string, unknown>>();
-      const list = (rows.results ?? []).map((item) => ({ ...item, is_active: Number(item.is_active) === 1 }));
+      const list = rows.results ?? [];
       return reply({ packages: list, server_utc_ms: now }, 200, cors);
     }
     if (!canWrite(ctx.role)) return reply({ error: "forbidden" }, 403, cors);
@@ -1859,9 +1867,7 @@ export async function handleTenantRoutes(
       );
     }
 
-    if (!(await consumeNonce(env.DB, nonce, now))) {
-      return reply({ error: "nonce_replayed" }, 409, cors);
-    }
+    const nonceAccepted = await consumeNonce(env.DB, nonce, now);
 
     const voucherHash = await pepperedHash(voucherCode, env.VOUCHER_PEPPER);
     const additionalVoucher = await env.DB
@@ -1883,8 +1889,7 @@ export async function handleTenantRoutes(
       !additionalVoucher ||
       additionalVoucher.id === buyer.voucherId ||
       additionalVoucher.is_banned !== 0 ||
-      additionalVoucher.created_at_utc_ms > now ||
-      additionalVoucher.expires_at_utc_ms <= now
+      additionalVoucher.created_at_utc_ms > now
     ) {
       return reply({ error: "renewal_voucher_invalid_or_used" }, 403, cors);
     }
@@ -1892,9 +1897,8 @@ export async function handleTenantRoutes(
     if (additionalVoucher.bound_device_hash !== null || additionalVoucher.activated_at_utc_ms !== null) {
       const receipt = await env.DB
         .prepare(
-          `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,v.expires_at_utc_ms
+          `SELECT r.active_voucher_id,r.device_hash,r.extended_by_ms,r.expires_at_utc_ms
            FROM voucher_renewals r
-           JOIN vouchers v ON v.tenant_id=r.tenant_id AND v.id=r.active_voucher_id
            WHERE r.tenant_id=?1 AND r.consumed_voucher_id=?2 AND r.active_voucher_id=?3`,
         )
         .bind(buyer.tenantId, additionalVoucher.id, buyer.voucherId)
@@ -1916,6 +1920,14 @@ export async function handleTenantRoutes(
         200,
         cors,
       );
+    }
+
+    if (additionalVoucher.expires_at_utc_ms <= now) {
+      return reply({ error: "renewal_voucher_invalid_or_used" }, 403, cors);
+    }
+
+    if (!nonceAccepted) {
+      return reply({ error: "nonce_replayed" }, 409, cors);
     }
 
     const extensionMs = additionalVoucher.expires_at_utc_ms - additionalVoucher.created_at_utc_ms;
@@ -1981,10 +1993,10 @@ export async function handleTenantRoutes(
           .prepare(
             `INSERT INTO voucher_renewals
               (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
-             SELECT ?1,?2,?3,?4,?5,v.expires_at_utc_ms,?6
-             FROM vouchers v
-             WHERE v.tenant_id=?1 AND v.id=?3 AND v.bound_device_hash=?4 AND v.is_banned=0
-               AND changes()=1`,
+             SELECT ?1,?2,?3,?4,?5,CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,?6
+             FROM (SELECT 1) AS renewal_guard
+             LEFT JOIN vouchers v ON v.tenant_id=?1 AND v.id=?3
+               AND v.bound_device_hash=?4 AND v.is_banned=0`,
           )
           .bind(buyer.tenantId, additionalVoucher.id, buyer.voucherId, buyer.deviceHash, extensionMs, now),
       ]);
@@ -2184,8 +2196,7 @@ export async function handleTenantRoutes(
       .prepare("SELECT id,name,duration_days,price_idr,currency,quota_note,is_active,sort_order,updated_at_utc_ms FROM voucher_packages WHERE tenant_id=?1 AND is_active=1 ORDER BY sort_order")
       .bind(buyer.tenantId)
       .all<Record<string, unknown>>();
-    const list = (rows.results ?? []).map((item) => ({ ...item, is_active: Number(item.is_active) === 1 }));
-    return reply({ packages: list, server_utc_ms: now }, 200, cors);
+      return reply({ packages: rows.results ?? [], server_utc_ms: now }, 200, cors);
   }
 
   if (path === "/v2/chat/completions" && req.method === "POST") {

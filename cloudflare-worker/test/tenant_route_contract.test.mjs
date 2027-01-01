@@ -185,9 +185,12 @@ test("Device migration consumes its one-time code only after the tenant voucher 
       }};
     },
     async batch(statements) {
-      batches.push(statements);
-      return statements.map(() => ({meta:{changes:1}}));
-    },
+        if (statements[0]?.sql?.includes("activation_rate_limits")) {
+          return statements.map(() => ({meta:{changes:1}}));
+        }
+        batches.push(statements);
+        return statements.map(() => ({meta:{changes:1}}));
+      },
   };
   const response=await handleTenantRoutes(new Request("https://worker.test/v2/vouchers/migrate",{
     method:"POST",headers:{"Content-Type":"application/json","X-Device-ID":deviceHash},
@@ -332,7 +335,7 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.deepEqual(renewalBatch[0].args.slice(0,4),[deviceHash,deviceHash.slice(0,4)+"…"+deviceHash.slice(-4),now,"seller_001"]);
   assert.ok(renewalBatch[1].sql.includes("changes()=1"));
   assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
+  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
 });
 
 test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
@@ -496,7 +499,7 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.equal(renewalBatch.length,4);
     assert.ok(renewalBatch[1].sql.includes("changes()=1"));
     assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
+    assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
   }
 });
 
@@ -523,7 +526,7 @@ test("Platform tenant creation rejects non-string payload fields", async () => {
         bind() {
           return {
             async first() {
-              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL") || sql.includes("FROM admin_sessions WHERE token_hash=?1")) {
                 return { expires_at_utc_ms: now + 60_000, revoked: 0 };
               }
               return null;
@@ -642,7 +645,7 @@ test("Provisioning refuses to silently reuse a disabled admin identity", async (
         bind(...args) {
           return {
             async first() {
-              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL")) {
+              if (sql.includes("tenant_id IS NULL AND admin_id IS NULL") || sql.includes("FROM admin_sessions WHERE token_hash=?1")) {
                 return { expires_at_utc_ms: now + 60_000, revoked: 0 };
               }
               if (sql.includes("FROM tenants WHERE tenant_id=?1")) return { tenant_id: "seller_001" };
