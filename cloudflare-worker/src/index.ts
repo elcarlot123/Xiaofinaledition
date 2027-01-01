@@ -8,7 +8,7 @@ import {
   shortFingerprint,
   timingSafeEqualHex,
 } from "./crypto";
-import { handleTenantRoutes, validateProviderBaseUrl } from "./tenant";
+import { handleTenantRoutes, validateProviderBaseUrl, reserveChatQuota } from "./tenant";
 
 export interface Env {
   DB: D1Database;
@@ -1318,6 +1318,14 @@ export default {
           4096,
         ),
       );
+
+      const quota = await reserveChatQuota(env, "seller_001", session.voucherId, now);
+      if (quota.limited) {
+        return json({ error: "rate_limited" }, 429, {
+          ...cors,
+          "Retry-After": String(quota.retryAfterSeconds),
+        });
+      }
 
       const activeModel = requestedModel;
       const fallbackFrom: string | null = null;
