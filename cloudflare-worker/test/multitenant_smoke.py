@@ -112,8 +112,7 @@ def verify_renewal_batch_atomicity() -> None:
                           CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,1000
                    FROM vouchers v
                    WHERE v.tenant_id='tenant-a' AND v.id='active'
-                     AND v.bound_device_hash='device-a' AND v.is_banned=0
-                     AND changes()=1"""
+                     AND v.bound_device_hash='device-a' AND v.is_banned=0"""
             )
             conn.execute("COMMIT")
         except sqlite3.IntegrityError:
