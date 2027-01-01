@@ -1993,10 +1993,10 @@ export async function handleTenantRoutes(
           .prepare(
             `INSERT INTO voucher_renewals
               (tenant_id,consumed_voucher_id,active_voucher_id,device_hash,extended_by_ms,expires_at_utc_ms,created_at_utc_ms)
-             SELECT ?1,?2,?3,?4,?5,CASE WHEN changes()=1 THEN ?1 ELSE NULL END,?6
-             FROM vouchers v
-             WHERE v.tenant_id=?1 AND v.id=?3 AND v.bound_device_hash=?4 AND v.is_banned=0
-               AND changes()=1`,
+             SELECT ?1,?2,?3,?4,?5,CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END,?6
+             FROM (SELECT 1) AS renewal_guard
+             LEFT JOIN vouchers v ON v.tenant_id=?1 AND v.id=?3
+               AND v.bound_device_hash=?4 AND v.is_banned=0`,
           )
           .bind(buyer.tenantId, additionalVoucher.id, buyer.voucherId, buyer.deviceHash, extensionMs, now),
       ]);
