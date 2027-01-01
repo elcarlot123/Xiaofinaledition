@@ -335,7 +335,7 @@ test("Voucher renewal consumes a different unused voucher and extends the curren
   assert.deepEqual(renewalBatch[0].args.slice(0,4),[deviceHash,deviceHash.slice(0,4)+"…"+deviceHash.slice(-4),now,"seller_001"]);
   assert.ok(renewalBatch[1].sql.includes("changes()=1"));
   assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
+  assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
 });
 
 test("Voucher renewal rejects an already activated or device-bound additional code", async () => {
@@ -499,7 +499,7 @@ test("Voucher renewal rolls back the whole batch when any guarded UPDATE is a no
     assert.equal(renewalBatch.length,4);
     assert.ok(renewalBatch[1].sql.includes("changes()=1"));
     assert.ok(renewalBatch[2].sql.includes("changes()=1"));
-    assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN ?1 ELSE NULL END"));
+    assert.ok(renewalBatch[3].sql.includes("CASE WHEN changes()=1 THEN v.expires_at_utc_ms ELSE NULL END"));
   }
 });
 
