@@ -58,6 +58,8 @@ fun CapsuleComposer(
     attachmentControls: @Composable () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
+    onOpenMathEditor: () -> Unit = {},
+    draftPreview: @Composable () -> Unit = {},
     hasAttachments: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -152,6 +154,7 @@ fun CapsuleComposer(
                             .testTag("composer_input"),
                     )
                 }
+                draftPreview()
 
                 Row(
                     modifier = Modifier
@@ -166,6 +169,26 @@ fun CapsuleComposer(
                     ) {
                         Box(modifier = Modifier.weight(1f)) {
                             attachmentControls()
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenMathEditor()
+                            },
+                            enabled = chatEnabled,
+                            shape = compactToggleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .testTag("math_editor_button"),
+                        ) {
+                            Text(
+                                text = "∑",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
                         }
 
                         Surface(

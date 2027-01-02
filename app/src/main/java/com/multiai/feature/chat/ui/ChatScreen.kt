@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -69,6 +72,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.multiai.core.common.security.SecretRedactor
 import com.multiai.core.common.time.ServerClock
@@ -136,6 +141,9 @@ fun ChatScreen(
 
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showMathEditor by remember { mutableStateOf(false) }
+    var editingFormulaIndex by remember { mutableStateOf<Int?>(null) }
+    var editingFormulaNode by remember { mutableStateOf<MathFormulaNode?>(null) }
     val relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl)
 
     LaunchedEffect(toastMessage) {
@@ -638,6 +646,16 @@ fun ChatScreen(
                             }
                         },
                         onCancelStream = onCancelStream,
+                        onOpenMathEditor = {
+                            editingFormulaIndex = null
+                            editingFormulaNode = null
+                            showMathEditor = true
+                        },
+                        onEditFormula = { index, node ->
+                            editingFormulaIndex = index
+                            editingFormulaNode = node
+                            showMathEditor = true
+                        },
                     )
                 },
             ) { innerPadding ->
@@ -722,6 +740,62 @@ fun ChatScreen(
         }
     }
 
+    if (showMathEditor) {
+        Dialog(
+            onDismissRequest = {
+                showMathEditor = false
+                editingFormulaIndex = null
+                editingFormulaNode = null
+            },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth(0.94f),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 640.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Text(
+                            text = "Tutup",
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clickable { showMathEditor = false }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        )
+                    }
+                    MathEditor(
+                        initialNode = editingFormulaNode,
+                        onInsertFormula = { latex ->
+                            val formulaIndex = editingFormulaIndex
+                            if (formulaIndex == null) {
+                                onComposerChange(appendFormulaToComposerText(composerText, latex))
+                            } else {
+                                onComposerChange(
+                                    replaceMathDraftFormula(composerText, formulaIndex, latex),
+                                )
+                            }
+                            showMathEditor = false
+                            editingFormulaIndex = null
+                            editingFormulaNode = null
+                        },
+                    )
+                }
+            }
+        }
+    }
+
     if (showModelSheet) {
         ModelSelectorSheet(
             selectedModelId = session.selectedModelId,
@@ -742,6 +816,8 @@ private fun VoucherGatedComposer(
     attachmentControls: @Composable () -> Unit,
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
+    onOpenMathEditor: () -> Unit,
+    onEditFormula: (Int, MathFormulaNode) -> Unit,
     hasAttachments: Boolean,
 ) {
     var countdownTick by remember(session.sessionToken, session.expiresAtUtcMs) {
@@ -773,5 +849,13 @@ private fun VoucherGatedComposer(
         attachmentControls = attachmentControls,
         onSend = onSend,
         onCancelStream = onCancelStream,
+        onOpenMathEditor = onOpenMathEditor,
+        draftPreview = {
+            MathDraftPreview(
+                value = value,
+                onEditFormula = onEditFormula,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
     )
 }
