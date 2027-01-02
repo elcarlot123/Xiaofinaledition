@@ -710,7 +710,9 @@ fun ChatScreen(
                                     onTogglePin = onTogglePin,
                                     onForkFromHere = onForkFromMessage,
                                     onAskSelectedMessage = onAskSelectedMessage,
-                                    onPasteMessageToComposer = onComposerChange,
+                                    onPasteMessageToComposer = { pasted ->
+                                        onComposerChange(if (composerText.isBlank()) pasted else composerText + pasted)
+                                    },
                                 )
                             }
                         }
