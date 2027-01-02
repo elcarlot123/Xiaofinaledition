@@ -211,7 +211,7 @@ private fun OperatorVisual(
     }
 }
 
-private fun MathFormulaNode.replaceSlot(
+internal fun MathFormulaNode.replaceSlot(
     path: List<Int>,
     replacement: MathFormulaNode,
 ): MathFormulaNode {
