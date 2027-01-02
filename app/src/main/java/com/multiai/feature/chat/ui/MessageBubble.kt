@@ -4,6 +4,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.Selection
+import android.text.Spannable
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
@@ -431,6 +433,7 @@ private fun MarkdownText(
                         menu.add(0, 9103, 2, "Select all")
                         menu.add(0, 9101, 10, "Ask AI in this chat")
                         menu.add(0, 9102, 11, "Ask AI in a new chat")
+                        menu.add(0, 9104, 12, "Insert into composer")
                         return true
                     }
 
@@ -439,7 +442,7 @@ private fun MarkdownText(
                     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
                         val renderedText = selectableView.text
                         if (item.itemId == 9103) {
-                            selectableView.setSelection(0, renderedText.length)
+                            (renderedText as? Spannable)?.let { Selection.setSelection(it, 0, it.length) }
                             return true
                         }
                         val start = selectableView.selectionStart
@@ -460,6 +463,11 @@ private fun MarkdownText(
                                 val inNewThread = item.itemId == 9102
                                 mode.finish()
                                 if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
+                                return true
+                            }
+                            9104 -> {
+                                mode.finish()
+                                if (selected.isNotBlank()) onPasteMessageToComposer(selected)
                                 return true
                             }
                             else -> return false
