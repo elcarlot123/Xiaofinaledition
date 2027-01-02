@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -446,6 +447,9 @@ private fun MarkdownText(
     val padHorizontalPx = with(density) { 6.dp.toPx() }
     val padVerticalPx = with(density) { 2.dp.toPx() }
     val cornerRadiusPx = with(density) { inlineCodeRadius.toPx() }
+    val latestSourceText = rememberUpdatedState(sourceText)
+    val latestAskSelected = rememberUpdatedState(onAskSelectedMessage)
+    val latestPasteSelected = rememberUpdatedState(onPasteMessageToComposer)
     val pillBgArgb = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f).toArgb()
     val pillTextArgb = MaterialTheme.colorScheme.onSurface.toArgb()
 
@@ -512,24 +516,24 @@ private fun MarkdownText(
                         if (start < 0 || end <= start || end > renderedText.length) return false
                         val selected = MarkdownMathSyntax.restoreLatexSourceForCopy(
                             renderedText.subSequence(start, end).toString(),
-                            sourceText,
+                            latestSourceText.value,
                         )
                         when (item.itemId) {
                             9100 -> {
                                 val clipboard = viewContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("selected message text", selected))
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("selected message text", SecretRedactor.redact(selected)))
                                 mode.finish()
                                 return true
                             }
                             9101, 9102 -> {
                                 val inNewThread = item.itemId == 9102
                                 mode.finish()
-                                if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
+                                if (selected.isNotBlank()) latestAskSelected.value(selected, inNewThread)
                                 return true
                             }
                             9104 -> {
                                 mode.finish()
-                                if (selected.isNotBlank()) onPasteMessageToComposer(selected)
+                                if (selected.isNotBlank()) latestPasteSelected.value(selected)
                                 return true
                             }
                             else -> return false
