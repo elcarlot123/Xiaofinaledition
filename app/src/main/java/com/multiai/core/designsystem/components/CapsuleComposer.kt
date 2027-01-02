@@ -65,6 +65,7 @@ fun CapsuleComposer(
         object : DragAndDropTarget {
             override fun onDrop(event: androidx.compose.ui.draganddrop.DragAndDropEvent): Boolean {
                 val clip = event.toAndroidDragEvent().clipData ?: return false
+                if (clip.itemCount == 0) return false
                 val droppedText = clip.getItemAt(0).coerceToText(context).toString()
                 if (droppedText.isBlank()) return false
                 onValueChange(if (value.isBlank()) droppedText else value.trimEnd() + "\n" + droppedText)
