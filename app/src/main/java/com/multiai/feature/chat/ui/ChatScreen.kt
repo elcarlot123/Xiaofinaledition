@@ -782,14 +782,9 @@ fun ChatScreen(
                             if (formulaIndex == null) {
                                 onComposerChange(appendFormulaToComposerText(composerText, latex))
                             } else {
-                                val updatedSegments = parseMathDraftSegments(composerText).mapIndexed { index, segment ->
-                                    if (index == formulaIndex) {
-                                        MathDraftSegment.Formula(MathLatexParser.parse(latex).asNode())
-                                    } else {
-                                        segment
-                                    }
-                                }
-                                onComposerChange(serializeMathDraftSegments(updatedSegments))
+                                onComposerChange(
+                                    replaceMathDraftFormula(composerText, formulaIndex, latex),
+                                )
                             }
                             showMathEditor = false
                             editingFormulaIndex = null
