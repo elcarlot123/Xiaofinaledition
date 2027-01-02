@@ -7,6 +7,29 @@ package com.multiai.feature.chat.ui
  * `$$` delimiters on separate lines. Markdown code spans and existing display math are preserved.
  */
 internal object MarkdownMathSyntax {
+    /**
+     * Restores the user's original LaTeX delimiters when a selected rendered formula
+     * is copied. Markwon normalizes delimiters before rendering, so the source form
+     * must be recovered from the original message rather than copied from the span.
+     */
+    fun restoreLatexSourceForCopy(selectedText: String, originalSource: String): String {
+        if (selectedText.isEmpty() || originalSource.isEmpty()) return selectedText
+        val mathPattern = Regex("""\\\\\\((.+?)\\\\\\)|\\\\\\[(.+?)\\\\\\]|\\$\\$(.+?)\\$\\$|(?<!\\\\)\\$([^$\\n]+)\\$""", setOf(RegexOption.DOT_MATCHES_ALL))
+        var restored = selectedText
+        mathPattern.findAll(originalSource).forEach { match ->
+            val body = (1..4).firstNotNullOfOrNull { index -> match.groups[index]?.value } ?: return@forEach
+            if (body.isBlank()) return@forEach
+            val original = match.value
+            val normalized = "$" + body + "$"
+            if (restored.contains(normalized)) {
+                restored = restored.replace(normalized, original)
+            } else if (restored.contains(body)) {
+                restored = restored.replaceFirst(body, original)
+            }
+        }
+        return restored
+    }
+
     fun normalizeInlineLatex(source: String): String {
         val output = StringBuilder(source.length + 16)
         var index = 0
