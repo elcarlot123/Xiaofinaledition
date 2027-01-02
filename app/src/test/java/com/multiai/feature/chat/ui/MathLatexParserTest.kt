@@ -49,4 +49,18 @@ class MathLatexParserTest {
         assertEquals("\\sqrt{x}", root.asNode().toLatex())
     }
 
+    @Test
+    fun parsesSubscriptAsEditableStructure() {
+        val parsed = MathLatexParser.parse("x_{i}")
+        assertEquals("{x}_{i}", parsed.asNode().toLatex())
+        assertTrue(parsed.consumedAll)
+        assertTrue(parsed.asNode() is MathFormulaNode.Subscript)
+    }
+
+    @Test
+    fun parsesMixedTextAndStructuredFormula() {
+        val parsed = MathLatexParser.parse("Luas = \\frac{p}{l}")
+        assertEquals("Luas = \\frac{p}{l}", parsed.asNode().toLatex())
+        assertTrue(parsed.asNode() is MathFormulaNode.Sequence)
+    }
 }
