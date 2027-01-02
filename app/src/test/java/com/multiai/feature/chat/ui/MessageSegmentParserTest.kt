@@ -33,4 +33,17 @@ class MessageSegmentParserTest {
         assertTrue(segments.first() is MessageSegment.Prose)
         assertTrue(segments.last() is MessageSegment.Prose)
     }
+
+    @Test
+    fun indentedListContentIsNotACodeBlock() {
+        for (source in listOf("1. Buka\n    - pilih menu\n2. Selesai", "1. Satu\n\n    lanjutan\n2. Dua")) {
+            assertTrue(splitIntoSegments(source, false).all { it is MessageSegment.Prose })
+        }
+    }
+
+    @Test
+    fun oneLineBackticksAtLineStartDoNotSwallowText() {
+        val segments = splitIntoSegments("```ls -la``` lalu enter.\nBaris dua.", false)
+        assertTrue(segments.single() is MessageSegment.Prose)
+    }
 }
