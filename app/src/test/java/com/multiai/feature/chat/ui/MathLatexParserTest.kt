@@ -131,4 +131,21 @@ class MathLatexParserTest {
         val parsed = MathLatexParser.parse("{a+b}^2").asNode()
         assertEquals("{a+b}^{2}", parsed.toLatex())
     }
+
+    @Test
+    fun nestedFormulaSlotsHaveUniquePaths() {
+        val formula = MathLatexParser.parse("\\frac{\\sqrt{x}}{y^2}").asNode()
+        val paths = formula.slots().map { it.path }
+        assertEquals(paths.size, paths.distinct().size)
+        assertTrue(paths.contains(listOf(0, 0)))
+        assertTrue(paths.contains(listOf(1, 1)))
+    }
+
+    @Test
+    fun combinedScriptsExposeDistinctEditablePaths() {
+        val formula = MathLatexParser.parse("x_i^2").asNode()
+        val paths = formula.slots().map { it.path }
+        assertEquals(paths.size, paths.distinct().size)
+    }
+
 }
