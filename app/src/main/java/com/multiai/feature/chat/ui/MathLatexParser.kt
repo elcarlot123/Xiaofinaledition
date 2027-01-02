@@ -96,7 +96,12 @@ object MathLatexParser {
             skipWhitespace()
             if (peek() == '{') return parseGroup()
             if (atEnd()) return MathFormulaNode.Text("")
-            return parseAtom()
+            // An unbraced TeX argument is one token, not the entire following
+            // plain-text run (for example, \\frac ab means {a}/{b}).
+            if (peek() == '\\\\') return parseAtom()
+            val start = index
+            index++
+            return MathFormulaNode.Text(input.substring(start, index))
         }
 
         private fun skipWhitespace() {
