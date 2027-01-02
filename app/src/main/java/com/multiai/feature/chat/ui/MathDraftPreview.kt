@@ -205,39 +205,23 @@ private fun looksLikeCurrencyAmount(expression: String): Boolean {
  * Replaces only the selected formula token in the original draft. All text and
  * other formula tokens remain byte-for-byte unchanged.
  */
+/**
+ * Replaces only the indexed delimited math token. Text and all untouched
+ * formulas are copied from the original source without serialization.
+ */
 fun replaceMathDraftFormula(
     source: String,
     formulaIndex: Int,
     replacementLatex: String,
 ): String {
     if (formulaIndex < 0 || replacementLatex.isBlank()) return source
-    val segments = parseMathDraftSegments(source)
-    var tokenIndex = 0
-    var cursor = 0
-    for (segment in segments) {
-        val raw = when (segment) {
-            is MathDraftSegment.Text -> segment.value
-            is MathDraftSegment.Formula -> {
-                val formula = findNextDelimitedFormula(source, cursor)
-                if (formula == null) return source
-                if (tokenIndex == formulaIndex) {
-                    return source.replaceRange(
-                        formula.first,
-                        formula.second,
-                        "$" + replacementLatex + "$",
-                    )
-                }
-                tokenIndex++
-                source.substring(formula.first, formula.second)
-            }
-        }
-        cursor += raw.length
-    }
-    return source
+    val range = findDelimitedFormulaRanges(source).getOrNull(formulaIndex) ?: return source
+    return source.replaceRange(range.first, range.last + 1, "$" + replacementLatex + "$")
 }
 
-private fun findNextDelimitedFormula(source: String, fromIndex: Int): Pair<Int, Int>? {
-    var index = fromIndex
+private fun findDelimitedFormulaRanges(source: String): List<IntRange> {
+    val ranges = mutableListOf<IntRange>()
+    var index = 0
     while (index < source.length) {
         if (source[index] == '`') {
             val run = countRun(source, index, '`')
@@ -246,31 +230,51 @@ private fun findNextDelimitedFormula(source: String, fromIndex: Int): Pair<Int, 
                 index = close + run
                 continue
             }
+            index += run
+            continue
         }
-        if (source[index] == '$' && !isEscapedMathDelimiter(source, index)) {
-            val delimiter = if (source.startsWith("$$", index)) "$$" else "$"
-            val bodyStart = index + delimiter.length
-            val close = findDollarClosing(source, delimiter, bodyStart)
-            if (close >= 0) {
-                if (delimiter == "$") {
-                    val previous = source.getOrNull(close - 1)
-                    val next = source.getOrNull(close + 1)
-                    if (
-                        previous == null ||
-                        previous.isWhitespace() ||
-                        next?.isDigit() == true ||
-                        looksLikeCurrencyAmount(source.substring(bodyStart, close))
-                    ) {
-                        index = close + 1
-                        continue
-                    }
-                }
-                return index to (close + delimiter.length)
+        if (source[index] != '$' || isEscapedMathDelimiter(source, index)) {
+            index++
+            continue
+        }
+
+        val delimiter = if (source.startsWith("$$", index)) "$$" else "$"
+        val bodyStart = index + delimiter.length
+        if (delimiter == "$" && (
+                bodyStart >= source.length ||
+                    source[bodyStart].isWhitespace() ||
+                    source[bodyStart] == '$'
+            )
+        ) {
+            index++
+            continue
+        }
+
+        val close = findDollarClosing(source, delimiter, bodyStart)
+        if (close < 0) {
+            index += delimiter.length
+            continue
+        }
+        if (delimiter == "$") {
+            val previous = source.getOrNull(close - 1)
+            val next = source.getOrNull(close + 1)
+            if (
+                previous == null ||
+                previous.isWhitespace() ||
+                next?.isDigit() == true ||
+                looksLikeCurrencyAmount(source.substring(bodyStart, close))
+            ) {
+                index = close + 1
+                continue
             }
         }
-        index++
+
+        if (source.substring(bodyStart, close).isNotBlank()) {
+            ranges += index..(close + delimiter.length - 1)
+        }
+        index = close + delimiter.length
     }
-    return null
+    return ranges
 }
 
 fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
