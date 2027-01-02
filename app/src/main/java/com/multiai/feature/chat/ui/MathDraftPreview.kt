@@ -260,10 +260,13 @@ private fun findClosingFenceRun(
  */
 fun replaceMathDraftFormula(
     source: String,
-    formulaIndex: Int,
+    segmentIndex: Int,
     replacementLatex: String,
 ): String {
-    if (formulaIndex < 0 || replacementLatex.isBlank()) return source
+    if (segmentIndex < 0 || replacementLatex.isBlank()) return source
+    val segments = parseMathDraftSegments(source)
+    if (segments.getOrNull(segmentIndex) !is MathDraftSegment.Formula) return source
+    val formulaIndex = segments.take(segmentIndex).count { it is MathDraftSegment.Formula }
     val token = scanDelimitedMathTokens(source).getOrNull(formulaIndex) ?: return source
     return source.replaceRange(
         token.start,
