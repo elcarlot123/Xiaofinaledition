@@ -55,10 +55,11 @@ class MathDraftPreviewTest {
 
     @Test
     fun ignoresEscapedDollarAndMathInsideCodeSpans() {
-        val escaped = parseMathDraftSegments("Price: \\$5 and literal \\$x^2\\$")
-        assertEquals(listOf(MathDraftSegment.Text("Price: \\$5 and literal \\$x^2\\$")), escaped)
-        val code = parseMathDraftSegments("Use `\$x^2\$` and ```\n\$\$y\$\$\n```")
-        assertEquals(listOf(MathDraftSegment.Text("Use `\$x^2\$` and ```\n\$\$y\$\$\n```")), code)
+        val escapedDollar = "\\\\" + "\$"
+        val escaped = parseMathDraftSegments("Price: " + escapedDollar + "5 and literal " + escapedDollar + "x^2" + escapedDollar)
+        assertEquals(listOf(MathDraftSegment.Text("Price: " + escapedDollar + "5 and literal " + escapedDollar + "x^2" + escapedDollar)), escaped)
+        val code = parseMathDraftSegments("Use `" + "\$" + "x^2" + "\$" + "` and ```\n" + "\$\$" + "y" + "\$\$" + "\n```")
+        assertEquals(listOf(MathDraftSegment.Text("Use `" + "\$" + "x^2" + "\$" + "` and ```\n" + "\$\$" + "y" + "\$\$" + "\n```")), code)
     }
     @Test
     fun leavesCurrencyRangesAsPlainText() {
