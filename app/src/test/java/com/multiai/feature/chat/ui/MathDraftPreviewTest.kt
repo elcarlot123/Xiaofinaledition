@@ -54,6 +54,22 @@ class MathDraftPreviewTest {
     }
 
     @Test
+    fun recognizesStandaloneLatexCommandsWithWhitespaceInsideArguments() {
+        val fraction = parseMathDraftSegments("\\frac{a + b}{c}")
+        assertEquals(1, fraction.size)
+        assertTrue(fraction.single() is MathDraftSegment.Formula)
+
+        val root = parseMathDraftSegments("\\sqrt{x + y}")
+        assertEquals(1, root.size)
+        assertTrue(root.single() is MathDraftSegment.Formula)
+
+        assertEquals(
+            listOf(MathDraftSegment.Text("A note about x_i and y^2")),
+            parseMathDraftSegments("A note about x_i and y^2"),
+        )
+    }
+
+    @Test
     fun ignoresEscapedDollarAndMathInsideCodeSpans() {
         val escapedDollar = "\\\\" + "\$"
         val escaped = parseMathDraftSegments("Price: " + escapedDollar + "5 and literal " + escapedDollar + "x^2" + escapedDollar)
