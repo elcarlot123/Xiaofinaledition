@@ -146,6 +146,22 @@ class MathDraftPreviewTest {
     }
 
     @Test
+    fun replacementUsesPreviewSegmentIndexNotFormulaOrdinal() {
+        val source = "first text \\$a\\$ middle text \\$b\\$ ending \\$c\\$"
+        val expected = "first text \\$a\\$ middle text \\$b\\$ ending \\$updated\\$"
+        val segments = parseMathDraftSegments(source)
+        assertEquals(5, segments.size)
+        assertEquals(expected, replaceMathDraftFormula(source, 4, "updated"))
+    }
+
+    @Test
+    fun textSegmentIndexCannotAccidentallyReplaceAFormula() {
+        val source = "leading \\$a\\$ trailing"
+        assertEquals(source, replaceMathDraftFormula(source, 0, "changed"))
+        assertEquals(source, replaceMathDraftFormula(source, 2, "changed"))
+    }
+
+    @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
     }
