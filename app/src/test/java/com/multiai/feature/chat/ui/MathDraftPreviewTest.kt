@@ -135,6 +135,20 @@ class MathDraftPreviewTest {
     }
 
     @Test
+    fun replacesFormulaAfterCodeSpanWithoutCountingCodeMath() {
+        val source = "code `$ignored$` then \\$x\\$ plus \\$y\\$"
+        val expected = "code `$ignored$` then \\$x\\$ plus \\$z\\$"
+        assertEquals(expected, replaceMathDraftFormula(source, 1, "z"))
+    }
+
+    @Test
+    fun replacesDisplayFormulaByOriginalRange() {
+        val source = "before \\$x\\$ and \\$\\$a+b\\$\\$ end"
+        val expected = "before \\$x\\$ and \\$result\\$ end"
+        assertEquals(expected, replaceMathDraftFormula(source, 1, "result"))
+    }
+
+    @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
     }
