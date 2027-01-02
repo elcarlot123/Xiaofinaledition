@@ -14,13 +14,13 @@ internal object MarkdownMathSyntax {
      */
     fun restoreLatexSourceForCopy(selectedText: String, originalSource: String): String {
         if (selectedText.isEmpty() || originalSource.isEmpty()) return selectedText
-        val mathPattern = Regex("""\\\\\\((.+?)\\\\\\)|\\\\\\[(.+?)\\\\\\]|\\$\\$(.+?)\\$\\$|(?<!\\\\)\\$([^$\\n]+)\\$""", setOf(RegexOption.DOT_MATCHES_ALL))
+        val mathPattern = Regex("""\\\((.+?)\\\)|\\\[(.+?)\\\]|\$\$(.+?)\$\$|(?<!\\)\$([^$\n]+)\$""", setOf(RegexOption.DOT_MATCHES_ALL))
         var restored = selectedText
         mathPattern.findAll(originalSource).forEach { match ->
             val body = (1..4).firstNotNullOfOrNull { index -> match.groups[index]?.value } ?: return@forEach
             if (body.isBlank()) return@forEach
             val original = match.value
-            val normalized = "$" + body + "$"
+            val normalized = "$" + "$" + body + "$" + "$"
             if (restored.contains(normalized)) {
                 restored = restored.replace(normalized, original)
             } else if (restored.contains(body)) {
