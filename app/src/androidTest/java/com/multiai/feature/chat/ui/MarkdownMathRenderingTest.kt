@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.latex.JLatexAsyncDrawableSpan
 import io.noties.markwon.ext.latex.JLatexMathPlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -17,7 +18,8 @@ class MarkdownMathRenderingTest {
     fun markwonCreatesLatexSpanAndSelectionRestoresOriginalDelimiter() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val markwon = Markwon.builder(context)
-            .usePlugin(JLatexMathPlugin.create())
+            .usePlugin(JLatexMathPlugin.create(48f) { it.inlinesEnabled(true) })
+            .usePlugin(MarkwonInlineParserPlugin.create())
             .build()
         val source = "Before \\(x+1\\) after"
         val normalized = MarkdownMathSyntax.normalize(source)
@@ -34,7 +36,7 @@ class MarkdownMathRenderingTest {
             MarkdownMathSyntax.FormulaRange(
                 rendered.getSpanStart(span),
                 rendered.getSpanEnd(span),
-                span.drawable().destination,
+                span.getDrawable().getDestination(),
             )
         }
         val restored = MarkdownMathSyntax.restoreSelection(
