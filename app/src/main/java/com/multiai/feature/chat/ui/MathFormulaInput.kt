@@ -134,6 +134,12 @@ private fun FormulaVisual(
                     FormulaVisual(node.exponent, path + 1, slots, onSlotSelected)
                 }
             }
+            is MathFormulaNode.Subscript -> Row(verticalAlignment = Alignment.Bottom) {
+                FormulaVisual(node.base, path + 0, slots, onSlotSelected)
+                Box(Modifier.padding(start = 1.dp, bottom = 1.dp)) {
+                    FormulaVisual(node.index, path + 1, slots, onSlotSelected)
+                }
+            }
             is MathFormulaNode.Integral -> OperatorVisual(
                 symbol = "∫",
                 lower = node.lower,
@@ -207,6 +213,11 @@ private fun MathFormulaNode.replaceSlot(
         is MathFormulaNode.Power -> when (head) {
             0 -> copy(base = base.replaceSlot(tail, replacement))
             1 -> copy(exponent = exponent.replaceSlot(tail, replacement))
+            else -> this
+        }
+        is MathFormulaNode.Subscript -> when (head) {
+            0 -> copy(base = base.replaceSlot(tail, replacement))
+            1 -> copy(index = index.replaceSlot(tail, replacement))
             else -> this
         }
         is MathFormulaNode.Integral -> copy(
