@@ -80,10 +80,7 @@ object MathLatexParser {
                 }
                 val scriptedAtom = when {
                     superscript != null && subscript != null ->
-                        MathFormulaNode.Subscript(
-                            MathFormulaNode.Power(atom, requireNotNull(superscript)),
-                            requireNotNull(subscript),
-                        )
+                        MathFormulaNode.Scripts(atom, superscript, subscript)
                     superscript != null -> MathFormulaNode.Power(atom, requireNotNull(superscript))
                     subscript != null -> MathFormulaNode.Subscript(atom, requireNotNull(subscript))
                     else -> atom
