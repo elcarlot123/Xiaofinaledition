@@ -247,52 +247,18 @@ private fun findNextDelimitedFormula(source: String, fromIndex: Int): Pair<Int, 
                 continue
             }
         }
-        if (source[index] == '(segments: List<MathDraftSegment>): String =
-    segments.joinToString(separator = "") { segment ->
-        when (segment) {
-            is MathDraftSegment.Text -> segment.value
-            is MathDraftSegment.Formula -> "$" + segment.node.toLatex() + "$"
-        }
-    }
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun MathDraftPreview(value: String, onEditFormula: (index: Int, node: MathFormulaNode) -> Unit, modifier: Modifier = Modifier) {
-    val segments = remember(value) { parseMathDraftSegments(value) }
-    if (segments.none { it is MathDraftSegment.Formula }) return
-
-    Surface(modifier = modifier, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f), shape = MaterialTheme.shapes.small) {
-        androidx.compose.foundation.layout.Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(text = "Pratinjau rumus", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                segments.forEachIndexed { index, segment ->
-                    when (segment) {
-                        is MathDraftSegment.Text -> if (segment.value.isNotEmpty()) {
-                            Text(text = segment.value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-                        }
-                        is MathDraftSegment.Formula -> Surface(onClick = { onEditFormula(index, segment.node) }, color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.extraSmall) {
-                            androidx.compose.foundation.layout.Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
-                                MathFormulaDisplay(segment.node)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
- && !isEscapedMathDelimiter(source, index)) {
-            val delimiter = if (source.startsWith("$", index)) "$" else "$"
+        if (source[index] == '$' && !isEscapedMathDelimiter(source, index)) {
+            val delimiter = if (source.startsWith("$$", index)) "$$" else "$"
             val bodyStart = index + delimiter.length
             val close = findDollarClosing(source, delimiter, bodyStart)
             if (close >= 0) {
                 if (delimiter == "$") {
                     val previous = source.getOrNull(close - 1)
                     val next = source.getOrNull(close + 1)
-                    if (previous == null || previous.isWhitespace() || next?.isDigit() == true ||
+                    if (
+                        previous == null ||
+                        previous.isWhitespace() ||
+                        next?.isDigit() == true ||
                         looksLikeCurrencyAmount(source.substring(bodyStart, close))
                     ) {
                         index = close + 1
