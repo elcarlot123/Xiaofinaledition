@@ -1651,18 +1651,24 @@ class ChatViewModel(
         _streamingMessageId.value = null
     }
 
-    fun askSelectedMessage(target: MessageEntity, inNewThread: Boolean) {
-        if (_streamingMessageId.value != null) return
+    fun askSelectedMessage(selectedText: String, inNewThread: Boolean) {
+        val prompt = selectedText.trim()
+        if (prompt.isEmpty() || _streamingMessageId.value != null) return
         if (inNewThread) _activeThreadId.value = null
-        _composerText.value = target.content
-        sendMessage(isolatedPrompt = true)
+        sendMessage(
+            isolatedPrompt = true,
+            messageOverride = prompt,
+            clearComposer = false,
+        )
     }
 
     fun sendMessage(
         attachmentParts: List<Map<String, Any>> = emptyList(),
         isolatedPrompt: Boolean = false,
+        messageOverride: String? = null,
+        clearComposer: Boolean = true,
     ) {
-        val text = _composerText.value.trim()
+        val text = (messageOverride ?: _composerText.value).trim()
         val snap = sessionStore.sessionState.value
         if ((text.isEmpty() && attachmentParts.isEmpty()) || !snap.chatEnabled || _streamingMessageId.value != null) return
         if (attachmentParts.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(snap.relayBaseUrl)) {
@@ -1688,7 +1694,7 @@ class ChatViewModel(
             return
         }
 
-        _composerText.value = ""
+        if (clearComposer) _composerText.value = ""
 
         activeStreamJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
