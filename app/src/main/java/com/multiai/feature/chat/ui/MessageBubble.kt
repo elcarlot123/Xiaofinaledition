@@ -78,7 +78,7 @@ import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import kotlinx.coroutines.delay
 import org.commonmark.node.Code
 
-private sealed interface MessageSegment {
+internal sealed interface MessageSegment {
     data class Prose(val text: String) : MessageSegment
     data class CodeBlock(val language: String, val code: String) : MessageSegment
 }
@@ -175,7 +175,15 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
     while (index < lines.size) {
         val line = lines[index]
         val fence = Regex("^ {0,3}(`{3,}|~{3,})(.*)$").matchEntire(line)
-        if (fence != null) {
+        // A same-line closing run is an inline code span (e.g. ```ls -la```),
+        // not a fenced block. Leave it to Markwon's inline parser.
+        val hasSameLineCloser = fence?.let { match ->
+            val marker = match.groupValues[1]
+            val tail = match.groupValues[2]
+            Regex("(?<!`)${Regex.escape(marker.first().toString())}{${marker.length},}\\\\s*$")
+                .containsMatchIn(tail)
+        } ?: false
+        if (fence != null && !hasSameLineCloser) {
             flushProse()
             val marker = fence.groupValues[1]
             val language = fence.groupValues[2].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
