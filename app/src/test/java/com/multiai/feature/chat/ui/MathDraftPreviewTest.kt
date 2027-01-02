@@ -60,7 +60,6 @@ class MathDraftPreviewTest {
         val code = parseMathDraftSegments("Use `\$x^2\$` and ```\n\$\$y\$\$\n```")
         assertEquals(listOf(MathDraftSegment.Text("Use `\$x^2\$` and ```\n\$\$y\$\$\n```")), code)
     }
-
     @Test
     fun leavesCurrencyRangesAsPlainText() {
         assertEquals(listOf(MathDraftSegment.Text("Cost: \$100 and \$200")), parseMathDraftSegments("Cost: \$100 and \$200"))
