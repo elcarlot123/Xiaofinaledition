@@ -97,9 +97,14 @@ private fun FormulaVisual(
 ) {
     val slotIndex = slots.indexOfFirst { it.path == path }
     Box(
-        modifier = Modifier.clickable(enabled = slotIndex >= 0) {
-            if (slotIndex >= 0) onSlotSelected(slotIndex)
-        },
+        modifier = Modifier
+            .clickable(enabled = slotIndex >= 0) {
+                if (slotIndex >= 0) onSlotSelected(slotIndex)
+            }
+            .then(
+                if (slotIndex >= 0) Modifier.testTag("math_visual_slot_$slotIndex")
+                else Modifier,
+            ),
     ) {
         when (node) {
             is MathFormulaNode.Text -> {
