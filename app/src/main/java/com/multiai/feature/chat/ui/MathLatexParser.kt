@@ -3,7 +3,7 @@ package com.multiai.feature.chat.ui
 /**
  * Small recursive-descent parser for the math commands accepted by the composer.
  *
- * Supported commands: \\frac, \\sqrt, \\int, \\sum, groups, powers, and subscripts.
+ * Supported commands: \frac, \sqrt, \int, \sum, groups, powers, and subscripts.
  * Unsupported commands are preserved as literal text instead of being dropped.
  */
 object MathLatexParser {
@@ -31,32 +31,18 @@ object MathLatexParser {
             while (!atEnd()) {
                 if (stopAtBrace && peek() == '}') break
                 val atom = parseAtom()
-                var scripted: MathFormulaNode = atom
-                // TeX scripts belong to the immediately preceding atom only.
-                // A single atom can carry both scripts in either source order.
-                var sawPower = false
-                var sawSubscript = false
-                while (peek() == '^' || peek() == '_') {
-                    when (val marker = input[index++]) {
-                        '^' -> {
-                            if (sawPower) {
-                                index--
-                                break
-                            }
-                            scripted = MathFormulaNode.Power(scripted, parseArgument())
-                            sawPower = true
-                        }
-                        '_' -> {
-                            if (sawSubscript) {
-                                index--
-                                break
-                            }
-                            scripted = MathFormulaNode.Subscript(scripted, parseArgument())
-                            sawSubscript = true
-                        }
+                // One postfix is consumed here; repeated scripts are handled in D4.
+                result += when (peek()) {
+                    '^' -> {
+                        index++
+                        MathFormulaNode.Power(atom, parseArgument())
                     }
+                    '_' -> {
+                        index++
+                        MathFormulaNode.Subscript(atom, parseArgument())
+                    }
+                    else -> atom
                 }
-                result += scripted
             }
             return compact(result)
         }
