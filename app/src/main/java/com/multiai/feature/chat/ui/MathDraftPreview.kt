@@ -34,7 +34,31 @@ private data class DraftSegmentRange(
 private fun scanDraftSegmentRanges(value: String): List<DraftSegmentRange> {
     if (value.isEmpty()) return emptyList()
     val tokens = scanDelimitedMathTokens(value)
-    if (tokens.isEmpty()) return listOf(DraftSegmentRange(0, value.length))
+    if (tokens.isEmpty()) {
+        val trimmed = value.trim()
+        if (trimmed.isNotEmpty() && looksLikeStandaloneLatex(trimmed)) {
+            val start = value.indexOf(trimmed)
+            val end = start + trimmed.length
+            return buildList {
+                if (start > 0) add(DraftSegmentRange(0, start))
+                add(
+                    DraftSegmentRange(
+                        start,
+                        end,
+                        DelimitedMathToken(
+                            start = start,
+                            endExclusive = end,
+                            bodyStart = start,
+                            bodyEnd = end,
+                            delimiter = "$",
+                        ),
+                    ),
+                )
+                if (end < value.length) add(DraftSegmentRange(end, value.length))
+            }
+        }
+        return listOf(DraftSegmentRange(0, value.length))
+    }
 
     val ranges = mutableListOf<DraftSegmentRange>()
     var cursor = 0
@@ -54,18 +78,6 @@ private fun scanDraftSegmentRanges(value: String): List<DraftSegmentRange> {
 fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
     if (value.isEmpty()) return emptyList()
     val ranges = scanDraftSegmentRanges(value)
-    if (ranges.size == 1 && ranges.single().token == null) {
-        val trimmed = value.trim()
-        if (trimmed.isNotEmpty() && looksLikeStandaloneLatex(trimmed)) {
-            val start = value.indexOf(trimmed)
-            return buildList {
-                if (start > 0) add(MathDraftSegment.Text(value.substring(0, start)))
-                add(MathDraftSegment.Formula(MathLatexParser.parse(trimmed).asNode()))
-                val end = start + trimmed.length
-                if (end < value.length) add(MathDraftSegment.Text(value.substring(end)))
-            }
-        }
-    }
     return ranges.map { range ->
         val token = range.token
         if (token == null) {
