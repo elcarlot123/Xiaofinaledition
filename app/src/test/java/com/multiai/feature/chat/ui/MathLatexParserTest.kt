@@ -33,4 +33,11 @@ class MathLatexParserTest {
         val parsed = MathLatexParser.parse("\\alpha+z")
         assertEquals("\\alpha+z", parsed.asNode().toLatex())
     }
+    @Test
+    fun parsesEmptyOperatorBody() {
+        val parsed = MathLatexParser.parse("\\int")
+        assertEquals("\\int ", parsed.asNode().toLatex())
+        assertTrue(parsed.consumedAll)
+    }
+
 }
