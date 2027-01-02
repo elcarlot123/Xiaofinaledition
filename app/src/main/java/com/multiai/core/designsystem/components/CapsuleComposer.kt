@@ -60,11 +60,12 @@ fun CapsuleComposer(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val composerDropTarget = androidx.compose.runtime.remember(value, onValueChange) {
         object : DragAndDropTarget {
             override fun onDrop(event: androidx.compose.ui.draganddrop.DragAndDropEvent): Boolean {
                 val clip = event.toAndroidDragEvent().clipData ?: return false
-                val droppedText = clip.getItemAt(0).coerceToText(androidx.compose.ui.platform.LocalContext.current).toString()
+                val droppedText = clip.getItemAt(0).coerceToText(context).toString()
                 if (droppedText.isBlank()) return false
                 onValueChange(if (value.isBlank()) droppedText else value.trimEnd() + "\n" + droppedText)
                 return true
