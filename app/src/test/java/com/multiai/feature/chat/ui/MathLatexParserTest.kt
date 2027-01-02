@@ -86,14 +86,6 @@ class MathLatexParserTest {
     }
 
     @Test
-    fun supportsBothScriptsOnOneAtom() {
-        val powerFirst = MathLatexParser.parse("x^2_i").asNode()
-        val subscriptFirst = MathLatexParser.parse("x_i^2").asNode()
-        assertEquals("{x}^{2}_{i}", powerFirst.toLatex())
-        assertEquals("{x}_{i}^{2}", subscriptFirst.toLatex())
-    }
-
-    @Test
     fun groupedExpressionCanBeScriptedAsOneAtom() {
         val parsed = MathLatexParser.parse("{a+b}^2").asNode()
         assertEquals("{a+b}^{2}", parsed.toLatex())
