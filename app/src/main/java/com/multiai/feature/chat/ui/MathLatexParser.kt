@@ -98,7 +98,7 @@ object MathLatexParser {
             if (atEnd()) return MathFormulaNode.Text("")
             // An unbraced TeX argument is one token, not the entire following
             // plain-text run (for example, \\frac ab means {a}/{b}).
-            if (peek() == '\\\\') return parseAtom()
+            if (peek() == '\\') return parseAtom()
             val start = index
             index++
             return MathFormulaNode.Text(input.substring(start, index))
