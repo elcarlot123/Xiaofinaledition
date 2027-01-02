@@ -195,6 +195,7 @@ fun MessageBubble(
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromHere: (MessageEntity) -> Unit,
     onAskSelectedMessage: (MessageEntity, Boolean) -> Unit,
+    onPasteMessageToComposer: (String) -> Unit,
     modifier: Modifier = Modifier,
     codeBlockRadius: Dp = 22.dp,
     inlineCodeRadius: Dp = 8.dp,
@@ -463,6 +464,13 @@ fun MessageBubble(
                         text = { Text("Copy message") },
                         onClick = {
                             clipboard.setText(AnnotatedString(SecretRedactor.redact(message.content)))
+                            showMessageMenu = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Paste into composer") },
+                        onClick = {
+                            onPasteMessageToComposer(message.content)
                             showMessageMenu = false
                         },
                     )
