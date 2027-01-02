@@ -383,16 +383,17 @@ fun MessageBubble(
         if (!isStreaming) {
             Box {
                 Row(
-                    modifier = Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showMessageMenu = true
-                        },
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 2.dp),
-            ) {
+                    modifier = Modifier
+                        .padding(start = 2.dp)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showMessageMenu = true
+                            },
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                 IconButton(onClick = { onAskSelectedMessage(message, false) }, modifier = Modifier.testTag("ask_message_in_thread_button")) {
                     Icon(Icons.Rounded.Chat, contentDescription = stringResource(R.string.ask_message_in_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
