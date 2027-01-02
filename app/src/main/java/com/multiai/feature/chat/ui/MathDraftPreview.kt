@@ -200,6 +200,113 @@ private fun looksLikeCurrencyAmount(expression: String): Boolean {
     return true
 }
 
+
+/**
+ * Replaces only the selected formula token in the original draft. All text and
+ * other formula tokens remain byte-for-byte unchanged.
+ */
+fun replaceMathDraftFormula(
+    source: String,
+    formulaIndex: Int,
+    replacementLatex: String,
+): String {
+    if (formulaIndex < 0 || replacementLatex.isBlank()) return source
+    val segments = parseMathDraftSegments(source)
+    var tokenIndex = 0
+    var cursor = 0
+    for (segment in segments) {
+        val raw = when (segment) {
+            is MathDraftSegment.Text -> segment.value
+            is MathDraftSegment.Formula -> {
+                val formula = findNextDelimitedFormula(source, cursor)
+                if (formula == null) return source
+                if (tokenIndex == formulaIndex) {
+                    return source.replaceRange(
+                        formula.first,
+                        formula.second,
+                        "$" + replacementLatex + "$",
+                    )
+                }
+                tokenIndex++
+                source.substring(formula.first, formula.second)
+            }
+        }
+        cursor += raw.length
+    }
+    return source
+}
+
+private fun findNextDelimitedFormula(source: String, fromIndex: Int): Pair<Int, Int>? {
+    var index = fromIndex
+    while (index < source.length) {
+        if (source[index] == '`') {
+            val run = countRun(source, index, '`')
+            val close = findMatchingBacktickRun(source, index + run, run)
+            if (close >= 0) {
+                index = close + run
+                continue
+            }
+        }
+        if (source[index] == '(segments: List<MathDraftSegment>): String =
+    segments.joinToString(separator = "") { segment ->
+        when (segment) {
+            is MathDraftSegment.Text -> segment.value
+            is MathDraftSegment.Formula -> "$" + segment.node.toLatex() + "$"
+        }
+    }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MathDraftPreview(value: String, onEditFormula: (index: Int, node: MathFormulaNode) -> Unit, modifier: Modifier = Modifier) {
+    val segments = remember(value) { parseMathDraftSegments(value) }
+    if (segments.none { it is MathDraftSegment.Formula }) return
+
+    Surface(modifier = modifier, color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f), shape = MaterialTheme.shapes.small) {
+        androidx.compose.foundation.layout.Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(text = "Pratinjau rumus", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                segments.forEachIndexed { index, segment ->
+                    when (segment) {
+                        is MathDraftSegment.Text -> if (segment.value.isNotEmpty()) {
+                            Text(text = segment.value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        is MathDraftSegment.Formula -> Surface(onClick = { onEditFormula(index, segment.node) }, color = MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.extraSmall) {
+                            androidx.compose.foundation.layout.Box(modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                MathFormulaDisplay(segment.node)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+ && !isEscapedMathDelimiter(source, index)) {
+            val delimiter = if (source.startsWith("$", index)) "$" else "$"
+            val bodyStart = index + delimiter.length
+            val close = findDollarClosing(source, delimiter, bodyStart)
+            if (close >= 0) {
+                if (delimiter == "$") {
+                    val previous = source.getOrNull(close - 1)
+                    val next = source.getOrNull(close + 1)
+                    if (previous == null || previous.isWhitespace() || next?.isDigit() == true ||
+                        looksLikeCurrencyAmount(source.substring(bodyStart, close))
+                    ) {
+                        index = close + 1
+                        continue
+                    }
+                }
+                return index to (close + delimiter.length)
+            }
+        }
+        index++
+    }
+    return null
+}
+
 fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
     segments.joinToString(separator = "") { segment ->
         when (segment) {
