@@ -5,11 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,45 +14,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 /**
- * Standalone visual math editor.
- *
- * LaTeX is generated internally when [onInsertFormula] is invoked and is not
- * displayed as source text in the editor.
+ * Visual formula editor. Users edit structural slots, never a raw LaTeX source field.
+ * The resulting LaTeX is emitted only when the user inserts the formula.
  */
 @Composable
 fun MathEditor(
     onInsertFormula: (latex: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var structure by remember { mutableStateOf(MathStructure.FRACTION) }
-    var base by remember { mutableStateOf("x") }
-    var numerator by remember { mutableStateOf("a+b") }
-    var denominator by remember { mutableStateOf("c") }
-    var exponent by remember { mutableStateOf("2") }
-    var subscript by remember { mutableStateOf("i") }
-    var rootContent by remember { mutableStateOf("x+1") }
-    var lowerBound by remember { mutableStateOf("i=1") }
-    var upperBound by remember { mutableStateOf("n") }
-
-    val formulaLatex = remember(
-        structure, base, numerator, denominator, exponent,
-        subscript, rootContent, lowerBound, upperBound,
-    ) {
-        structure.toLatex(
-            base = base,
-            numerator = numerator,
-            denominator = denominator,
-            exponent = exponent,
-            subscript = subscript,
-            rootContent = rootContent,
-            lowerBound = lowerBound,
-            upperBound = upperBound,
-        )
+    var node by remember {
+        mutableStateOf(MathLatexParser.parse("\\frac{a+b}{c}").asNode())
     }
 
     Column(
@@ -67,19 +39,24 @@ fun MathEditor(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
+        Text(
+            text = "Pilih bentuk rumus, lalu ketuk bagian rumus untuk mengedit slotnya.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StructureButton("Pecahan", structure == MathStructure.FRACTION) {
-                structure = MathStructure.FRACTION
+            TemplateButton("Pecahan", node.toLatex() == "\\frac{a+b}{c}") {
+                node = parseTemplate("\\frac{a+b}{c}")
             }
-            StructureButton("Pangkat", structure == MathStructure.POWER) {
-                structure = MathStructure.POWER
+            TemplateButton("Pangkat", node is MathFormulaNode.Power) {
+                node = parseTemplate("x^{2}")
             }
-            StructureButton("Indeks", structure == MathStructure.SUBSCRIPT) {
-                structure = MathStructure.SUBSCRIPT
+            TemplateButton("Subskrip", node is MathFormulaNode.Subscript) {
+                node = parseTemplate("x_{i}")
             }
         }
 
@@ -87,84 +64,46 @@ fun MathEditor(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StructureButton("Akar", structure == MathStructure.ROOT) {
-                structure = MathStructure.ROOT
+            TemplateButton("Akar", node is MathFormulaNode.Root) {
+                node = parseTemplate("\\sqrt{x+1}")
             }
-            StructureButton("Integral", structure == MathStructure.INTEGRAL) {
-                structure = MathStructure.INTEGRAL
+            TemplateButton("Integral", node is MathFormulaNode.Integral) {
+                node = parseTemplate("\\int_{0}^{1}x")
             }
-            StructureButton("Sigma", structure == MathStructure.SIGMA) {
-                structure = MathStructure.SIGMA
-            }
-        }
-
-        MathFormulaPreview {
-            when (structure) {
-                MathStructure.FRACTION -> MathFraction(
-                    numerator = numerator,
-                    denominator = denominator,
-                    onNumeratorChange = { numerator = it },
-                    onDenominatorChange = { denominator = it },
-                )
-
-                MathStructure.POWER -> Row(verticalAlignment = Alignment.Top) {
-                    Text(base, style = MaterialTheme.typography.headlineSmall)
-                    Text(exponent, style = MaterialTheme.typography.labelSmall)
-                }
-
-                MathStructure.SUBSCRIPT -> Row(verticalAlignment = Alignment.Bottom) {
-                    Text(base, style = MaterialTheme.typography.headlineSmall)
-                    Text(subscript, style = MaterialTheme.typography.labelSmall)
-                }
-
-                MathStructure.ROOT -> Text(
-                    text = "√($rootContent)",
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-
-                MathStructure.INTEGRAL -> Text(
-                    text = "∫ $base dx",
-                    style = MaterialTheme.typography.headlineSmall,
-                )
-
-                MathStructure.SIGMA -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(upperBound, style = MaterialTheme.typography.labelSmall)
-                    Text("∑ $base", style = MaterialTheme.typography.headlineSmall)
-                    Text(lowerBound, style = MaterialTheme.typography.labelSmall)
-                }
+            TemplateButton("Sigma", node is MathFormulaNode.Sigma) {
+                node = parseTemplate("\\sum_{i=1}^{n}i")
             }
         }
 
-        when (structure) {
-            MathStructure.FRACTION -> Unit
-            MathStructure.POWER -> {
-                MathSlotField("Basis", base) { base = it }
-                MathSlotField("Pangkat", exponent) { exponent = it }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TemplateButton("Variabel", node is MathFormulaNode.Text) {
+                node = parseTemplate("x")
             }
-            MathStructure.SUBSCRIPT -> {
-                MathSlotField("Basis", base) { base = it }
-                MathSlotField("Indeks bawah", subscript) { subscript = it }
-            }
-            MathStructure.ROOT -> MathSlotField("Isi akar", rootContent) { rootContent = it }
-            MathStructure.INTEGRAL -> MathSlotField("Fungsi yang diintegralkan", base) { base = it }
-            MathStructure.SIGMA -> {
-                MathSlotField("Suku", base) { base = it }
-                MathSlotField("Batas bawah", lowerBound) { lowerBound = it }
-                MathSlotField("Batas atas", upperBound) { upperBound = it }
+            TemplateButton("Teks + rumus", node is MathFormulaNode.Sequence) {
+                node = parseTemplate("Luas = \\frac{p}{l}")
             }
         }
+
+        MathFormulaInput(
+            node = node,
+            onNodeChange = { node = it },
+        )
 
         Button(
-            onClick = { onInsertFormula(formulaLatex) },
-            modifier = Modifier.align(Alignment.End),
+            onClick = { onInsertFormula(node.toLatex()) },
+            enabled = node.toLatex().isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text("Masukkan rumus")
+            Text("Masukkan rumus ke pesan")
         }
     }
 }
 
 @Composable
-private fun RowScope.StructureButton(
+private fun RowScope.TemplateButton(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -180,44 +119,5 @@ private fun RowScope.StructureButton(
     }
 }
 
-@Composable
-private fun MathSlotField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-private enum class MathStructure {
-    FRACTION,
-    POWER,
-    SUBSCRIPT,
-    ROOT,
-    INTEGRAL,
-    SIGMA;
-
-    fun toLatex(
-        base: String,
-        numerator: String,
-        denominator: String,
-        exponent: String,
-        subscript: String,
-        rootContent: String,
-        lowerBound: String,
-        upperBound: String,
-    ): String = when (this) {
-        FRACTION -> "\\frac{$numerator}{$denominator}"
-        POWER -> "{$base}^{$exponent}"
-        SUBSCRIPT -> "{$base}_{$subscript}"
-        ROOT -> "\\sqrt{$rootContent}"
-        INTEGRAL -> "\\int {$base} \\, dx"
-        SIGMA -> "\\sum_{$lowerBound}^{$upperBound} {$base}"
-    }
-}
+private fun parseTemplate(latex: String): MathFormulaNode =
+    MathLatexParser.parse(latex).asNode()
