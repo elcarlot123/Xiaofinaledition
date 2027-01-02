@@ -175,7 +175,7 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
     var inListContext = false
     while (index < lines.size) {
         val line = lines[index]
-        val listMarker = Regex("^ {0,3}(?:[-+*]|\\\\d+[.)])\\\\s+.*$").matches(line)
+        val listMarker = Regex("^ {0,3}(?:[-+*]|\\d+[.)])\\s+.*$").matches(line)
         if (listMarker) inListContext = true else if (line.isNotEmpty() && !line.startsWith(' ')) inListContext = false
         val fence = Regex("^( *)(`{3,}|~{3,})(.*)$").matchEntire(line)
         val fenceIndent = fence?.groupValues?.get(1)?.length ?: 99
@@ -185,7 +185,7 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
         val hasSameLineCloser = fence?.let { match ->
             val marker = match.groupValues[2]
             val tail = match.groupValues[3]
-            Regex("(?<!`)${Regex.escape(marker.first().toString())}{${marker.length},}\\\\s*$")
+            Regex("(?<!`)${Regex.escape(marker.first().toString())}{${marker.length},}\\s*$")
                 .containsMatchIn(tail)
         } ?: false
         if (fence != null && fenceAllowed && !hasSameLineCloser) {
