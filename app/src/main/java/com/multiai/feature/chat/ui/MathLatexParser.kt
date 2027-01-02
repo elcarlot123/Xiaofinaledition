@@ -106,7 +106,13 @@ object MathLatexParser {
             index++ // {
             val children = parseSequence(stopAtBrace = true)
             if (peek() == '}') index++
-            return compact(children)
+            val grouped = compact(children)
+            // Keep a group distinguishable until its caller has applied any postfix.
+            return if (grouped is MathFormulaNode.Sequence) {
+                grouped
+            } else {
+                MathFormulaNode.Sequence(listOf(grouped))
+            }
         }
 
         private fun parseArgument(): MathFormulaNode {
