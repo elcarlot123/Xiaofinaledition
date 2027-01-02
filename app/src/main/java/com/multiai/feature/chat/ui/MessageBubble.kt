@@ -294,34 +294,13 @@ fun MessageBubble(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        segments.forEach { segment ->
-                            when (segment) {
-                                is MessageSegment.Prose -> {
-                                    MarkdownText(
-                                        text = if (isStreaming && segment == segments.last()) {
-                                            "${segment.text} ▍"
-                                        } else {
-                                            segment.text
-                                        },
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fillMaxWidth = false,
-                                        inlineCodeRadius = inlineCodeRadius,
-                                        onAskSelectedMessage = onAskSelectedMessage,
-                                    )
-                                }
-                                is MessageSegment.CodeBlock -> {
-                                    CodeBlockCard(
-                                        language = segment.language,
-                                        code = segment.code,
-                                        cornerRadius = codeBlockRadius,
-                                        onCopy = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                        MarkdownText(
+                            text = if (isStreaming) "${message.content} ▍" else message.content,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fillMaxWidth = false,
+                            inlineCodeRadius = inlineCodeRadius,
+                            onAskSelectedMessage = onAskSelectedMessage,
+                        )
                     }
                 }
             }
@@ -346,38 +325,13 @@ fun MessageBubble(
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                segments.forEach { segment ->
-                    when (segment) {
-                        is MessageSegment.Prose -> {
-                            MarkdownText(
-                                text = if (isStreaming && segment == segments.last()) {
-                                    "${segment.text} ▍"
-                                } else {
-                                    segment.text
-                                },
-                                color = if (message.isError) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                fillMaxWidth = true,
-                                inlineCodeRadius = inlineCodeRadius,
-                                onAskSelectedMessage = onAskSelectedMessage,
-                            )
-                        }
-                        is MessageSegment.CodeBlock -> {
-                            CodeBlockCard(
-                                language = segment.language,
-                                code = segment.code,
-                                cornerRadius = codeBlockRadius,
-                                onCopy = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
-                                },
-                            )
-                        }
-                    }
-                }
+                MarkdownText(
+                    text = if (isStreaming) "${message.content} ▍" else message.content,
+                    color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    fillMaxWidth = true,
+                    inlineCodeRadius = inlineCodeRadius,
+                    onAskSelectedMessage = onAskSelectedMessage,
+                )
             }
         }
 
@@ -475,6 +429,8 @@ private fun MarkdownText(
                 val selectableView = this
                 customSelectionActionModeCallback = object : ActionMode.Callback {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        menu.add(0, 9100, 1, "Copy")
+                        menu.add(0, 9103, 2, "Select all")
                         menu.add(0, 9101, 10, "Ask AI in this chat")
                         menu.add(0, 9102, 11, "Ask AI in a new chat")
                         return true
@@ -483,16 +439,30 @@ private fun MarkdownText(
                     override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
 
                     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                        if (item.itemId != 9101 && item.itemId != 9102) return false
+                        val renderedText = selectableView.text
+                        if (item.itemId == 9103) {
+                            selectableView.setSelection(0, renderedText.length)
+                            return true
+                        }
                         val start = selectableView.selectionStart
                         val end = selectableView.selectionEnd
-                        val renderedText = selectableView.text
                         if (start < 0 || end <= start || end > renderedText.length) return false
                         val selected = renderedText.subSequence(start, end).toString()
-                        val inNewThread = item.itemId == 9102
-                        mode.finish()
-                        if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
-                        return true
+                        when (item.itemId) {
+                            9100 -> {
+                                val clipboard = viewContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("selected message text", selected))
+                                mode.finish()
+                                return true
+                            }
+                            9101, 9102 -> {
+                                val inNewThread = item.itemId == 9102
+                                mode.finish()
+                                if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
+                                return true
+                            }
+                            else -> return false
+                        }
                     }
 
                     override fun onDestroyActionMode(mode: ActionMode) = Unit
