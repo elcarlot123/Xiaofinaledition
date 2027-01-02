@@ -202,11 +202,6 @@ private fun scanDelimitedMathTokens(source: String): List<DelimitedMathToken> {
     return tokens
 }
 
-private fun findDelimitedFormulaRanges(source: String): List<IntRange> =
-    scanDelimitedMathTokens(source).map { token ->
-        token.start until token.endExclusive
-    }
-
 /**
  * Replaces only the selected delimited token; untouched source is preserved exactly.
  */
@@ -216,8 +211,12 @@ fun replaceMathDraftFormula(
     replacementLatex: String,
 ): String {
     if (formulaIndex < 0 || replacementLatex.isBlank()) return source
-    val range = findDelimitedFormulaRanges(source).getOrNull(formulaIndex) ?: return source
-    return source.replaceRange(range.first, range.last + 1, "$" + replacementLatex + "$")
+    val token = scanDelimitedMathTokens(source).getOrNull(formulaIndex) ?: return source
+    return source.replaceRange(
+        token.start,
+        token.endExclusive,
+        token.delimiter + replacementLatex + token.delimiter,
+    )
 }
 
 fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
