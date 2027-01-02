@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -190,6 +191,7 @@ fun MessageBubble(
     isStreaming: Boolean,
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromHere: (MessageEntity) -> Unit,
+    onAskSelectedMessage: (MessageEntity, Boolean) -> Unit,
     modifier: Modifier = Modifier,
     codeBlockRadius: Dp = 22.dp,
     inlineCodeRadius: Dp = 8.dp,
@@ -374,12 +376,18 @@ fun MessageBubble(
         }
 
         // Action row for assistant messages (48dp accessible IconButtons)
-        if (!isUser && !isStreaming) {
+        if (!isStreaming) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 2.dp),
             ) {
-                IconButton(
+                IconButton(onClick = { onAskSelectedMessage(message, false) }, modifier = Modifier.testTag("ask_message_in_thread_button")) {
+                    Icon(Icons.Rounded.Chat, contentDescription = stringResource(R.string.ask_message_in_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+                IconButton(onClick = { onAskSelectedMessage(message, true) }, modifier = Modifier.testTag("ask_message_new_thread_button")) {
+                    Icon(Icons.Rounded.Chat, contentDescription = stringResource(R.string.ask_message_new_thread), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                }
+                if (!isUser) IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         clipboard.setText(AnnotatedString(SecretRedactor.redact(message.content)))
@@ -498,6 +506,7 @@ private fun MarkdownText(
         modifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(),
         factory = { viewContext ->
             TextView(viewContext).apply {
+                isTextSelectable = true
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setTextColor(color.toArgb())
