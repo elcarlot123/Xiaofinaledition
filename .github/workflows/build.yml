@@ -1,6 +1,8 @@
 name: Xiao Api Pro Android CI
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       build_type:
