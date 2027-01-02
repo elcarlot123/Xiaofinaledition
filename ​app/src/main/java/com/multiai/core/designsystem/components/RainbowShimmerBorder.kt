@@ -70,10 +70,6 @@ fun rememberRainbowShimmerBrush(
     )
 }
 
-/**
- * Border shimmering glow pelangi + semburan asap/uap pelangi acak di sepanjang tepi.
- * Pasang pada komponen yang punya ruang padding luar agar uapnya tidak terpotong.
- */
 fun Modifier.rainbowShimmerBorder(
     shape: Shape,
     width: Dp = 1.25.dp,
