@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.Selection
 import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.widget.TextView
@@ -484,7 +485,7 @@ fun MessageBubble(
                         onClick = {
                             selectableTextView?.let { textView ->
                                 textView.requestFocus()
-                                textView.setSelection(0, textView.text.length)
+                                (textView.text as? android.text.Spannable)?.let { Selection.setSelection(it, 0, it.length) }
                             }
                             showMessageMenu = false
                         },
@@ -570,7 +571,7 @@ private fun MarkdownText(
         modifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(),
         factory = { viewContext ->
             TextView(viewContext).apply {
-                isTextSelectable = true
+                setTextIsSelectable(true)
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setTextColor(color.toArgb())
