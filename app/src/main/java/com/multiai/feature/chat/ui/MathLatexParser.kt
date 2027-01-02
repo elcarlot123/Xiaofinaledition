@@ -55,6 +55,7 @@ object MathLatexParser {
                 var subscript: MathFormulaNode? = null
                 var hasSuperscript = false
                 var hasSubscript = false
+                val duplicateScripts = mutableListOf<MathFormulaNode>()
                 while (peek() == '^' || peek() == '_') {
                     val marker = input[index++]
                     val argument = parseArgument()
@@ -62,7 +63,7 @@ object MathLatexParser {
                         '^' -> {
                             if (hasSuperscript) {
                                 // Keep unsupported duplicate markers literal and visible.
-                                result += MathFormulaNode.Text("^" + argument.toLatex())
+                                duplicateScripts += MathFormulaNode.Text("^" + argument.toLatex())
                             } else {
                                 superscript = argument
                                 hasSuperscript = true
@@ -70,7 +71,7 @@ object MathLatexParser {
                         }
                         '_' -> {
                             if (hasSubscript) {
-                                result += MathFormulaNode.Text("_" + argument.toLatex())
+                                duplicateScripts += MathFormulaNode.Text("_" + argument.toLatex())
                             } else {
                                 subscript = argument
                                 hasSubscript = true
@@ -86,6 +87,7 @@ object MathLatexParser {
                     else -> atom
                 }
                 result += scriptedAtom
+                result += duplicateScripts
             }
             return compact(result)
         }
