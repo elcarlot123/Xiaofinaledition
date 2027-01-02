@@ -51,18 +51,44 @@ object MathLatexParser {
                 } else {
                     parsedAtom
                 }
-                // One postfix is consumed here; repeated scripts are handled in D4.
-                result += when (peek()) {
-                    '^' -> {
-                        index++
-                        MathFormulaNode.Power(atom, parseArgument())
+                var superscript: MathFormulaNode? = null
+                var subscript: MathFormulaNode? = null
+                var hasSuperscript = false
+                var hasSubscript = false
+                while (peek() == '^' || peek() == '_') {
+                    val marker = input[index++]
+                    val argument = parseArgument()
+                    when (marker) {
+                        '^' -> {
+                            if (hasSuperscript) {
+                                // Keep unsupported duplicate markers literal and visible.
+                                result += MathFormulaNode.Text("^" + argument.toLatex())
+                            } else {
+                                superscript = argument
+                                hasSuperscript = true
+                            }
+                        }
+                        '_' -> {
+                            if (hasSubscript) {
+                                result += MathFormulaNode.Text("_" + argument.toLatex())
+                            } else {
+                                subscript = argument
+                                hasSubscript = true
+                            }
+                        }
                     }
-                    '_' -> {
-                        index++
-                        MathFormulaNode.Subscript(atom, parseArgument())
-                    }
+                }
+                val scriptedAtom = when {
+                    superscript != null && subscript != null ->
+                        MathFormulaNode.Subscript(
+                            MathFormulaNode.Power(atom, requireNotNull(superscript)),
+                            requireNotNull(subscript),
+                        )
+                    superscript != null -> MathFormulaNode.Power(atom, requireNotNull(superscript))
+                    subscript != null -> MathFormulaNode.Subscript(atom, requireNotNull(subscript))
                     else -> atom
                 }
+                result += scriptedAtom
             }
             return compact(result)
         }
