@@ -32,20 +32,13 @@ sealed interface MathFormulaNode {
         is Sequence -> children.flatMapIndexed { index, child ->
             child.slots().map { it.copy(path = listOf(index) + it.path) }
         }
-        is Fraction -> listOf(
-            FormulaSlot("Pembilang", listOf(0), numerator.toLatex()),
-            FormulaSlot("Penyebut", listOf(1), denominator.toLatex()),
-        ) + nestedSlots(numerator, 0) + nestedSlots(denominator, 1)
-        is Root -> listOf(FormulaSlot("Isi akar", listOf(0), radicand.toLatex())) +
-            nestedSlots(radicand, 0)
-        is Power -> listOf(
-            FormulaSlot("Basis", listOf(0), base.toLatex()),
-            FormulaSlot("Pangkat", listOf(1), exponent.toLatex()),
-        ) + nestedSlots(base, 0) + nestedSlots(exponent, 1)
-        is Subscript -> listOf(
-            FormulaSlot("Basis", listOf(0), base.toLatex()),
-            FormulaSlot("Indeks bawah", listOf(1), index.toLatex()),
-        ) + nestedSlots(base, 0) + nestedSlots(index, 1)
+        is Fraction -> nestedSlots(numerator, 0, "Pembilang") +
+            nestedSlots(denominator, 1, "Penyebut")
+        is Root -> nestedSlots(radicand, 0, "Isi akar")
+        is Power -> nestedSlots(base, 0, "Basis") +
+            nestedSlots(exponent, 1, "Pangkat")
+        is Subscript -> nestedSlots(base, 0, "Basis") +
+            nestedSlots(index, 1, "Indeks bawah")
         is Integral -> operatorSlots("integral", lower, upper, body)
         is Sigma -> operatorSlots("sigma", lower, upper, body)
     }
@@ -56,15 +49,21 @@ sealed interface MathFormulaNode {
         upper: MathFormulaNode?,
         body: MathFormulaNode,
     ): List<FormulaSlot> = buildList {
-        lower?.let { add(FormulaSlot("Batas bawah $name", listOf(0), it.toLatex())); addAll(nestedSlots(it, 0)) }
-        upper?.let { add(FormulaSlot("Batas atas $name", listOf(1), it.toLatex())); addAll(nestedSlots(it, 1)) }
-        add(FormulaSlot(if (name == "integral") "Integran" else "Suku sigma", listOf(2), body.toLatex()))
-        addAll(nestedSlots(body, 2))
+        lower?.let { addAll(nestedSlots(it, 0, "Batas bawah $name")) }
+        upper?.let { addAll(nestedSlots(it, 1, "Batas atas $name")) }
+        addAll(nestedSlots(body, 2, if (name == "integral") "Integran" else "Suku sigma"))
     }
 
-    private fun nestedSlots(node: MathFormulaNode, childIndex: Int): List<FormulaSlot> =
-        if (node is Text) emptyList()
-        else node.slots().map { it.copy(path = listOf(childIndex) + it.path) }
+    private fun nestedSlots(
+        node: MathFormulaNode,
+        childIndex: Int,
+        label: String,
+    ): List<FormulaSlot> = node.slots().map { slot ->
+        slot.copy(
+            label = if (slot.path.isEmpty()) label else "$label / ${slot.label}",
+            path = listOf(childIndex) + slot.path,
+        )
+    }
 
     private fun operatorLatex(
         command: String,
