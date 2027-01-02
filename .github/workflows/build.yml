@@ -34,9 +34,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: android-ci-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   build-single-apk:
