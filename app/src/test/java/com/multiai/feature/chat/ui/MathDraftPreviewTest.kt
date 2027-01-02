@@ -51,7 +51,11 @@ class MathDraftPreviewTest {
         val segments = parseMathDraftSegments("\\frac{w}{h}")
         assertEquals(1, segments.size)
         assertTrue(segments.single() is MathDraftSegment.Formula)
-        assertEquals(MathDraftSegment.Text("  "), parseMathDraftSegments("  \\frac{w}{h}  ").firstOrNull())
+        val padded = parseMathDraftSegments("  \\frac{w}{h}  ")
+        assertEquals(3, padded.size)
+        assertEquals(MathDraftSegment.Text("  "), padded.first())
+        assertTrue(padded[1] is MathDraftSegment.Formula)
+        assertEquals(MathDraftSegment.Text("  "), padded.last())
     }
 
     @Test
