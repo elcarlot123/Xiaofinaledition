@@ -24,10 +24,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun MathEditor(
     onInsertFormula: (latex: String) -> Unit,
+    initialNode: MathFormulaNode? = null,
     modifier: Modifier = Modifier,
 ) {
-    var node by remember {
-        mutableStateOf(MathLatexParser.parse("\\frac{a+b}{c}").asNode())
+    var node by remember(initialNode) {
+        mutableStateOf(initialNode ?: MathLatexParser.parse("\\frac{a+b}{c}").asNode())
     }
 
     Column(
