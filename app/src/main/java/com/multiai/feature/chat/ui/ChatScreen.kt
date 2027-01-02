@@ -115,7 +115,7 @@ fun ChatScreen(
     onToggleCompactMode: () -> Unit,
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromMessage: (MessageEntity) -> Unit,
-    onAskSelectedMessage: (MessageEntity, Boolean) -> Unit,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
     onSelectThemePreset: (String) -> Unit,
     onBuildRedactedExport: () -> String,
     onOpenPackageCatalog: () -> Unit,
