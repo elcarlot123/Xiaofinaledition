@@ -6,9 +6,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.Selection
 import android.text.Spannable
-import android.view.ActionMode
-import android.view.Menu
-import android.view.MenuItem
+import android.text.method.LinkMovementMethod
 import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.widget.TextView
@@ -483,65 +481,24 @@ private fun MarkdownText(
             )
             .build()
     }
-    val normalizedText = remember(text) {
-        MarkdownMathSyntax.normalizeInlineLatex(text)
-    }
+    val normalized = remember(text) { MarkdownMathSyntax.normalize(text) }
+    val normalizedText = normalized.text
+    val latestTokens = rememberUpdatedState(normalized.tokens)
+    val latestAsk = rememberUpdatedState(onAskSelectedMessage)
+    val latestPaste = rememberUpdatedState(onPasteMessageToComposer)
 
     AndroidView(
         modifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(),
         factory = { viewContext ->
             TextView(viewContext).apply {
                 setTextIsSelectable(true)
-                val selectableView = this
-                customSelectionActionModeCallback = object : ActionMode.Callback {
-                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                        menu.add(0, 9100, 1, "Copy")
-                        menu.add(0, 9103, 2, "Select all")
-                        menu.add(0, 9101, 10, "Ask AI in this chat")
-                        menu.add(0, 9102, 11, "Ask AI in a new chat")
-                        menu.add(0, 9104, 12, "Insert into composer")
-                        return true
-                    }
-
-                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
-
-                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                        val renderedText = selectableView.text
-                        if (item.itemId == 9103) {
-                            (renderedText as? Spannable)?.let { Selection.setSelection(it, 0, it.length) }
-                            return true
-                        }
-                        val start = selectableView.selectionStart
-                        val end = selectableView.selectionEnd
-                        if (start < 0 || end <= start || end > renderedText.length) return false
-                        val selected = MarkdownMathSyntax.restoreLatexSourceForCopy(
-                            renderedText.subSequence(start, end).toString(),
-                            latestSourceText.value,
-                        )
-                        when (item.itemId) {
-                            9100 -> {
-                                val clipboard = viewContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("selected message text", SecretRedactor.redact(selected)))
-                                mode.finish()
-                                return true
-                            }
-                            9101, 9102 -> {
-                                val inNewThread = item.itemId == 9102
-                                mode.finish()
-                                if (selected.isNotBlank()) latestAskSelected.value(selected, inNewThread)
-                                return true
-                            }
-                            9104 -> {
-                                mode.finish()
-                                if (selected.isNotBlank()) latestPasteSelected.value(selected)
-                                return true
-                            }
-                            else -> return false
-                        }
-                    }
-
-                    override fun onDestroyActionMode(mode: ActionMode) = Unit
-                }
+                movementMethod = LinkMovementMethod.getInstance()
+                customSelectionActionModeCallback = SelectedTextActions(
+                    view = this,
+                    tokens = { latestTokens.value },
+                    onAsk = { selected, newThread -> latestAsk.value(selected, newThread) },
+                    onPaste = { selected -> latestPaste.value(selected) },
+                )
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setTextColor(color.toArgb())
