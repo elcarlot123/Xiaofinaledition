@@ -109,7 +109,7 @@ fun ChatScreen(
     onNewThread: () -> Unit,
     onDeleteThread: (String) -> Unit,
     onSendMessage: () -> Unit,
-    onSendMessageWithAttachments: (List>) -> Unit,
+    onSendMessageWithAttachments: (List<Map<String, Any>>) -> Unit,
     onCancelStream: () -> Unit,
     onSelectModel: (String) -> Unit,
     onToggleCompactMode: () -> Unit,
