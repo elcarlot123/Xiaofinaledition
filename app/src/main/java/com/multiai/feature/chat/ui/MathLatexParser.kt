@@ -30,7 +30,23 @@ object MathLatexParser {
             val result = mutableListOf<MathFormulaNode>()
             while (!atEnd()) {
                 if (stopAtBrace && peek() == '}') break
-                val atom = parseAtom()
+                val parsedAtom = parseAtom()
+                // Preserve plain-text runs as one editable slot. When a script follows,
+                // TeX binds it only to the final letter/digit in that run.
+                val textAtom = parsedAtom as? MathFormulaNode.Text
+                val splitsFinalCharacter = peek() in charArrayOf('^', '_') &&
+                    textAtom != null &&
+                    textAtom.value.length > 1 &&
+                    textAtom.value.last().isLetterOrDigit() &&
+                    !textAtom.value.startsWith("\\")
+                val atom = if (splitsFinalCharacter) {
+                    val value = requireNotNull(textAtom).value
+                    val prefix = value.dropLast(1)
+                    if (prefix.isNotEmpty()) result += MathFormulaNode.Text(prefix)
+                    MathFormulaNode.Text(value.last().toString())
+                } else {
+                    parsedAtom
+                }
                 // One postfix is consumed here; repeated scripts are handled in D4.
                 result += when (peek()) {
                     '^' -> {
@@ -52,21 +68,11 @@ object MathLatexParser {
             if (peek() == '{') return parseGroup()
             if (peek() != '\\') {
                 val start = index
-                val first = input[index]
-                if (first.isLetterOrDigit()) {
-                    // A letter or digit is one TeX atom, never an entire prose run.
-                    index++
-                } else {
-                    // Keep adjacent punctuation/operators together but stop before a
-                    // letter, digit, structural delimiter, or script marker.
-                    index++
-                    while (
-                        !atEnd() &&
-                        !peek().isLetterOrDigit() &&
-                        peek() != '{' && peek() != '}' &&
-                        peek() != '\\' && peek() != '^' && peek() != '_'
-                    ) index++
-                }
+                while (
+                    !atEnd() && peek() != '{' && peek() != '}' &&
+                    peek() != '\\' && peek() != '^' && peek() != '_'
+                ) index++
+                if (index == start) index++
                 return MathFormulaNode.Text(input.substring(start, index))
             }
 
