@@ -4,13 +4,14 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.text.Selection
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
 import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.widget.TextView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -37,8 +38,6 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -195,7 +194,7 @@ fun MessageBubble(
     isStreaming: Boolean,
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromHere: (MessageEntity) -> Unit,
-    onAskSelectedMessage: (MessageEntity, Boolean) -> Unit,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
     onPasteMessageToComposer: (String) -> Unit,
     modifier: Modifier = Modifier,
     codeBlockRadius: Dp = 22.dp,
@@ -205,8 +204,6 @@ fun MessageBubble(
     val preset = LocalXiaoPreset.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
-    var showMessageMenu by remember(message.id) { mutableStateOf(false) }
-    var selectableTextView by remember(message.id) { mutableStateOf<TextView?>(null) }
 
     // Only re-split fenced blocks when content changes cleanly; avoids heavy AST churn per tick
     val segments = remember(message.content, isStreaming) {
@@ -309,7 +306,7 @@ fun MessageBubble(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fillMaxWidth = false,
                                         inlineCodeRadius = inlineCodeRadius,
-                                        onTextViewReady = { selectableTextView = it },
+                                        onAskSelectedMessage = onAskSelectedMessage,
                                     )
                                 }
                                 is MessageSegment.CodeBlock -> {
@@ -365,7 +362,7 @@ fun MessageBubble(
                                 },
                                 fillMaxWidth = true,
                                 inlineCodeRadius = inlineCodeRadius,
-                                onTextViewReady = { selectableTextView = it },
+                                onAskSelectedMessage = onAskSelectedMessage,
                             )
                         }
                         is MessageSegment.CodeBlock -> {
@@ -384,27 +381,10 @@ fun MessageBubble(
             }
         }
 
-        // Long-press opens message actions; native TextView selection remains available.
+        // Native TextView long-press selects a word and keeps Android's selection handles.
+        // Ask AI actions use only the range selected in the native selection toolbar.
         if (!isStreaming) {
-            Box {
-                Row(
-                    modifier = Modifier
-                        .padding(start = 2.dp)
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                showMessageMenu = true
-                            },
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                IconButton(onClick = { onAskSelectedMessage(message, false) }, modifier = Modifier.testTag("ask_message_in_thread_button")) {
-                    Icon(Icons.Rounded.Chat, contentDescription = stringResource(R.string.ask_message_in_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                }
-                IconButton(onClick = { onAskSelectedMessage(message, true) }, modifier = Modifier.testTag("ask_message_new_thread_button")) {
-                    Icon(Icons.Rounded.Chat, contentDescription = stringResource(R.string.ask_message_new_thread), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 2.dp)) {
                 if (!isUser) IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -412,98 +392,18 @@ fun MessageBubble(
                     },
                     modifier = Modifier.testTag("copy_message_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy message",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy message", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePin(message)
-                    },
-                    modifier = Modifier.testTag("pin_message_button"),
-                ) {
+                IconButton(onClick = { onTogglePin(message) }, modifier = Modifier.testTag("pin_message_button")) {
                     Icon(
                         imageVector = if (message.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                         contentDescription = stringResource(R.string.cd_pin_message),
-                        tint = if (message.isPinned) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = if (message.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onForkFromHere(message)
-                    },
-                    modifier = Modifier.testTag("fork_message_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountTree,
-                        contentDescription = stringResource(R.string.cd_fork_thread),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                message.modelId?.let { model ->
-                    Text(
-                        text = model,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
-                }
-                }
-                DropdownMenu(
-                    expanded = showMessageMenu,
-                    onDismissRequest = { showMessageMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Copy message") },
-                        onClick = {
-                            clipboard.setText(AnnotatedString(SecretRedactor.redact(message.content)))
-                            showMessageMenu = false
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Paste") },
-                        enabled = !clipboard.getText()?.text.isNullOrBlank(),
-                        onClick = {
-                            clipboard.getText()?.text?.let(onPasteMessageToComposer)
-                            showMessageMenu = false
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Select all") },
-                        enabled = selectableTextView?.text?.isNotEmpty() == true,
-                        onClick = {
-                            selectableTextView?.let { textView ->
-                                textView.requestFocus()
-                                (textView.text as? android.text.Spannable)?.let { Selection.setSelection(it, 0, it.length) }
-                            }
-                            showMessageMenu = false
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Ask AI in this chat") },
-                        onClick = {
-                            showMessageMenu = false
-                            onAskSelectedMessage(message, false)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Ask AI in a new chat") },
-                        onClick = {
-                            showMessageMenu = false
-                            onAskSelectedMessage(message, true)
-                        },
-                    )
+                IconButton(onClick = { onForkFromHere(message) }, modifier = Modifier.testTag("fork_message_button")) {
+                    Icon(Icons.Rounded.AccountTree, contentDescription = stringResource(R.string.cd_fork_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -520,7 +420,7 @@ private fun MarkdownText(
     color: Color,
     fillMaxWidth: Boolean = true,
     inlineCodeRadius: Dp = 8.dp,
-    onTextViewReady: (TextView) -> Unit,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -572,6 +472,29 @@ private fun MarkdownText(
         factory = { viewContext ->
             TextView(viewContext).apply {
                 setTextIsSelectable(true)
+                customSelectionActionModeCallback = object : ActionMode.Callback {
+                    override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+                        menu.add(0, 9101, 10, "Ask AI in this chat")
+                        menu.add(0, 9102, 11, "Ask AI in a new chat")
+                        return true
+                    }
+
+                    override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+                    override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                        if (item.itemId != 9101 && item.itemId != 9102) return false
+                        val start = selectionStart
+                        val end = selectionEnd
+                        if (start < 0 || end <= start || end > text.length) return false
+                        val selected = text.subSequence(start, end).toString()
+                        val inNewThread = item.itemId == 9102
+                        mode.finish()
+                        if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
+                        return true
+                    }
+
+                    override fun onDestroyActionMode(mode: ActionMode) = Unit
+                }
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setTextColor(color.toArgb())
@@ -579,11 +502,9 @@ private fun MarkdownText(
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 markwon.setMarkdown(this, normalizedText)
                 tag = normalizedText
-                onTextViewReady(this)
             }
         },
         update = { textView ->
-            onTextViewReady(textView)
             textView.setTextColor(color.toArgb())
             if (textView.tag != normalizedText) {
                 textView.tag = normalizedText
