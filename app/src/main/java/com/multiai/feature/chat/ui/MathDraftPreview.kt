@@ -103,6 +103,35 @@ private fun findDollarClosing(source: String, delimiter: String, start: Int): In
     return -1
 }
 
+private fun looksLikeStandaloneLatex(value: String): Boolean {
+    if (value.isEmpty() || value.any(Char::isWhitespace)) return false
+    val knownCommand = listOf("\\frac", "\\sqrt", "\\int", "\\sum").any(value::startsWith)
+    val compactScript = (value.contains('^') || value.contains('_')) && value.any(Char::isLetterOrDigit)
+    if (!knownCommand && !compactScript) return false
+    val parsed = MathLatexParser.parse(value)
+    return parsed.consumedAll && parsed.asNode().toLatex().isNotBlank()
+}
+
+private fun isEscapedMathDelimiter(source: String, index: Int): Boolean {
+    var backslashes = 0
+    var cursor = index - 1
+    while (cursor >= 0 && source[cursor] == '\\') {
+        backslashes++
+        cursor--
+    }
+    return backslashes % 2 == 1
+}
+
+private fun looksLikeCurrencyAmount(expression: String): Boolean {
+    val value = expression.trim()
+    if (value.isEmpty() || !value.first().isDigit()) return false
+    val mathSyntax = value.any { it in "^_{}=+*/" } ||
+        Regex("""\\[A-Za-z]+""").containsMatchIn(value)
+    if (mathSyntax) return false
+    if (Regex("""^\\d+(?:\\.\\d+)?[A-Za-z]""").containsMatchIn(value)) return false
+    return true
+}
+
 private data class DelimitedMathToken(
     val start: Int,
     val endExclusive: Int,
@@ -177,6 +206,19 @@ private fun findDelimitedFormulaRanges(source: String): List<IntRange> =
     scanDelimitedMathTokens(source).map { token ->
         token.start until token.endExclusive
     }
+
+/**
+ * Replaces only the selected delimited token; untouched source is preserved exactly.
+ */
+fun replaceMathDraftFormula(
+    source: String,
+    formulaIndex: Int,
+    replacementLatex: String,
+): String {
+    if (formulaIndex < 0 || replacementLatex.isBlank()) return source
+    val range = findDelimitedFormulaRanges(source).getOrNull(formulaIndex) ?: return source
+    return source.replaceRange(range.first, range.last + 1, "$" + replacementLatex + "$")
+}
 
 fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
     segments.joinToString(separator = "") { segment ->
