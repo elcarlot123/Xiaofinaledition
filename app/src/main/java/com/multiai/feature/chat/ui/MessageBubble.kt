@@ -163,31 +163,59 @@ private class SoftInlineCodeSpan(
  * Avoids heavy full Markdown AST re-allocation during rapid SSE token ticks.
  */
 private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSegment> {
-    if (!raw.contains("```")) {
-        return listOf(MessageSegment.Prose(raw))
-    }
-    val segments = mutableListOf<MessageSegment>()
-    val parts = raw.split("```")
-    parts.forEachIndexed { index, part ->
-        if (index % 2 == 0) {
-            if (part.isNotBlank()) segments.add(MessageSegment.Prose(part.trim('\n')))
-        } else {
-            val firstNewline = part.indexOf('\n')
-            val lang: String
-            val codeBody: String
-            if (firstNewline >= 0) {
-                lang = part.substring(0, firstNewline).trim().ifEmpty { "code" }
-                codeBody = part.substring(firstNewline + 1).trimEnd()
-            } else {
-                lang = if (isStreaming) "stream" else "code"
-                codeBody = part
-            }
-            if (codeBody.isNotEmpty() || !isStreaming) {
-                segments.add(MessageSegment.CodeBlock(language = lang, code = codeBody))
-            }
+    val lines = raw.split('\n')
+    val result = mutableListOf<MessageSegment>()
+    val prose = StringBuilder()
+    fun flushProse() {
+        if (prose.isNotEmpty()) {
+            result += MessageSegment.Prose(prose.toString().trimEnd('\n'))
+            prose.clear()
         }
     }
-    return if (segments.isEmpty()) listOf(MessageSegment.Prose(raw)) else segments
+    var index = 0
+    while (index < lines.size) {
+        val line = lines[index]
+        val fence = Regex("^ {0,3}(`{3,}|~{3,})(.*)$").matchEntire(line)
+        if (fence != null) {
+            flushProse()
+            val marker = fence.groupValues[1]
+            val language = fence.groupValues[2].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
+            val code = StringBuilder()
+            index++
+            var closed = false
+            while (index < lines.size) {
+                val candidate = lines[index]
+                val closeTrimmed = candidate.trimStart()
+                val closesFence = closeTrimmed.firstOrNull() == marker.first() &&
+                    closeTrimmed.takeWhile { it == marker.first() }.length >= marker.length &&
+                    closeTrimmed.dropWhile { it == marker.first() }.isBlank()
+                if (closesFence) { closed = true; index++; break }
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(candidate)
+                index++
+            }
+            if (code.isNotEmpty() || !isStreaming || closed) {
+                result += MessageSegment.CodeBlock(language, code.toString().trimEnd('\n'))
+            }
+            continue
+        }
+        if (line.startsWith("    ") || line.startsWith("\t")) {
+            flushProse()
+            val code = StringBuilder()
+            while (index < lines.size && (lines[index].startsWith("    ") || lines[index].startsWith("\t") || lines[index].isBlank())) {
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(if (lines[index].startsWith("\t")) lines[index].drop(1) else lines[index].drop(4))
+                index++
+            }
+            if (code.isNotEmpty()) result += MessageSegment.CodeBlock("code", code.toString().trimEnd('\n'))
+            continue
+        }
+        if (prose.isNotEmpty()) prose.append('\n')
+        prose.append(line)
+        index++
+    }
+    flushProse()
+    return result.ifEmpty { listOf(MessageSegment.Prose(raw)) }
 }
 
 @Composable
@@ -291,14 +319,29 @@ fun MessageBubble(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        MarkdownText(
-                            text = if (isStreaming) "${message.content} ▍" else message.content,
-                            sourceText = message.content,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fillMaxWidth = false,
-                            inlineCodeRadius = inlineCodeRadius,
-                            onAskSelectedMessage = onAskSelectedMessage,
-                        )
+                        val segments = splitIntoSegments(message.content, isStreaming)
+                        segments.forEach { segment ->
+                            when (segment) {
+                                is MessageSegment.Prose -> MarkdownText(
+                                    text = if (isStreaming && segment == segments.last()) "${segment.text} ▍" else segment.text,
+                                    sourceText = segment.text,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fillMaxWidth = false,
+                                    inlineCodeRadius = inlineCodeRadius,
+                                    onAskSelectedMessage = onAskSelectedMessage,
+                                    onPasteMessageToComposer = onPasteMessageToComposer,
+                                )
+                                is MessageSegment.CodeBlock -> CodeBlockCard(
+                                    language = segment.language,
+                                    code = segment.code,
+                                    cornerRadius = codeBlockRadius,
+                                    onCopy = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -323,14 +366,29 @@ fun MessageBubble(
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MarkdownText(
-                    text = if (isStreaming) "${message.content} ▍" else message.content,
-                    sourceText = message.content,
-                    color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    fillMaxWidth = true,
-                    inlineCodeRadius = inlineCodeRadius,
-                    onAskSelectedMessage = onAskSelectedMessage,
-                )
+                val segments = splitIntoSegments(message.content, isStreaming)
+                segments.forEach { segment ->
+                    when (segment) {
+                        is MessageSegment.Prose -> MarkdownText(
+                            text = if (isStreaming && segment == segments.last()) "${segment.text} ▍" else segment.text,
+                            sourceText = segment.text,
+                            color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            fillMaxWidth = true,
+                            inlineCodeRadius = inlineCodeRadius,
+                            onAskSelectedMessage = onAskSelectedMessage,
+                            onPasteMessageToComposer = onPasteMessageToComposer,
+                        )
+                        is MessageSegment.CodeBlock -> CodeBlockCard(
+                            language = segment.language,
+                            code = segment.code,
+                            cornerRadius = codeBlockRadius,
+                            onCopy = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -347,7 +405,7 @@ fun MessageBubble(
                 ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy message", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                IconButton(onClick = { onTogglePin(message) }, modifier = Modifier.testTag("pin_message_button")) {
+                IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onTogglePin(message) }, modifier = Modifier.testTag("pin_message_button")) {
                     Icon(
                         imageVector = if (message.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                         contentDescription = stringResource(R.string.cd_pin_message),
@@ -355,8 +413,11 @@ fun MessageBubble(
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                IconButton(onClick = { onForkFromHere(message) }, modifier = Modifier.testTag("fork_message_button")) {
+                IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onForkFromHere(message) }, modifier = Modifier.testTag("fork_message_button")) {
                     Icon(Icons.Rounded.AccountTree, contentDescription = stringResource(R.string.cd_fork_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+                message.modelId?.let { model ->
+                    Text(text = model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f), modifier = Modifier.padding(start = 4.dp))
                 }
             }
         }
@@ -375,6 +436,7 @@ private fun MarkdownText(
     fillMaxWidth: Boolean = true,
     inlineCodeRadius: Dp = 8.dp,
     onAskSelectedMessage: (String, Boolean) -> Unit,
+    onPasteMessageToComposer: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
