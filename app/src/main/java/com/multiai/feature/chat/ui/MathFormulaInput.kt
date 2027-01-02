@@ -17,13 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.LocalFocusManager
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -39,7 +33,8 @@ fun MathFormulaInput(
     modifier: Modifier = Modifier,
 ) {
     val slots = remember(node) { node.slots() }
-    val focusRequesters = remember(slots) { slots.map { FocusRequester() } }
+    val slotPaths = slots.map { it.path }
+    val focusRequesters = remember(slotPaths) { slotPaths.map { FocusRequester() } }
 
     Column(
         modifier = modifier.fillMaxWidth(),
