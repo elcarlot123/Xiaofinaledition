@@ -14,16 +14,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 /**
@@ -37,7 +36,8 @@ fun MathFormulaInput(
     modifier: Modifier = Modifier,
 ) {
     val slots = remember(node) { node.slots() }
-    var activeSlot by remember { mutableStateOf<Int?>(null) }
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -48,17 +48,19 @@ fun MathFormulaInput(
                 node = node,
                 path = emptyList(),
                 slots = slots,
-                onSlotSelected = { activeSlot = it },
+                onSlotSelected = { index ->
+                    scope.launch {
+                        focusManager.clearFocus()
+                        slotFocusRequests[index]?.invoke()
+                    }
+                },
             )
         }
 
+        val slotFocusRequests = remember(slots) { slots.indices.map { mutableListOf<() -> Unit>() } }
         if (slots.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 slots.forEachIndexed { index, slot ->
-                    val focusRequester = remember(slot.path) { FocusRequester() }
-                    LaunchedEffect(activeSlot) {
-                        if (activeSlot == index) focusRequester.requestFocus()
-                    }
                     OutlinedTextField(
                         value = slot.value,
                         onValueChange = { changed ->
@@ -72,9 +74,7 @@ fun MathFormulaInput(
                         label = { Text(slot.label) },
                         singleLine = true,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester)
-                            .testTag("math_slot_$index"),
+                            .fillMaxWidth(),
                     )
                 }
             }
