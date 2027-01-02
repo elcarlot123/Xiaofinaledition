@@ -128,7 +128,7 @@ private fun looksLikeCurrencyAmount(expression: String): Boolean {
     val mathSyntax = value.any { it in "^_{}=+*/" } ||
         Regex("""\\[A-Za-z]+""").containsMatchIn(value)
     if (mathSyntax) return false
-    if (Regex("""^\\d+(?:\\.\\d+)?[A-Za-z]""").containsMatchIn(value)) return false
+    if (Regex("""^\d+(?:\.\d+)?[A-Za-z]""").containsMatchIn(value)) return false
     return true
 }
 
