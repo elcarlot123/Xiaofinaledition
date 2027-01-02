@@ -157,6 +157,24 @@ class MathDraftPreviewTest {
     }
 
     @Test
+    fun ignoresMathInsideTildeFencedCodeBlock() {
+        val source = "Before\\n  ~~~kotlin\\n\\$x^2\\$\\n  ~~~~\\nAfter"
+        assertEquals(listOf(MathDraftSegment.Text(source)), parseMathDraftSegments(source))
+    }
+
+    @Test
+    fun ignoresMathInsideBacktickFenceWithLongerClosingRun() {
+        val source = "Before\\n```kotlin\\n\\$x^2\\$\\n````\\nAfter"
+        assertEquals(listOf(MathDraftSegment.Text(source)), parseMathDraftSegments(source))
+    }
+
+    @Test
+    fun unclosedFenceProtectsTheRemainderOfTheDraft() {
+        val source = "Before\\n~~~\\n\\$x^2\\$"
+        assertEquals(listOf(MathDraftSegment.Text(source)), parseMathDraftSegments(source))
+    }
+
+    @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
     }
