@@ -205,6 +205,7 @@ fun MessageBubble(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     var showMessageMenu by remember(message.id) { mutableStateOf(false) }
+    var selectableTextView by remember(message.id) { mutableStateOf<TextView?>(null) }
 
     // Only re-split fenced blocks when content changes cleanly; avoids heavy AST churn per tick
     val segments = remember(message.content, isStreaming) {
@@ -307,6 +308,7 @@ fun MessageBubble(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fillMaxWidth = false,
                                         inlineCodeRadius = inlineCodeRadius,
+                                        onTextViewReady = { selectableTextView = it },
                                     )
                                 }
                                 is MessageSegment.CodeBlock -> {
@@ -362,6 +364,7 @@ fun MessageBubble(
                                 },
                                 fillMaxWidth = true,
                                 inlineCodeRadius = inlineCodeRadius,
+                                onTextViewReady = { selectableTextView = it },
                             )
                         }
                         is MessageSegment.CodeBlock -> {
@@ -468,9 +471,21 @@ fun MessageBubble(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("Paste into composer") },
+                        text = { Text("Paste") },
+                        enabled = !clipboard.getText()?.text.isNullOrBlank(),
                         onClick = {
-                            onPasteMessageToComposer(message.content)
+                            clipboard.getText()?.text?.let(onPasteMessageToComposer)
+                            showMessageMenu = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Select all") },
+                        enabled = selectableTextView?.text?.isNotEmpty() == true,
+                        onClick = {
+                            selectableTextView?.let { textView ->
+                                textView.requestFocus()
+                                textView.setSelection(0, textView.text.length)
+                            }
                             showMessageMenu = false
                         },
                     )
@@ -504,6 +519,7 @@ private fun MarkdownText(
     color: Color,
     fillMaxWidth: Boolean = true,
     inlineCodeRadius: Dp = 8.dp,
+    onTextViewReady: (TextView) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -562,9 +578,11 @@ private fun MarkdownText(
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 markwon.setMarkdown(this, normalizedText)
                 tag = normalizedText
+                onTextViewReady(this)
             }
         },
         update = { textView ->
+            onTextViewReady(textView)
             textView.setTextColor(color.toArgb())
             if (textView.tag != normalizedText) {
                 textView.tag = normalizedText
