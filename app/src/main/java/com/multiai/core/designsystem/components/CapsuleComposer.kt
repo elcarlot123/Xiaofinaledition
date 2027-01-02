@@ -174,6 +174,7 @@ fun CapsuleComposer(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onOpenMathEditor()
                             },
+                            enabled = chatEnabled,
                             shape = compactToggleShape,
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier
