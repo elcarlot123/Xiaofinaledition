@@ -67,6 +67,15 @@ class MathDraftPreviewTest {
             listOf(MathDraftSegment.Text("A note about x_i and y^2")),
             parseMathDraftSegments("A note about x_i and y^2"),
         )
+
+        assertEquals(
+            listOf(MathDraftSegment.Text("\\fraction")),
+            parseMathDraftSegments("\\fraction"),
+        )
+        assertEquals(
+            listOf(MathDraftSegment.Text("\\sqrtx")),
+            parseMathDraftSegments("\\sqrtx"),
+        )
     }
 
     @Test
