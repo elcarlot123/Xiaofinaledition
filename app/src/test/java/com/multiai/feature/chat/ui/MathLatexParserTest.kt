@@ -112,6 +112,39 @@ class MathLatexParserTest {
     }
 
     @Test
+    fun scriptsBindToLastCharacterOfLongPlainTextAtom() {
+        val parsed = MathLatexParser.parse("ab^2").asNode() as MathFormulaNode.Sequence
+        assertEquals(2, parsed.children.size)
+        assertEquals(MathFormulaNode.Text("a"), parsed.children[0])
+        assertEquals(
+            MathFormulaNode.Power(MathFormulaNode.Text("b"), MathFormulaNode.Text("2")),
+            parsed.children[1],
+        )
+    }
+
+    @Test
+    fun scriptsBindToStructuredCommandAfterAddition() {
+        val parsed = MathLatexParser.parse("a+\\frac{p}{l}^2").asNode() as MathFormulaNode.Sequence
+        assertEquals(2, parsed.children.size)
+        assertEquals(MathFormulaNode.Text("a+"), parsed.children[0])
+        assertTrue(parsed.children[1] is MathFormulaNode.Power)
+        assertEquals(
+            MathFormulaNode.Fraction(MathFormulaNode.Sequence(listOf(MathFormulaNode.Text("p"))), MathFormulaNode.Sequence(listOf(MathFormulaNode.Text("l")))),
+            (parsed.children[1] as MathFormulaNode.Power).base,
+        )
+    }
+
+    @Test
+    fun scriptsBindToNestedGroupedExpressionAfterAddition() {
+        val parsed = MathLatexParser.parse("a+{b+c}^2").asNode() as MathFormulaNode.Sequence
+        assertEquals(2, parsed.children.size)
+        assertEquals(MathFormulaNode.Text("a+"), parsed.children[0])
+        val power = parsed.children[1] as MathFormulaNode.Power
+        assertEquals("{b+c}", power.base.toLatex())
+        assertEquals("2", power.exponent.toLatex())
+    }
+
+    @Test
     fun parenthesizedExpressionCanBeScriptedAsOneAtom() {
         val parsed = MathLatexParser.parse("(a+b)^2").asNode()
         assertEquals("{(a+b)}^{2}", parsed.toLatex())
