@@ -121,7 +121,7 @@ object MathLatexParser {
             skipWhitespace()
             if (peek() == '{') return parseGroup()
             if (atEnd()) return MathFormulaNode.Text("")
-            if (peek() == '\\\\') return parseAtom()
+            if (peek() == '\\') return parseAtom()
             val start = index
             index++
             return MathFormulaNode.Text(input.substring(start, index))
