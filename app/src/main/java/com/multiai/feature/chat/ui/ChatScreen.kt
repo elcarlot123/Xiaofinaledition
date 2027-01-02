@@ -142,6 +142,8 @@ fun ChatScreen(
     val themePresets = remember(context) { ThemePresetLoader.loadAll(context) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showMathEditor by remember { mutableStateOf(false) }
+    var editingFormulaIndex by remember { mutableStateOf<Int?>(null) }
+    var editingFormulaNode by remember { mutableStateOf<MathFormulaNode?>(null) }
     val relayLive = SecretRedactor.isSafeRelayBaseUrl(session.relayBaseUrl)
 
     LaunchedEffect(toastMessage) {
@@ -644,7 +646,16 @@ fun ChatScreen(
                             }
                         },
                         onCancelStream = onCancelStream,
-                        onOpenMathEditor = { showMathEditor = true },
+                        onOpenMathEditor = {
+                            editingFormulaIndex = null
+                            editingFormulaNode = null
+                            showMathEditor = true
+                        },
+                        onEditFormula = { index, node ->
+                            editingFormulaIndex = index
+                            editingFormulaNode = node
+                            showMathEditor = true
+                        },
                     )
                 },
             ) { innerPadding ->
@@ -731,7 +742,11 @@ fun ChatScreen(
 
     if (showMathEditor) {
         Dialog(
-            onDismissRequest = { showMathEditor = false },
+            onDismissRequest = {
+                showMathEditor = false
+                editingFormulaIndex = null
+                editingFormulaNode = null
+            },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
@@ -761,9 +776,24 @@ fun ChatScreen(
                         )
                     }
                     MathEditor(
+                        initialNode = editingFormulaNode,
                         onInsertFormula = { latex ->
-                            onComposerChange(appendFormulaToComposerText(composerText, latex))
+                            val formulaIndex = editingFormulaIndex
+                            if (formulaIndex == null) {
+                                onComposerChange(appendFormulaToComposerText(composerText, latex))
+                            } else {
+                                val updatedSegments = parseMathDraftSegments(composerText).mapIndexed { index, segment ->
+                                    if (index == formulaIndex) {
+                                        MathDraftSegment.Formula(MathLatexParser.parse(latex).asNode())
+                                    } else {
+                                        segment
+                                    }
+                                }
+                                onComposerChange(serializeMathDraftSegments(updatedSegments))
+                            }
                             showMathEditor = false
+                            editingFormulaIndex = null
+                            editingFormulaNode = null
                         },
                     )
                 }
@@ -792,6 +822,7 @@ private fun VoucherGatedComposer(
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
     onOpenMathEditor: () -> Unit,
+    onEditFormula: (Int, MathFormulaNode) -> Unit,
     hasAttachments: Boolean,
 ) {
     var countdownTick by remember(session.sessionToken, session.expiresAtUtcMs) {
@@ -824,6 +855,6 @@ private fun VoucherGatedComposer(
         onSend = onSend,
         onCancelStream = onCancelStream,
         onOpenMathEditor = onOpenMathEditor,
-        draftPreview = { MathDraftPreview(value) },
+        draftPreview = { MathDraftPreview(value, onEditFormula) },
     )
 }
