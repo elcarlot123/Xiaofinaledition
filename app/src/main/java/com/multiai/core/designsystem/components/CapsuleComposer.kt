@@ -27,8 +27,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.dragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +46,7 @@ import com.example.R
  * Gemini-inspired floating capsule composer with quota-saver compact mode toggle,
  * inline attachment controls, compact mode toggle, and spring send/stop action.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CapsuleComposer(
     value: String,
