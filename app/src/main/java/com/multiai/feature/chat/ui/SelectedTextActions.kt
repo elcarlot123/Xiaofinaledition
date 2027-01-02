@@ -48,7 +48,7 @@ internal class SelectedTextActions(
                 MarkdownMathSyntax.FormulaRange(
                     spanned!!.getSpanStart(span),
                     spanned.getSpanEnd(span),
-                    span.drawable().getDestination(),
+                    span.getDrawable().getDestination(),
                 )
             }
         val selected = MarkdownMathSyntax.restoreSelection(text, start, end, formulas, tokens())
