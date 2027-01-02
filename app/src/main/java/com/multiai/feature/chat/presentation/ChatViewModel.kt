@@ -1651,7 +1651,17 @@ class ChatViewModel(
         _streamingMessageId.value = null
     }
 
-    fun sendMessage(attachmentParts: List<Map<String, Any>> = emptyList()) {
+    fun askSelectedMessage(target: MessageEntity, inNewThread: Boolean) {
+        if (_streamingMessageId.value != null) return
+        if (inNewThread) _activeThreadId.value = null
+        _composerText.value = target.content
+        sendMessage(isolatedPrompt = true)
+    }
+
+    fun sendMessage(
+        attachmentParts: List<Map<String, Any>> = emptyList(),
+        isolatedPrompt: Boolean = false,
+    ) {
         val text = _composerText.value.trim()
         val snap = sessionStore.sessionState.value
         if ((text.isEmpty() && attachmentParts.isEmpty()) || !snap.chatEnabled || _streamingMessageId.value != null) return
@@ -1732,7 +1742,9 @@ class ChatViewModel(
             }
 
             // Prepare streaming assistant message with 60ms throttled UI flush
-            val history = chatDao.getMessagesSnapshot(threadId).map { message ->
+            val history = if (isolatedPrompt) {
+                listOf(RelayChatMessageDto(role = "user", content = text))
+            } else chatDao.getMessagesSnapshot(threadId).map { message ->
                 if (message.id == userMsg.id && attachmentParts.isNotEmpty()) {
                     val parts = mutableListOf<Map<String, Any>>()
                     if (text.isNotBlank()) parts.add(mapOf("type" to "text", "text" to text))
