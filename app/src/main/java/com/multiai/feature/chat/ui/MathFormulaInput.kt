@@ -83,6 +83,19 @@ fun MathFormulaInput(
 }
 
 @Composable
+fun MathFormulaDisplay(
+    node: MathFormulaNode,
+    modifier: Modifier = Modifier,
+) {
+    FormulaVisual(
+        node = node,
+        path = emptyList(),
+        slots = emptyList(),
+        onSlotSelected = {},
+    )
+}
+
+@Composable
 private fun FormulaVisual(
     node: MathFormulaNode,
     path: List<Int>,
