@@ -34,7 +34,7 @@ object MathLatexParser {
             while (!atEnd()) {
                 if (stopAtBrace && peek() == '}') break
                 if (stopAtParenthesis && peek() == ')') break
-                val parsedAtom = parseAtom()
+                val parsedAtom = parseAtom(stopAtParenthesis)
                 // Preserve plain-text runs as one editable slot. When a script follows,
                 // TeX binds it only to the final letter/digit in that run.
                 val textAtom = parsedAtom as? MathFormulaNode.Text
@@ -67,7 +67,7 @@ object MathLatexParser {
             return compact(result)
         }
 
-        private fun parseAtom(): MathFormulaNode {
+        private fun parseAtom(stopAtParenthesis: Boolean): MathFormulaNode {
             if (atEnd()) return MathFormulaNode.Text("")
             if (peek() == '{') return parseGroup()
             if (peek() == '(') return parseParenthesizedGroup()
@@ -75,6 +75,8 @@ object MathLatexParser {
                 val start = index
                 while (
                     !atEnd() && peek() != '{' && peek() != '}' &&
+                    peek() != '(' &&
+                    (!stopAtParenthesis || peek() != ')') &&
                     peek() != '\\' && peek() != '^' && peek() != '_'
                 ) index++
                 if (index == start) index++
@@ -136,7 +138,7 @@ object MathLatexParser {
             skipWhitespace()
             if (peek() == '{') return parseGroup()
             if (atEnd()) return MathFormulaNode.Text("")
-            if (peek() == '\\') return parseAtom()
+            if (peek() == '\\') return parseAtom(stopAtParenthesis = false)
             val start = index
             index++
             return MathFormulaNode.Text(input.substring(start, index))
@@ -149,8 +151,17 @@ object MathLatexParser {
         private fun peek(): Char = input.getOrElse(index) { '\u0000' }
 
         private fun compact(nodes: List<MathFormulaNode>): MathFormulaNode {
-            val flattened = nodes.flatMap {
-                if (it is MathFormulaNode.Sequence) it.children else listOf(it)
+            val flattened = mutableListOf<MathFormulaNode>()
+            nodes.forEach { node ->
+                val children = if (node is MathFormulaNode.Sequence) node.children else listOf(node)
+                children.forEach { child ->
+                    val previous = flattened.lastOrNull()
+                    if (previous is MathFormulaNode.Text && child is MathFormulaNode.Text) {
+                        flattened[flattened.lastIndex] = MathFormulaNode.Text(previous.value + child.value)
+                    } else {
+                        flattened += child
+                    }
+                }
             }
             return when (flattened.size) {
                 0 -> MathFormulaNode.Text("")
