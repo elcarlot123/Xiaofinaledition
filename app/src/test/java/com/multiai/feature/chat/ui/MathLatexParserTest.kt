@@ -91,9 +91,15 @@ class MathLatexParserTest {
     }
 
     @Test
+    fun parenthesizedExpressionAfterTextCanBeScriptedAsOneAtom() {
+        val parsed = MathLatexParser.parse("prefix+(a+b)^2").asNode()
+        assertEquals("prefix+{(a+b)}^{2}", parsed.toLatex())
+    }
+
+    @Test
     fun preservesPlainTextRunAsOneEditableNode() {
-        val parsed = MathLatexParser.parse("Kalimat biasa tanpa rumus").asNode()
-        assertEquals(MathFormulaNode.Text("Kalimat biasa tanpa rumus"), parsed)
+        val parsed = MathLatexParser.parse("Kalimat biasa (dengan tanda) tanpa rumus").asNode()
+        assertEquals(MathFormulaNode.Text("Kalimat biasa (dengan tanda) tanpa rumus"), parsed)
         assertEquals(1, parsed.slots().size)
     }
 
