@@ -29,6 +29,7 @@ fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
     var textStart = 0
     var index = 0
     var codeDelimiterLength = 0
+    val codeDelimiterStack = mutableListOf<Int>()
 
     fun appendFormula(bodyStart: Int, bodyEnd: Int, tokenEnd: Int) {
         val body = value.substring(bodyStart, bodyEnd)
@@ -44,11 +45,12 @@ fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
             var end = index
             while (end < value.length && value[end] == '`') end++
             val runLength = end - index
-            codeDelimiterLength = when {
-                codeDelimiterLength == 0 -> runLength
-                codeDelimiterLength == runLength -> 0
-                else -> codeDelimiterLength
+            if (codeDelimiterStack.lastOrNull() == runLength) {
+                codeDelimiterStack.removeAt(codeDelimiterStack.lastIndex)
+            } else {
+                codeDelimiterStack += runLength
             }
+            codeDelimiterLength = codeDelimiterStack.lastOrNull() ?: 0
             index = end
             continue
         }
