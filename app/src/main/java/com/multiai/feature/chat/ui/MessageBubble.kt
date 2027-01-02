@@ -205,11 +205,6 @@ fun MessageBubble(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
 
-    // Only re-split fenced blocks when content changes cleanly; avoids heavy AST churn per tick
-    val segments = remember(message.content, isStreaming) {
-        splitIntoSegments(message.content, isStreaming)
-    }
-
     val userShape = RoundedCornerShape(
         topStart = 20.dp,
         topEnd = 6.dp,
@@ -296,6 +291,7 @@ fun MessageBubble(
                     ) {
                         MarkdownText(
                             text = if (isStreaming) "${message.content} ▍" else message.content,
+                            sourceText = message.content,
                             color = MaterialTheme.colorScheme.onSurface,
                             fillMaxWidth = false,
                             inlineCodeRadius = inlineCodeRadius,
@@ -327,6 +323,7 @@ fun MessageBubble(
             ) {
                 MarkdownText(
                     text = if (isStreaming) "${message.content} ▍" else message.content,
+                    sourceText = message.content,
                     color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     fillMaxWidth = true,
                     inlineCodeRadius = inlineCodeRadius,
@@ -371,6 +368,7 @@ fun MessageBubble(
 @Composable
 private fun MarkdownText(
     text: String,
+    sourceText: String,
     color: Color,
     fillMaxWidth: Boolean = true,
     inlineCodeRadius: Dp = 8.dp,
@@ -447,7 +445,10 @@ private fun MarkdownText(
                         val start = selectableView.selectionStart
                         val end = selectableView.selectionEnd
                         if (start < 0 || end <= start || end > renderedText.length) return false
-                        val selected = renderedText.subSequence(start, end).toString()
+                        val selected = MarkdownMathSyntax.restoreLatexSourceForCopy(
+                            renderedText.subSequence(start, end).toString(),
+                            sourceText,
+                        )
                         when (item.itemId) {
                             9100 -> {
                                 val clipboard = viewContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
