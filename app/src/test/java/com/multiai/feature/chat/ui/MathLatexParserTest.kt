@@ -89,21 +89,26 @@ class MathLatexParserTest {
         val superscriptThenSubscript = MathLatexParser.parse("x^2_i").asNode()
         val subscriptThenSuperscript = MathLatexParser.parse("x_i^2").asNode()
         assertEquals(
-            MathFormulaNode.Subscript(
-                MathFormulaNode.Power(MathFormulaNode.Text("x"), MathFormulaNode.Text("2")),
-                MathFormulaNode.Text("i"),
+            MathFormulaNode.Scripts(
+                base = MathFormulaNode.Text("x"),
+                superscript = MathFormulaNode.Text("2"),
+                subscript = MathFormulaNode.Text("i"),
             ),
             superscriptThenSubscript,
         )
         assertEquals(superscriptThenSubscript, subscriptThenSuperscript)
         assertEquals("{x}^{2}_{i}", superscriptThenSubscript.toLatex())
+        val paths = superscriptThenSubscript.slots().map { it.path }
+        assertEquals(listOf(listOf(0), listOf(1), listOf(2)), paths)
+
     }
 
     @Test
     fun keepsDuplicateScriptMarkersVisibleInsteadOfSilentlyOverwriting() {
-        val parsed = MathLatexParser.parse("x^2^3").asNode()
-        assertTrue(parsed.toLatex().contains("^"))
-        assertTrue(MathLatexParser.parse("x_i_j").asNode().toLatex().contains("_"))
+        val duplicateSuperscript = MathLatexParser.parse("x^2^3").asNode().toLatex()
+        val duplicateSubscript = MathLatexParser.parse("x_i_j").asNode().toLatex()
+        assertEquals("{x}^{2}^3", duplicateSuperscript)
+        assertEquals("{x}_{i}_j", duplicateSubscript)
     }
 
     @Test
