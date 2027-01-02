@@ -39,7 +39,7 @@ internal object MarkdownMathSyntax {
         return out.append(rendered, cursor, selEnd).toString()
     }
 
-    private fun placeholder(latex: String) = latex.replace('\\n', ' ').trim()
+    private fun placeholder(latex: String) = latex.replace('\n', ' ').trim()
 
     fun normalizeInlineLatex(source: String): String = normalize(source).text
 
@@ -69,7 +69,7 @@ internal object MarkdownMathSyntax {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
                         tokens += MathToken(source.substring(index, closing + 2), source.substring(index + 2, closing))
-                        output.append("$")
+                        output.append("$$")
                             .append(source, index + 2, closing)
                             .append("$$")
                         index = closing + 2
@@ -80,6 +80,7 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\[", index)) {
                     val closing = findUnescaped(source, "\\]", index + 2, allowNewline = true)
                     if (closing > index + 2) {
+                        tokens += MathToken(source.substring(index, closing + 2), source.substring(index + 2, closing))
                         output.append('\n').append('$').append('$').append('\n')
                             .append(source.substring(index + 2, closing).trim('\n'))
                             .append('\n').append('$').append('$').append('\n')
@@ -93,7 +94,7 @@ internal object MarkdownMathSyntax {
                     while (runEnd < source.length && source[runEnd] == '$') runEnd++
                     if (runEnd - index >= 2) {
                         if (runEnd - index == 2) {
-                            val end = findUnescaped(source, "$", runEnd, allowNewline = true)
+                            val end = findUnescaped(source, "$$", runEnd, allowNewline = true)
                             if (end > runEnd) {
                                 tokens += MathToken(source.substring(index, end + 2), source.substring(runEnd, end))
                                 output.append(source, index, end + 2)
@@ -114,9 +115,9 @@ internal object MarkdownMathSyntax {
                             // text literally instead of treating the prose as LaTeX.
                             output.append("\\$").append(expression).append("\\$")
                         } else {
-                            // Markwon's JLatexMath inline syntax uses `$...$`.
+                            // Markwon's JLatexMath inline syntax uses `$$...$$`.
                             tokens += MathToken(source.substring(index, closing + 1), expression)
-                            output.append("$").append(expression).append("$$")
+                            output.append("$$").append(expression).append("$$")
                         }
                         index = closing + 1
                         continue
