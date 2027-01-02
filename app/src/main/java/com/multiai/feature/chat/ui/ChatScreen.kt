@@ -710,6 +710,7 @@ fun ChatScreen(
                                     onTogglePin = onTogglePin,
                                     onForkFromHere = onForkFromMessage,
                                     onAskSelectedMessage = onAskSelectedMessage,
+                                    onPasteMessageToComposer = onComposerChange,
                                 )
                             }
                         }
