@@ -9,26 +9,27 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
  * Inline visual rendering of a formula with editable slots.
- * Empty slots remain editable; tapping a slot focuses its corresponding value field.
+ * Tapping a structural part selects and focuses its corresponding value field.
  */
 @Composable
 fun MathFormulaInput(
@@ -36,28 +37,45 @@ fun MathFormulaInput(
     onNodeChange: (MathFormulaNode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activeSlot by remember(node) { mutableStateOf(0) }
+    val slots = remember(node) { node.slots() }
+    var activeSlot by remember(node) { mutableStateOf<Int?>(null) }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         MathFormulaPreview(label = "Rumus visual") {
-            FormulaVisual(node = node, onSlotSelected = { activeSlot = it })
+            FormulaVisual(
+                node = node,
+                path = emptyList(),
+                slots = slots,
+                onSlotSelected = { activeSlot = it },
+            )
         }
-        val slots = node.slots()
+
         if (slots.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 slots.forEachIndexed { index, slot ->
+                    val focusRequester = remember(slot.path) { FocusRequester() }
+                    LaunchedEffect(activeSlot) {
+                        if (activeSlot == index) focusRequester.requestFocus()
+                    }
                     OutlinedTextField(
                         value = slot.value,
                         onValueChange = { changed ->
-                            onNodeChange(node.replaceSlot(slot.path, MathLatexParser.parse(changed).asNode()))
+                            onNodeChange(
+                                node.replaceSlot(
+                                    slot.path,
+                                    MathLatexParser.parse(changed).asNode(),
+                                ),
+                            )
                         },
                         label = { Text(slot.label) },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("math_slot_${index}"),
+                            .focusRequester(focusRequester)
+                            .testTag("math_slot_$index"),
                     )
                 }
             }
@@ -68,34 +86,74 @@ fun MathFormulaInput(
 @Composable
 private fun FormulaVisual(
     node: MathFormulaNode,
+    path: List<Int>,
+    slots: List<FormulaSlot>,
     onSlotSelected: (Int) -> Unit,
 ) {
-    when (node) {
-        is MathFormulaNode.Text -> Text(node.value.ifEmpty { "□" }, style = MaterialTheme.typography.headlineSmall)
-        is MathFormulaNode.Sequence -> Row(verticalAlignment = Alignment.CenterVertically) {
-            node.children.forEach { FormulaVisual(it, onSlotSelected) }
-        }
-        is MathFormulaNode.Fraction -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            FormulaVisual(node.numerator, onSlotSelected)
-            Box(Modifier.padding(vertical = 2.dp).fillMaxWidth(0.8f).background(MaterialTheme.colorScheme.onSurface))
-            FormulaVisual(node.denominator, onSlotSelected)
-        }
-        is MathFormulaNode.Root -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("√", style = MaterialTheme.typography.headlineSmall)
-            Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                    FormulaVisual(node.radicand, onSlotSelected)
+    val slotIndex = slots.indexOfFirst { it.path == path }
+    Box(
+        modifier = Modifier.clickable(enabled = slotIndex >= 0) {
+            if (slotIndex >= 0) onSlotSelected(slotIndex)
+        },
+    ) {
+        when (node) {
+            is MathFormulaNode.Text -> {
+                Text(
+                    node.value.ifEmpty { "□" },
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+            }
+            is MathFormulaNode.Sequence -> Row(verticalAlignment = Alignment.CenterVertically) {
+                node.children.forEachIndexed { index, child ->
+                    FormulaVisual(child, path + index, slots, onSlotSelected)
                 }
             }
-        }
-        is MathFormulaNode.Power -> Row(verticalAlignment = Alignment.Top) {
-            FormulaVisual(node.base, onSlotSelected)
-            Box(Modifier.padding(start = 1.dp)) {
-                Text(node.exponent.toLatex(), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            is MathFormulaNode.Fraction -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                FormulaVisual(node.numerator, path + 0, slots, onSlotSelected)
+                Box(
+                    Modifier
+                        .padding(vertical = 2.dp)
+                        .fillMaxWidth(0.8f)
+                        .background(MaterialTheme.colorScheme.onSurface),
+                )
+                FormulaVisual(node.denominator, path + 1, slots, onSlotSelected)
             }
+            is MathFormulaNode.Root -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("√", style = MaterialTheme.typography.headlineSmall)
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Box(Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
+                        FormulaVisual(node.radicand, path + 0, slots, onSlotSelected)
+                    }
+                }
+            }
+            is MathFormulaNode.Power -> Row(verticalAlignment = Alignment.Top) {
+                FormulaVisual(node.base, path + 0, slots, onSlotSelected)
+                Box(Modifier.padding(start = 1.dp)) {
+                    FormulaVisual(node.exponent, path + 1, slots, onSlotSelected)
+                }
+            }
+            is MathFormulaNode.Integral -> OperatorVisual(
+                symbol = "∫",
+                lower = node.lower,
+                upper = node.upper,
+                body = node.body,
+                path = path,
+                slots = slots,
+                onSlotSelected = onSlotSelected,
+            )
+            is MathFormulaNode.Sigma -> OperatorVisual(
+                symbol = "∑",
+                lower = node.lower,
+                upper = node.upper,
+                body = node.body,
+                path = path,
+                slots = slots,
+                onSlotSelected = onSlotSelected,
+            )
         }
-        is MathFormulaNode.Integral -> OperatorVisual("∫", node.lower, node.upper, node.body, onSlotSelected)
-        is MathFormulaNode.Sigma -> OperatorVisual("∑", node.lower, node.upper, node.body, onSlotSelected)
     }
 }
 
@@ -105,32 +163,53 @@ private fun OperatorVisual(
     lower: MathFormulaNode?,
     upper: MathFormulaNode?,
     body: MathFormulaNode,
+    path: List<Int>,
+    slots: List<FormulaSlot>,
     onSlotSelected: (Int) -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            upper?.let { Text(it.toLatex(), style = MaterialTheme.typography.labelSmall) }
+            upper?.let {
+                FormulaVisual(it, path + 1, slots, onSlotSelected)
+            }
             Text(symbol, style = MaterialTheme.typography.headlineMedium)
-            lower?.let { Text(it.toLatex(), style = MaterialTheme.typography.labelSmall) }
+            lower?.let {
+                FormulaVisual(it, path + 0, slots, onSlotSelected)
+            }
         }
-        FormulaVisual(body, onSlotSelected)
+        FormulaVisual(body, path + 2, slots, onSlotSelected)
     }
 }
 
-private fun MathFormulaNode.replaceSlot(path: List<Int>, replacement: MathFormulaNode): MathFormulaNode {
+private fun MathFormulaNode.replaceSlot(
+    path: List<Int>,
+    replacement: MathFormulaNode,
+): MathFormulaNode {
     if (path.isEmpty()) return replacement
     val head = path.first()
     val tail = path.drop(1)
     return when (this) {
         is MathFormulaNode.Text -> replacement
-        is MathFormulaNode.Sequence -> copy(children = children.mapIndexed { i, child ->
-            if (i == head) child.replaceSlot(tail, replacement) else child
-        })
-        is MathFormulaNode.Fraction -> if (head == 0) copy(numerator = numerator.replaceSlot(tail, replacement))
-            else copy(denominator = denominator.replaceSlot(tail, replacement))
-        is MathFormulaNode.Root -> copy(radicand = radicand.replaceSlot(tail, replacement))
-        is MathFormulaNode.Power -> if (head == 0) copy(base = base.replaceSlot(tail, replacement))
-            else copy(exponent = exponent.replaceSlot(tail, replacement))
+        is MathFormulaNode.Sequence -> copy(
+            children = children.mapIndexed { index, child ->
+                if (index == head) child.replaceSlot(tail, replacement) else child
+            },
+        )
+        is MathFormulaNode.Fraction -> when (head) {
+            0 -> copy(numerator = numerator.replaceSlot(tail, replacement))
+            1 -> copy(denominator = denominator.replaceSlot(tail, replacement))
+            else -> this
+        }
+        is MathFormulaNode.Root -> if (head == 0) {
+            copy(radicand = radicand.replaceSlot(tail, replacement))
+        } else {
+            this
+        }
+        is MathFormulaNode.Power -> when (head) {
+            0 -> copy(base = base.replaceSlot(tail, replacement))
+            1 -> copy(exponent = exponent.replaceSlot(tail, replacement))
+            else -> this
+        }
         is MathFormulaNode.Integral -> copy(
             lower = if (head == 0) replacement else lower,
             upper = if (head == 1) replacement else upper,
