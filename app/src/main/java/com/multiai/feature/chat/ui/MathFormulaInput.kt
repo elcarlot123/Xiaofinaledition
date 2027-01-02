@@ -14,6 +14,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,8 +39,7 @@ fun MathFormulaInput(
     modifier: Modifier = Modifier,
 ) {
     val slots = remember(node) { node.slots() }
-    val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
+    val focusRequesters = remember(slots) { slots.map { FocusRequester() } }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -48,16 +50,10 @@ fun MathFormulaInput(
                 node = node,
                 path = emptyList(),
                 slots = slots,
-                onSlotSelected = { index ->
-                    scope.launch {
-                        focusManager.clearFocus()
-                        slotFocusRequests[index]?.invoke()
-                    }
-                },
+                onSlotSelected = { index -> focusRequesters.getOrNull(index)?.requestFocus() },
             )
         }
 
-        val slotFocusRequests = remember(slots) { slots.indices.map { mutableListOf<() -> Unit>() } }
         if (slots.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 slots.forEachIndexed { index, slot ->
@@ -74,7 +70,9 @@ fun MathFormulaInput(
                         label = { Text(slot.label) },
                         singleLine = true,
                         modifier = Modifier
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .focusRequester(focusRequesters[index])
+                            .testTag("math_slot_$index"),
                     )
                 }
             }
