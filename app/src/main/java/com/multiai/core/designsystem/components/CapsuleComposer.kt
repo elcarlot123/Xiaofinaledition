@@ -59,6 +59,7 @@ fun CapsuleComposer(
     onSend: () -> Unit,
     onCancelStream: () -> Unit,
     onOpenMathEditor: () -> Unit = {},
+    draftPreview: @Composable () -> Unit = {},
     hasAttachments: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -153,6 +154,7 @@ fun CapsuleComposer(
                             .testTag("composer_input"),
                     )
                 }
+                draftPreview()
 
                 Row(
                     modifier = Modifier
