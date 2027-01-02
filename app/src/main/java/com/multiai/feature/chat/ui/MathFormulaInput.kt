@@ -234,13 +234,13 @@ private fun MathFormulaNode.replaceSlot(
             else -> this
         }
         is MathFormulaNode.Integral -> copy(
-            lower = if (head == 0) replacement else lower,
-            upper = if (head == 1) replacement else upper,
+            lower = if (head == 0) lower?.replaceSlot(tail, replacement) else lower,
+            upper = if (head == 1) upper?.replaceSlot(tail, replacement) else upper,
             body = if (head == 2) body.replaceSlot(tail, replacement) else body,
         )
         is MathFormulaNode.Sigma -> copy(
-            lower = if (head == 0) replacement else lower,
-            upper = if (head == 1) replacement else upper,
+            lower = if (head == 0) lower?.replaceSlot(tail, replacement) else lower,
+            upper = if (head == 1) upper?.replaceSlot(tail, replacement) else upper,
             body = if (head == 2) body.replaceSlot(tail, replacement) else body,
         )
     }
