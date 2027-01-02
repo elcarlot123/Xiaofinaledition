@@ -151,7 +151,7 @@ class MathDraftPreviewTest {
         val source = "first text " + delimiter + "a" + delimiter + " middle text " + delimiter + "b" + delimiter + " ending " + delimiter + "c" + delimiter
         val expected = "first text " + delimiter + "a" + delimiter + " middle text " + delimiter + "b" + delimiter + " ending " + delimiter + "updated" + delimiter
         val segments = parseMathDraftSegments(source)
-        assertEquals(5, segments.size)
+        assertEquals(6, segments.size)
         assertEquals(expected, replaceMathDraftFormula(source, 4, "updated"))
     }
 
