@@ -1654,11 +1654,11 @@ class ChatViewModel(
     fun askSelectedMessage(selectedText: String, inNewThread: Boolean) {
         val prompt = selectedText.trim()
         if (prompt.isEmpty() || _streamingMessageId.value != null) return
-        if (inNewThread) _activeThreadId.value = null
         sendMessage(
             isolatedPrompt = true,
             messageOverride = prompt,
             clearComposer = false,
+            startNewThread = inNewThread,
         )
     }
 
@@ -1667,6 +1667,7 @@ class ChatViewModel(
         isolatedPrompt: Boolean = false,
         messageOverride: String? = null,
         clearComposer: Boolean = true,
+        startNewThread: Boolean = false,
     ) {
         val text = (messageOverride ?: _composerText.value).trim()
         val snap = sessionStore.sessionState.value
@@ -1698,7 +1699,7 @@ class ChatViewModel(
 
         activeStreamJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val threadId = _activeThreadId.value ?: UUID.randomUUID().toString().also { newId ->
+            val threadId = (if (startNewThread) null else _activeThreadId.value) ?: UUID.randomUUID().toString().also { newId ->
                 val autoTitle = text.lineSequence().firstOrNull()?.take(38).orEmpty().ifBlank { "Lampiran" }
                 chatDao.upsertThread(
                     ThreadEntity(
