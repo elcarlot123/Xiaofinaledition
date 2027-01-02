@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.multiai.core.database.entity.VoucherPackageEntity
 import com.multiai.core.designsystem.components.HairlineDivider
 import com.multiai.core.designsystem.components.SoftSquareBackdrop
+import com.multiai.core.designsystem.components.rainbowShimmerBorder
 import com.multiai.feature.voucher.domain.ManualPaymentConfig
 import com.multiai.feature.voucher.domain.WhatsAppOrderBuilder
 import com.multiai.feature.voucher.domain.repository.VoucherPackageRepository
@@ -234,6 +235,12 @@ fun VoucherPackageCatalogScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(50.dp)
+                                            .rainbowShimmerBorder(
+                                                shape = RoundedCornerShape(16.dp),
+                                                width = 1.dp,
+                                                alpha = 0.68f,
+                                                smokeEnabled = false,
+                                            )
                                             .testTag("order_via_whatsapp_button"),
                                     ) {
                                         Icon(
@@ -411,6 +418,18 @@ fun VoucherPackageCatalogScreen(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.rainbowShimmerBorder(
+                                                shape = RoundedCornerShape(18.dp),
+                                                width = 1.dp,
+                                                alpha = 0.7f,
+                                                smokeEnabled = false,
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .border(
                                         width = if (isSelected) 1.5.dp else 0.75.dp,
                                         color = borderColor,
