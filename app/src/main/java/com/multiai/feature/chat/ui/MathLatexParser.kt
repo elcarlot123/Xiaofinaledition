@@ -61,7 +61,7 @@ object MathLatexParser {
                 "sqrt" -> MathFormulaNode.Root(parseArgument())
                 "int" -> parseOperator(isIntegral = true)
                 "sum" -> parseOperator(isIntegral = false)
-                else -> MathFormulaNode.Text("\\\\$command")
+                else -> MathFormulaNode.Text("\\$command")
             }
         }
 
@@ -73,9 +73,14 @@ object MathLatexParser {
                 val argument = parseArgument()
                 if (marker == '_') lower = argument else upper = argument
             }
-            val body = parseSequence(stopAtBrace = true)
-                .let { compact(it) }
-            val expression = if (body.isEmpty()) MathFormulaNode.Text(" ") else body
+            val body = compact(parseSequence(stopAtBrace = true))
+            // compact() returns a node, not a collection. An empty operator body
+            // is represented by an empty Text node and serialized as one space.
+            val expression = if (body is MathFormulaNode.Text && body.value.isEmpty()) {
+                MathFormulaNode.Text("")
+            } else {
+                body
+            }
             return if (isIntegral) MathFormulaNode.Integral(lower, upper, expression)
             else MathFormulaNode.Sigma(lower, upper, expression)
         }
