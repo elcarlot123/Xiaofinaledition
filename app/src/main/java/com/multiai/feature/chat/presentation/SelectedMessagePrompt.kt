@@ -1,5 +1,7 @@
 package com.multiai.feature.chat.presentation
 
+import com.multiai.core.network.model.RelayChatMessageDto
+
 /**
  * Builds an isolated relay context for the "ask about this message" action.
  * Conversation history is intentionally excluded.
