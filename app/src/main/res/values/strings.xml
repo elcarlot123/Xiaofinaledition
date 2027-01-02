@@ -9,6 +9,8 @@
     <string name="cd_copy_code">Copy code block</string>
     <string name="cd_pin_message">Pin message</string>
     <string name="cd_fork_thread">Fork conversation from this message</string>
+    <string name="ask_message_in_thread">Ask AI using only this message in current chat</string>
+    <string name="ask_message_new_thread">Ask AI using only this message in a new chat</string>
     <string name="cd_peanut_admin_trigger">Workspace diagnostics</string>
     <string name="cd_export_thread">Export redacted conversation</string>
     <string name="cd_voucher_status">Voucher and device status</string>
