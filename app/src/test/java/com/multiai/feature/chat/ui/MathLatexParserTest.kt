@@ -31,6 +31,6 @@ class MathLatexParserTest {
     @Test
     fun preservesUnknownCommands() {
         val parsed = MathLatexParser.parse("\\alpha+z")
-        assertEquals("\\\\alpha+z", parsed.asNode().toLatex())
+        assertEquals("\\alpha+z", parsed.asNode().toLatex())
     }
 }
