@@ -24,6 +24,22 @@ class MathDraftPreviewTest {
     }
 
     @Test
+    fun recognizesPastedUnwrappedLatex() {
+        val segments = parseMathDraftSegments("Area = \\frac{w}{h}")
+        assertEquals(1, segments.size)
+        assertTrue(segments.single() is MathDraftSegment.Formula)
+    }
+
+    @Test
+    fun serializesEditedFormulaBackIntoInlineDraft() {
+        val segments = listOf(
+            MathDraftSegment.Text("x = "),
+            MathDraftSegment.Formula(MathLatexParser.parse("x_{i}").asNode()),
+        )
+        assertEquals("x = ${x}_{i}$", serializeMathDraftSegments(segments))
+    }
+
+    @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
     }
