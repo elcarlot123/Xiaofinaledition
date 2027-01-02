@@ -36,7 +36,7 @@ class MathDraftPreviewTest {
             MathDraftSegment.Text("x = "),
             MathDraftSegment.Formula(MathLatexParser.parse("x_{i}").asNode()),
         )
-        assertEquals("x = ${x}_{i}$", serializeMathDraftSegments(segments))
+        assertEquals("x = $" + "{x}_{i}" + "$", serializeMathDraftSegments(segments))
     }
 
     @Test
