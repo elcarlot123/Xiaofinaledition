@@ -33,6 +33,7 @@ class MathLatexParserTest {
         val parsed = MathLatexParser.parse("\\alpha+z")
         assertEquals("\\alpha+z", parsed.asNode().toLatex())
     }
+
     @Test
     fun parsesEmptyOperatorBody() {
         val parsed = MathLatexParser.parse("\\int")
@@ -62,5 +63,37 @@ class MathLatexParserTest {
         val parsed = MathLatexParser.parse("Luas = \\frac{p}{l}")
         assertEquals("Luas = \\frac{p}{l}", parsed.asNode().toLatex())
         assertTrue(parsed.asNode() is MathFormulaNode.Sequence)
+    }
+
+    @Test
+    fun attachesPowerToImmediateAtomAfterAddition() {
+        val parsed = MathLatexParser.parse("a+b^2")
+        val sequence = parsed.asNode() as MathFormulaNode.Sequence
+        assertEquals(2, sequence.children.size)
+        assertEquals("a+", sequence.children[0].toLatex())
+        assertEquals(MathFormulaNode.Power(MathFormulaNode.Text("b"), MathFormulaNode.Text("2")), sequence.children[1])
+    }
+
+    @Test
+    fun attachesSubscriptToImmediateAtomAfterAddition() {
+        val parsed = MathLatexParser.parse("a+x_i")
+        val sequence = parsed.asNode() as MathFormulaNode.Sequence
+        assertEquals(2, sequence.children.size)
+        assertEquals("a+", sequence.children[0].toLatex())
+        assertEquals(MathFormulaNode.Subscript(MathFormulaNode.Text("x"), MathFormulaNode.Text("i")), sequence.children[1])
+    }
+
+    @Test
+    fun supportsBothScriptsOnOneAtom() {
+        val powerFirst = MathLatexParser.parse("x^2_i").asNode()
+        val subscriptFirst = MathLatexParser.parse("x_i^2").asNode()
+        assertEquals("{x}^{2}_{i}", powerFirst.toLatex())
+        assertEquals("{x}_{i}^{2}", subscriptFirst.toLatex())
+    }
+
+    @Test
+    fun groupedExpressionCanBeScriptedAsOneAtom() {
+        val parsed = MathLatexParser.parse("{a+b}^2").asNode()
+        assertEquals("{a+b}^{2}", parsed.toLatex())
     }
 }
