@@ -711,7 +711,7 @@ fun ChatScreen(
                                     onForkFromHere = onForkFromMessage,
                                     onAskSelectedMessage = onAskSelectedMessage,
                                     onPasteMessageToComposer = { pasted ->
-                                        onComposerChange(if (composerText.isBlank()) pasted else composerText + pasted)
+                                        onComposerChange(if (composerText.isBlank()) pasted else composerText.trimEnd() + "\n" + pasted)
                                     },
                                 )
                             }
