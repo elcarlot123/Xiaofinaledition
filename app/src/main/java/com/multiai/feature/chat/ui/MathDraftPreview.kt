@@ -28,209 +28,55 @@ sealed interface MathDraftSegment {
 fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
     if (value.isEmpty()) return emptyList()
 
-    val segments = mutableListOf<MathDraftSegment>()
-    var textStart = 0
-    var index = 0
-
-    fun appendFormula(bodyStart: Int, bodyEnd: Int, tokenEnd: Int) {
-        val body = value.substring(bodyStart, bodyEnd)
-        if (body.isBlank()) return
-        if (index > textStart) {
-            segments += MathDraftSegment.Text(value.substring(textStart, index))
-        }
-        segments += MathDraftSegment.Formula(MathLatexParser.parse(body).asNode())
-        index = tokenEnd
-        textStart = tokenEnd
-    }
-
-    while (index < value.length) {
-        if (value[index] == '`') {
-            val runLength = countRun(value, index, '`')
-            val close = findMatchingBacktickRun(value, index + runLength, runLength)
-            if (close >= 0) {
-                index = close + runLength
-                continue
-            }
-            index += runLength
-            continue
-        }
-
-        if (isEscapedMathDelimiter(value, index)) {
-            index++
-            continue
-        }
-
-        val delimiter = when {
-            value.startsWith("$$", index) -> "$$"
-            value[index] == '$' -> "$"
-            else -> null
-        }
-
-        if (delimiter == null) {
-            index++
-            continue
-        }
-
-        val bodyStart = index + delimiter.length
-        if (delimiter == "$" && (
-                bodyStart >= value.length ||
-                    value[bodyStart].isWhitespace() ||
-                    value[bodyStart] == '$'
-            )
-        ) {
-            index++
-            continue
-        }
-
-        val close = findDollarClosing(value, delimiter, bodyStart)
-        if (close < 0) {
-            index += delimiter.length
-            continue
-        }
-
-        if (delimiter == "$") {
-            val previous = value.getOrNull(close - 1)
-            val next = value.getOrNull(close + 1)
-            if (previous == null || previous.isWhitespace() || next?.isDigit() == true) {
-                index = close + 1
-                continue
-            }
-            val body = value.substring(bodyStart, close)
-            if (looksLikeCurrencyAmount(body)) {
-                index = close + 1
-                continue
-            }
-        }
-
-        appendFormula(bodyStart, close, close + delimiter.length)
-    }
-
-    if (textStart < value.length) {
-        segments += MathDraftSegment.Text(value.substring(textStart))
-    }
-    if (segments.isEmpty()) {
-        segments += MathDraftSegment.Text(value)
-    }
-
-    if (segments.size == 1 && segments.single() is MathDraftSegment.Text) {
+    val tokens = scanDelimitedMathTokens(value)
+    if (tokens.isEmpty()) {
         val trimmed = value.trim()
-        if (looksLikeStandaloneLatex(trimmed)) {
+        if (trimmed.isNotEmpty() && looksLikeStandaloneLatex(trimmed)) {
             val start = value.indexOf(trimmed)
             return buildList {
                 if (start > 0) add(MathDraftSegment.Text(value.substring(0, start)))
                 add(MathDraftSegment.Formula(MathLatexParser.parse(trimmed).asNode()))
-                if (start + trimmed.length < value.length) {
-                    add(MathDraftSegment.Text(value.substring(start + trimmed.length)))
-                }
+                val end = start + trimmed.length
+                if (end < value.length) add(MathDraftSegment.Text(value.substring(end)))
             }
         }
+        return listOf(MathDraftSegment.Text(value))
+    }
+
+    val segments = mutableListOf<MathDraftSegment>()
+    var cursor = 0
+    tokens.forEach { token ->
+        if (token.start > cursor) {
+            segments += MathDraftSegment.Text(value.substring(cursor, token.start))
+        }
+        val body = value.substring(token.bodyStart, token.bodyEnd)
+        segments += MathDraftSegment.Formula(MathLatexParser.parse(body).asNode())
+        cursor = token.endExclusive
+    }
+    if (cursor < value.length) {
+        segments += MathDraftSegment.Text(value.substring(cursor))
     }
     return segments
 }
 
-private fun countRun(source: String, start: Int, char: Char): Int {
-    var end = start
-    while (end < source.length && source[end] == char) end++
-    return end - start
-}
 
-private fun findMatchingBacktickRun(source: String, start: Int, length: Int): Int {
-    var cursor = start
-    while (cursor < source.length) {
-        val candidate = source.indexOf('`', cursor)
-        if (candidate < 0) return -1
-        val runLength = countRun(source, candidate, '`')
-        if (runLength == length) return candidate
-        cursor = candidate + runLength
-    }
-    return -1
-}
+private data class DelimitedMathToken(
+    val start: Int,
+    val endExclusive: Int,
+    val bodyStart: Int,
+    val bodyEnd: Int,
+    val delimiter: String,
+)
 
-private fun findDollarClosing(source: String, delimiter: String, start: Int): Int {
-    var cursor = start
-    var braceDepth = 0
-    while (cursor <= source.length - delimiter.length) {
-        val char = source[cursor]
-        if (isEscapedMathDelimiter(source, cursor)) {
-            cursor++
-            continue
-        }
-        when (char) {
-            '{' -> braceDepth++
-            '}' -> if (braceDepth > 0) braceDepth--
-        }
-        if (
-            braceDepth == 0 &&
-            source.startsWith(delimiter, cursor) &&
-            !isEscapedMathDelimiter(source, cursor)
-        ) {
-            return cursor
-        }
-        cursor++
-    }
-    return -1
-}
-
-private fun looksLikeStandaloneLatex(value: String): Boolean {
-    if (value.isEmpty() || value.any(Char::isWhitespace)) return false
-    val knownCommand = listOf("\\frac", "\\sqrt", "\\int", "\\sum").any(value::startsWith)
-    val compactScript = (value.contains('^') || value.contains('_')) && value.any(Char::isLetterOrDigit)
-    if (!knownCommand && !compactScript) return false
-    val parsed = MathLatexParser.parse(value)
-    return parsed.consumedAll && parsed.asNode().toLatex().isNotBlank()
-}
-
-private fun isEscapedMathDelimiter(source: String, index: Int): Boolean {
-    var backslashes = 0
-    var cursor = index - 1
-    while (cursor >= 0 && source[cursor] == '\\') {
-        backslashes++
-        cursor--
-    }
-    return backslashes % 2 == 1
-}
-
-private fun looksLikeCurrencyAmount(expression: String): Boolean {
-    val value = expression.trim()
-    if (value.isEmpty() || !value.first().isDigit()) return false
-    val mathSyntax = value.any { it in "^_{}=+*/" } ||
-        Regex("""\\[A-Za-z]+""").containsMatchIn(value)
-    if (mathSyntax) return false
-    if (Regex("""^\\d+(?:\\.\\d+)?[A-Za-z]""").containsMatchIn(value)) return false
-    return true
-}
-
-
-/**
- * Replaces only the selected formula token in the original draft. All text and
- * other formula tokens remain byte-for-byte unchanged.
- */
-/**
- * Replaces only the indexed delimited math token. Text and all untouched
- * formulas are copied from the original source without serialization.
- */
-fun replaceMathDraftFormula(
-    source: String,
-    formulaIndex: Int,
-    replacementLatex: String,
-): String {
-    if (formulaIndex < 0 || replacementLatex.isBlank()) return source
-    val range = findDelimitedFormulaRanges(source).getOrNull(formulaIndex) ?: return source
-    return source.replaceRange(range.first, range.last + 1, "$" + replacementLatex + "$")
-}
-
-private fun findDelimitedFormulaRanges(source: String): List<IntRange> {
-    val ranges = mutableListOf<IntRange>()
+private fun scanDelimitedMathTokens(source: String): List<DelimitedMathToken> {
+    val tokens = mutableListOf<DelimitedMathToken>()
     var index = 0
+
     while (index < source.length) {
         if (source[index] == '`') {
-            val run = countRun(source, index, '`')
-            val close = findMatchingBacktickRun(source, index + run, run)
-            if (close >= 0) {
-                index = close + run
-                continue
-            }
-            index += run
+            val runLength = countRun(source, index, '`')
+            val close = findMatchingBacktickRun(source, index + runLength, runLength)
+            index = if (close >= 0) close + runLength else index + runLength
             continue
         }
         if (source[index] != '$' || isEscapedMathDelimiter(source, index)) {
@@ -258,11 +104,12 @@ private fun findDelimitedFormulaRanges(source: String): List<IntRange> {
         if (delimiter == "$") {
             val previous = source.getOrNull(close - 1)
             val next = source.getOrNull(close + 1)
+            val body = source.substring(bodyStart, close)
             if (
                 previous == null ||
                 previous.isWhitespace() ||
                 next?.isDigit() == true ||
-                looksLikeCurrencyAmount(source.substring(bodyStart, close))
+                looksLikeCurrencyAmount(body)
             ) {
                 index = close + 1
                 continue
@@ -270,12 +117,23 @@ private fun findDelimitedFormulaRanges(source: String): List<IntRange> {
         }
 
         if (source.substring(bodyStart, close).isNotBlank()) {
-            ranges += index..(close + delimiter.length - 1)
+            tokens += DelimitedMathToken(
+                start = index,
+                endExclusive = close + delimiter.length,
+                bodyStart = bodyStart,
+                bodyEnd = close,
+                delimiter = delimiter,
+            )
         }
         index = close + delimiter.length
     }
-    return ranges
+    return tokens
 }
+
+private fun findDelimitedFormulaRanges(source: String): List<IntRange> =
+    scanDelimitedMathTokens(source).map { token ->
+        token.start until token.endExclusive
+    }
 
 fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
     segments.joinToString(separator = "") { segment ->
