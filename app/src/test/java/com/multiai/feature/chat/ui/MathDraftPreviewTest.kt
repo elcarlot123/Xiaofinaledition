@@ -94,7 +94,7 @@ class MathDraftPreviewTest {
     fun replacesOnlySelectedFormulaAndPreservesOtherDraftBytes() {
         val original = "prefix  \$x+1\$ middle \$\\frac{a}{b}\$  suffix"
         val expected = "prefix  \$x+1\$ middle \$y^2\$  suffix"
-        assertEquals(expected, replaceMathDraftFormula(original, 1, "y^2"))
+        assertEquals(expected, replaceMathDraftFormula(original, 3, "y^2"))
     }
 
     @Test
@@ -109,14 +109,14 @@ class MathDraftPreviewTest {
     fun replacesFormulaAfterCodeSpanWithoutCountingCodeMath() {
         val source = "code `\$ignored\$` then \$x\$ plus \$y\$"
         val expected = "code `\$ignored\$` then \$x\$ plus \$z\$"
-        assertEquals(expected, replaceMathDraftFormula(source, 1, "z"))
+        assertEquals(expected, replaceMathDraftFormula(source, 3, "z"))
     }
 
     @Test
     fun replacesDisplayFormulaByOriginalRange() {
         val source = "before \$x\$ and \$\$a+b\$\$ end"
         val expected = "before \$x\$ and \$\$result\$\$ end"
-        assertEquals(expected, replaceMathDraftFormula(source, 1, "result"))
+        assertEquals(expected, replaceMathDraftFormula(source, 3, "result"))
     }
 
     @Test
@@ -152,7 +152,7 @@ class MathDraftPreviewTest {
         val expected = "first text " + delimiter + "a" + delimiter + " middle text " + delimiter + "b" + delimiter + " ending " + delimiter + "updated" + delimiter
         val segments = parseMathDraftSegments(source)
         assertEquals(6, segments.size)
-        assertEquals(expected, replaceMathDraftFormula(source, 4, "updated"))
+        assertEquals(expected, replaceMathDraftFormula(source, 5, "updated"))
     }
 
     @Test
@@ -162,6 +162,12 @@ class MathDraftPreviewTest {
         assertEquals(source, replaceMathDraftFormula(source, 0, "changed"))
         assertEquals(source, replaceMathDraftFormula(source, 2, "changed"))
     }
+    @Test
+    fun replacesStandaloneUnwrappedLatexUsingItsPreviewSegmentIndex() {
+        val source = "  \\frac{a}{b}  "
+        assertEquals("  " + "$" + "z" + "$" + "  ", replaceMathDraftFormula(source, 1, "z"))
+    }
+
     @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
