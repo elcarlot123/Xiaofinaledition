@@ -70,7 +70,7 @@ fun serializeMathDraftSegments(segments: List<MathDraftSegment>): String =
 @Composable
 fun MathDraftPreview(
     value: String,
-    onValueChange: (String) -> Unit,
+    onEditFormula: (index: Int, node: MathFormulaNode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val segments = remember(value) { parseMathDraftSegments(value) }
@@ -94,7 +94,7 @@ fun MathDraftPreview(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                segments.forEach { segment ->
+                segments.forEachIndexed { index, segment ->
                     when (segment) {
                         is MathDraftSegment.Text -> if (segment.value.isNotEmpty()) {
                             Text(
@@ -103,18 +103,17 @@ fun MathDraftPreview(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        is MathDraftSegment.Formula -> MathFormulaInput(
-                            node = segment.node,
-                            onNodeChange = { updated ->
-                                val updatedSegments = segments.map { current ->
-                                    if (current === segment) {
-                                        MathDraftSegment.Formula(updated)
-                                    } else current
-                                }
-                                onValueChange(serializeMathDraftSegments(updatedSegments))
-                            },
-                            modifier = Modifier.padding(vertical = 2.dp),
-                        )
+                        is MathDraftSegment.Formula -> Surface(
+                            onClick = { onEditFormula(index, segment.node) },
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.extraSmall,
+                        ) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            ) {
+                                MathFormulaDisplay(segment.node)
+                            }
+                        }
                     }
                 }
             }
