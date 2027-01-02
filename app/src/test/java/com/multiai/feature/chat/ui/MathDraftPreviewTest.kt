@@ -118,6 +118,22 @@ class MathDraftPreviewTest {
         assertEquals(MathDraftSegment.Text(" after"), segments[2])
     }
 
+
+    @Test
+    fun replacesOnlySelectedFormulaAndPreservesOtherDraftBytes() {
+        val original = "prefix  \\$x+1\\$ middle \\$\\\\frac{a}{b}\\$  suffix"
+        val expected = "prefix  \\$x+1\\$ middle \\$y^2\\$  suffix"
+        assertEquals(expected, replaceMathDraftFormula(original, 1, "y^2"))
+    }
+
+    @Test
+    fun doesNotReplaceWhenFormulaIndexIsInvalidOrReplacementBlank() {
+        val original = "text \\$x\\$"
+        assertEquals(original, replaceMathDraftFormula(original, -1, "y"))
+        assertEquals(original, replaceMathDraftFormula(original, 0, "  "))
+        assertEquals(original, replaceMathDraftFormula(original, 2, "y"))
+    }
+
     @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
