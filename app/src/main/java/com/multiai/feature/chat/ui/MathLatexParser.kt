@@ -26,10 +26,14 @@ object MathLatexParser {
 
         fun atEnd(): Boolean = index >= input.length
 
-        fun parseSequence(stopAtBrace: Boolean): List<MathFormulaNode> {
+        fun parseSequence(
+            stopAtBrace: Boolean,
+            stopAtParenthesis: Boolean = false,
+        ): List<MathFormulaNode> {
             val result = mutableListOf<MathFormulaNode>()
             while (!atEnd()) {
                 if (stopAtBrace && peek() == '}') break
+                if (stopAtParenthesis && peek() == ')') break
                 val parsedAtom = parseAtom()
                 // Preserve plain-text runs as one editable slot. When a script follows,
                 // TeX binds it only to the final letter/digit in that run.
@@ -66,6 +70,7 @@ object MathLatexParser {
         private fun parseAtom(): MathFormulaNode {
             if (atEnd()) return MathFormulaNode.Text("")
             if (peek() == '{') return parseGroup()
+            if (peek() == '(') return parseParenthesizedGroup()
             if (peek() != '\\') {
                 val start = index
                 while (
@@ -106,14 +111,26 @@ object MathLatexParser {
             index++ // {
             val children = parseSequence(stopAtBrace = true)
             if (peek() == '}') index++
-            val grouped = compact(children)
-            // Keep a group distinguishable until its caller has applied any postfix.
-            return if (grouped is MathFormulaNode.Sequence) {
-                grouped
-            } else {
-                MathFormulaNode.Sequence(listOf(grouped))
-            }
+            return preserveAsGroup(compact(children))
         }
+
+        private fun parseParenthesizedGroup(): MathFormulaNode {
+            index++ // (
+            val children = parseSequence(
+                stopAtBrace = false,
+                stopAtParenthesis = true,
+            )
+            if (peek() == ')') index++
+            return MathFormulaNode.Sequence(
+                listOf(MathFormulaNode.Text("(")) +
+                    children +
+                    MathFormulaNode.Text(")"),
+            )
+        }
+
+        private fun preserveAsGroup(node: MathFormulaNode): MathFormulaNode =
+            if (node is MathFormulaNode.Sequence) node
+            else MathFormulaNode.Sequence(listOf(node))
 
         private fun parseArgument(): MathFormulaNode {
             skipWhitespace()
