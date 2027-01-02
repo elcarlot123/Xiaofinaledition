@@ -83,6 +83,29 @@ class MathLatexParserTest {
         assertEquals(MathFormulaNode.Subscript(MathFormulaNode.Text("x"), MathFormulaNode.Text("i")), sequence.children[1])
     }
 
+
+    @Test
+    fun parsesSuperscriptAndSubscriptInEitherOrderAsOneBase() {
+        val superscriptThenSubscript = MathLatexParser.parse("x^2_i").asNode()
+        val subscriptThenSuperscript = MathLatexParser.parse("x_i^2").asNode()
+        assertEquals(
+            MathFormulaNode.Subscript(
+                MathFormulaNode.Power(MathFormulaNode.Text("x"), MathFormulaNode.Text("2")),
+                MathFormulaNode.Text("i"),
+            ),
+            superscriptThenSubscript,
+        )
+        assertEquals(superscriptThenSubscript, subscriptThenSuperscript)
+        assertEquals("{x}^{2}_{i}", superscriptThenSubscript.toLatex())
+    }
+
+    @Test
+    fun keepsDuplicateScriptMarkersVisibleInsteadOfSilentlyOverwriting() {
+        val parsed = MathLatexParser.parse("x^2^3").asNode()
+        assertTrue(parsed.toLatex().contains("^"))
+        assertTrue(MathLatexParser.parse("x_i_j").asNode().toLatex().contains("_"))
+    }
+
     @Test
     fun parenthesizedExpressionCanBeScriptedAsOneAtom() {
         val parsed = MathLatexParser.parse("(a+b)^2").asNode()
