@@ -1743,7 +1743,7 @@ class ChatViewModel(
 
             // Prepare streaming assistant message with 60ms throttled UI flush
             val history = if (isolatedPrompt) {
-                listOf(RelayChatMessageDto(role = "user", content = text))
+                SelectedMessagePrompt.onlyMessage(text)
             } else chatDao.getMessagesSnapshot(threadId).map { message ->
                 if (message.id == userMsg.id && attachmentParts.isNotEmpty()) {
                     val parts = mutableListOf<Map<String, Any>>()
