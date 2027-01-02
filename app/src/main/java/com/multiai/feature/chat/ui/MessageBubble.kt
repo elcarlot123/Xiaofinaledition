@@ -9,6 +9,7 @@ import android.util.TypedValue
 import android.widget.TextView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -200,6 +203,7 @@ fun MessageBubble(
     val preset = LocalXiaoPreset.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    var showMessageMenu by remember(message.id) { mutableStateOf(false) }
 
     // Only re-split fenced blocks when content changes cleanly; avoids heavy AST churn per tick
     val segments = remember(message.content, isStreaming) {
@@ -375,9 +379,17 @@ fun MessageBubble(
             }
         }
 
-        // Action row for assistant messages (48dp accessible IconButtons)
+        // Long-press opens message actions; native TextView selection remains available.
         if (!isStreaming) {
-            Row(
+            Box {
+                Row(
+                    modifier = Modifier.combinedClickable(
+                        onClick = {},
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            showMessageMenu = true
+                        },
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(start = 2.dp),
             ) {
@@ -439,6 +451,33 @@ fun MessageBubble(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                         modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+                }
+                DropdownMenu(
+                    expanded = showMessageMenu,
+                    onDismissRequest = { showMessageMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Copy message") },
+                        onClick = {
+                            clipboard.setText(AnnotatedString(SecretRedactor.redact(message.content)))
+                            showMessageMenu = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ask AI in this chat") },
+                        onClick = {
+                            showMessageMenu = false
+                            onAskSelectedMessage(message, false)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Ask AI in a new chat") },
+                        onClick = {
+                            showMessageMenu = false
+                            onAskSelectedMessage(message, true)
+                        },
                     )
                 }
             }
