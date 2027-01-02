@@ -855,6 +855,12 @@ private fun VoucherGatedComposer(
         onSend = onSend,
         onCancelStream = onCancelStream,
         onOpenMathEditor = onOpenMathEditor,
-        draftPreview = { MathDraftPreview(value, onEditFormula) },
+        draftPreview = {
+            MathDraftPreview(
+                value = value,
+                onEditFormula = onEditFormula,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
     )
 }
