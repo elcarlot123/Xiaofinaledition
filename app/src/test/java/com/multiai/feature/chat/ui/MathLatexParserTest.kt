@@ -113,36 +113,15 @@ class MathLatexParserTest {
 
     @Test
     fun pairedScriptsExposeEditableBaseAndBothScriptSlots() {
-        val parsed = MathLatexParser.parse("x_i^2").asNode()
-        val scripts = parsed as MathFormulaNode.Scripts
-        val baseEdited = scripts.replaceSlotForTest(listOf(0), MathFormulaNode.Text("y"))
-        val superscriptEdited = scripts.replaceSlotForTest(listOf(1), MathFormulaNode.Text("3"))
-        val subscriptEdited = scripts.replaceSlotForTest(listOf(2), MathFormulaNode.Text("j"))
+        val scripts = MathLatexParser.parse("x_i^2").asNode() as MathFormulaNode.Scripts
+        val baseEdited = scripts.replaceSlot(listOf(0), MathFormulaNode.Text("y"))
+        val superscriptEdited = scripts.replaceSlot(listOf(1), MathFormulaNode.Text("3"))
+        val subscriptEdited = scripts.replaceSlot(listOf(2), MathFormulaNode.Text("j"))
 
         assertEquals("{y}^{2}_{i}", baseEdited.toLatex())
         assertEquals("{x}^{3}_{i}", superscriptEdited.toLatex())
         assertEquals("{x}^{2}_{j}", subscriptEdited.toLatex())
     }
-
-    private fun MathFormulaNode.replaceSlotForTest(
-        path: List<Int>,
-        replacement: MathFormulaNode,
-    ): MathFormulaNode {
-        if (path.isEmpty()) return replacement
-        val head = path.first()
-        val tail = path.drop(1)
-        return when (this) {
-            is MathFormulaNode.Text -> replacement
-            is MathFormulaNode.Scripts -> when (head) {
-                0 -> copy(base = base.replaceSlotForTest(tail, replacement))
-                1 -> copy(superscript = superscript?.replaceSlotForTest(tail, replacement))
-                2 -> copy(subscript = subscript?.replaceSlotForTest(tail, replacement))
-                else -> this
-            }
-            else -> this
-        }
-    }
-
     @Test
     fun scriptsBindToLastCharacterOfLongPlainTextAtom() {
         val parsed = MathLatexParser.parse("ab^2").asNode() as MathFormulaNode.Sequence
