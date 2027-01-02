@@ -40,4 +40,13 @@ class MathLatexParserTest {
         assertTrue(parsed.consumedAll)
     }
 
+    @Test
+    fun parsesUnbracedArgumentsAsSingleTokens() {
+        val fraction = MathLatexParser.parse("\\frac ab")
+        assertEquals("\\frac{a}{b}", fraction.asNode().toLatex())
+
+        val root = MathLatexParser.parse("\\sqrt x")
+        assertEquals("\\sqrt{x}", root.asNode().toLatex())
+    }
+
 }
