@@ -63,7 +63,7 @@ private fun nextFormulaId(): Long = ++formulaCounter
  */
 fun appendFormulaToComposerText(currentText: String, formulaLatex: String): String {
     if (formulaLatex.isBlank()) return currentText
-    val inlineFormula = "\$\${formulaLatex}\$"
+    val inlineFormula = "\$" + formulaLatex + "\$"
     if (currentText.isBlank()) return inlineFormula
     val separator = if (currentText.last().isWhitespace()) "" else " "
     return currentText + separator + inlineFormula
