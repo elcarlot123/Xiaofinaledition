@@ -13,6 +13,11 @@ sealed interface MathFormulaNode {
     data class Root(val radicand: MathFormulaNode) : MathFormulaNode
     data class Power(val base: MathFormulaNode, val exponent: MathFormulaNode) : MathFormulaNode
     data class Subscript(val base: MathFormulaNode, val index: MathFormulaNode) : MathFormulaNode
+    data class Scripts(
+        val base: MathFormulaNode,
+        val superscript: MathFormulaNode?,
+        val subscript: MathFormulaNode?,
+    ) : MathFormulaNode
     data class Integral(val lower: MathFormulaNode?, val upper: MathFormulaNode?, val body: MathFormulaNode) : MathFormulaNode
     data class Sigma(val lower: MathFormulaNode?, val upper: MathFormulaNode?, val body: MathFormulaNode) : MathFormulaNode
 
@@ -23,6 +28,11 @@ sealed interface MathFormulaNode {
         is Root -> "\\sqrt{${radicand.toLatex()}}"
         is Power -> "{${base.toLatex()}}^{${exponent.toLatex()}}"
         is Subscript -> "{${base.toLatex()}}_{${index.toLatex()}}"
+        is Scripts -> buildString {
+            append("{").append(base.toLatex()).append("}")
+            superscript?.let { append("^{").append(it.toLatex()).append("}") }
+            subscript?.let { append("_{").append(it.toLatex()).append("}") }
+        }
         is Integral -> operatorLatex("\\int", lower, upper, body)
         is Sigma -> operatorLatex("\\sum", lower, upper, body)
     }
@@ -39,6 +49,9 @@ sealed interface MathFormulaNode {
             nestedSlots(exponent, 1, "Pangkat")
         is Subscript -> nestedSlots(base, 0, "Basis") +
             nestedSlots(index, 1, "Indeks bawah")
+        is Scripts -> nestedSlots(base, 0, "Basis") +
+            (superscript?.let { nestedSlots(it, 1, "Pangkat") } ?: emptyList()) +
+            (subscript?.let { nestedSlots(it, 2, "Indeks bawah") } ?: emptyList())
         is Integral -> operatorSlots("integral", lower, upper, body)
         is Sigma -> operatorSlots("sigma", lower, upper, body)
     }
