@@ -25,11 +25,36 @@ sealed interface MathDraftSegment {
  * remain plain text. Unwrapped LaTeX is recognized only when the entire trimmed
  * draft is a supported standalone expression.
  */
+private data class DraftSegmentRange(
+    val start: Int,
+    val endExclusive: Int,
+    val token: DelimitedMathToken? = null,
+)
+
+private fun scanDraftSegmentRanges(value: String): List<DraftSegmentRange> {
+    if (value.isEmpty()) return emptyList()
+    val tokens = scanDelimitedMathTokens(value)
+    if (tokens.isEmpty()) return listOf(DraftSegmentRange(0, value.length))
+
+    val ranges = mutableListOf<DraftSegmentRange>()
+    var cursor = 0
+    tokens.forEach { token ->
+        if (token.start > cursor) {
+            ranges += DraftSegmentRange(cursor, token.start)
+        }
+        ranges += DraftSegmentRange(token.start, token.endExclusive, token)
+        cursor = token.endExclusive
+    }
+    if (cursor < value.length) {
+        ranges += DraftSegmentRange(cursor, value.length)
+    }
+    return ranges
+}
+
 fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
     if (value.isEmpty()) return emptyList()
-
-    val tokens = scanDelimitedMathTokens(value)
-    if (tokens.isEmpty()) {
+    val ranges = scanDraftSegmentRanges(value)
+    if (ranges.size == 1 && ranges.single().token == null) {
         val trimmed = value.trim()
         if (trimmed.isNotEmpty() && looksLikeStandaloneLatex(trimmed)) {
             val start = value.indexOf(trimmed)
@@ -40,23 +65,30 @@ fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
                 if (end < value.length) add(MathDraftSegment.Text(value.substring(end)))
             }
         }
-        return listOf(MathDraftSegment.Text(value))
     }
-
-    val segments = mutableListOf<MathDraftSegment>()
-    var cursor = 0
-    tokens.forEach { token ->
-        if (token.start > cursor) {
-            segments += MathDraftSegment.Text(value.substring(cursor, token.start))
+    return ranges.map { range ->
+        val token = range.token
+        if (token == null) {
+            MathDraftSegment.Text(value.substring(range.start, range.endExclusive))
+        } else {
+            MathDraftSegment.Formula(
+                MathLatexParser.parse(value.substring(token.bodyStart, token.bodyEnd)).asNode(),
+            )
         }
-        val body = value.substring(token.bodyStart, token.bodyEnd)
-        segments += MathDraftSegment.Formula(MathLatexParser.parse(body).asNode())
-        cursor = token.endExclusive
+    }.mergeAdjacentTextSegments()
+}
+
+private fun List<MathDraftSegment>.mergeAdjacentTextSegments(): List<MathDraftSegment> {
+    val result = mutableListOf<MathDraftSegment>()
+    forEach { segment ->
+        val previous = result.lastOrNull()
+        if (previous is MathDraftSegment.Text && segment is MathDraftSegment.Text) {
+            result[result.lastIndex] = MathDraftSegment.Text(previous.value + segment.value)
+        } else {
+            result += segment
+        }
     }
-    if (cursor < value.length) {
-        segments += MathDraftSegment.Text(value.substring(cursor))
-    }
-    return segments
+    return result
 }
 
 
@@ -264,10 +296,8 @@ fun replaceMathDraftFormula(
     replacementLatex: String,
 ): String {
     if (segmentIndex < 0 || replacementLatex.isBlank()) return source
-    val segments = parseMathDraftSegments(source)
-    if (segments.getOrNull(segmentIndex) !is MathDraftSegment.Formula) return source
-    val formulaIndex = segments.take(segmentIndex).count { it is MathDraftSegment.Formula }
-    val token = scanDelimitedMathTokens(source).getOrNull(formulaIndex) ?: return source
+    val range = scanDraftSegmentRanges(source).getOrNull(segmentIndex) ?: return source
+    val token = range.token ?: return source
     return source.replaceRange(
         token.start,
         token.endExclusive,
