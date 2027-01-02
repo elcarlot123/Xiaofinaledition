@@ -172,21 +172,26 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
         }
     }
     var index = 0
+    var inListContext = false
     while (index < lines.size) {
         val line = lines[index]
-        val fence = Regex("^ {0,3}(`{3,}|~{3,})(.*)$").matchEntire(line)
+        val listMarker = Regex("^ {0,3}(?:[-+*]|\\\\d+[.)])\\\\s+.*$").matches(line)
+        if (listMarker) inListContext = true else if (line.isNotEmpty() && !line.startsWith(' ')) inListContext = false
+        val fence = Regex("^( *)(`{3,}|~{3,})(.*)$").matchEntire(line)
+        val fenceIndent = fence?.groupValues?.get(1)?.length ?: 99
+        val fenceAllowed = fenceIndent <= 3 || (inListContext && fenceIndent <= 12)
         // A same-line closing run is an inline code span (e.g. ```ls -la```),
         // not a fenced block. Leave it to Markwon's inline parser.
         val hasSameLineCloser = fence?.let { match ->
-            val marker = match.groupValues[1]
-            val tail = match.groupValues[2]
+            val marker = match.groupValues[2]
+            val tail = match.groupValues[3]
             Regex("(?<!`)${Regex.escape(marker.first().toString())}{${marker.length},}\\\\s*$")
                 .containsMatchIn(tail)
         } ?: false
-        if (fence != null && !hasSameLineCloser) {
+        if (fence != null && fenceAllowed && !hasSameLineCloser) {
             flushProse()
-            val marker = fence.groupValues[1]
-            val language = fence.groupValues[2].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
+            val marker = fence.groupValues[2]
+            val language = fence.groupValues[3].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
             val code = StringBuilder()
             index++
             var closed = false
