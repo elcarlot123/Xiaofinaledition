@@ -61,4 +61,20 @@ class MarkdownMathSyntaxTest {
         val input = "Belum selesai \\(x+1"
         assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
     }
+    @Test
+    fun restoresOriginalInlineLatexDelimiterWhenCopyingSelection() {
+        assertEquals(
+            "Rumus \\(x+1\\)",
+            MarkdownMathSyntax.restoreLatexSourceForCopy("Rumus x+1", "Rumus \\(x+1\\)"),
+        )
+    }
+
+    @Test
+    fun restoresOriginalDisplayLatexDelimiterWhenCopyingSelection() {
+        assertEquals(
+            "Hasil \\[\\frac{1}{2}\\]",
+            MarkdownMathSyntax.restoreLatexSourceForCopy("Hasil \\frac{1}{2}", "Hasil \\[\\frac{1}{2}\\]"),
+        )
+    }
+
 }
