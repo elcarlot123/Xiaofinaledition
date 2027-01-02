@@ -84,6 +84,13 @@ class MathLatexParserTest {
     }
 
     @Test
+    fun parenthesizedExpressionCanBeScriptedAsOneAtom() {
+        val parsed = MathLatexParser.parse("(a+b)^2").asNode()
+        assertEquals("{(a+b)}^{2}", parsed.toLatex())
+        assertTrue(parsed is MathFormulaNode.Power)
+    }
+
+    @Test
     fun preservesPlainTextRunAsOneEditableNode() {
         val parsed = MathLatexParser.parse("Kalimat biasa tanpa rumus").asNode()
         assertEquals(MathFormulaNode.Text("Kalimat biasa tanpa rumus"), parsed)
