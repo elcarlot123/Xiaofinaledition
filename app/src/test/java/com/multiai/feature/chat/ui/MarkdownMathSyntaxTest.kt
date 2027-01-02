@@ -61,20 +61,31 @@ class MarkdownMathSyntaxTest {
         val input = "Belum selesai \\(x+1"
         assertEquals(input, MarkdownMathSyntax.normalizeInlineLatex(input))
     }
-    @Test
-    fun restoresOriginalInlineLatexDelimiterWhenCopyingSelection() {
-        assertEquals(
-            "Rumus \\(x+1\\)",
-            MarkdownMathSyntax.restoreLatexSourceForCopy("Rumus x+1", "Rumus \\(x+1\\)"),
-        )
+    // Simulate Markwon's rendered formula span positions; source tokens stay scoped to this prose block.
+    private fun restore(source: String, rendered: String, ranges: List<Pair<Int, Int>>): String {
+        val tokens = MarkdownMathSyntax.normalize(source).tokens
+        val formulas = ranges.mapIndexed { index, range ->
+            MarkdownMathSyntax.FormulaRange(range.first, range.second, tokens[index].body)
+        }
+        return MarkdownMathSyntax.restoreSelection(rendered, 0, rendered.length, formulas, tokens)
     }
 
     @Test
-    fun restoresOriginalDisplayLatexDelimiterWhenCopyingSelection() {
-        assertEquals(
-            "Hasil \\[\\frac{1}{2}\\]",
-            MarkdownMathSyntax.restoreLatexSourceForCopy("Hasil \\frac{1}{2}", "Hasil \\[\\frac{1}{2}\\]"),
-        )
+    fun restoresInlineAndDisplayDelimitersBySpanPosition() {
+        val source = "Rumus \\(x+1\\) dan \\[\\\\frac{1}{2}\\]"
+        val rendered = "Rumus x+1 dan \\\\frac{1}{2}"
+        assertEquals(source, restore(source, rendered, listOf(6 to 9, 14 to rendered.length)))
     }
 
+    @Test
+    fun doesNotReplaceIdenticalPlainTextOutsideFormulaSpan() {
+        val source = "x+1 lalu \\(x+1\\)"
+        assertEquals(source, restore(source, "x+1 lalu x+1", listOf(9 to 12)))
+    }
+
+    @Test
+    fun failsSafeWhenTokenAndRenderedSpanCountsDiffer() {
+        val tokens = MarkdownMathSyntax.normalize("\\(x\\)").tokens
+        assertEquals("x", MarkdownMathSyntax.restoreSelection("x", 0, 1, emptyList(), tokens))
+    }
 }
