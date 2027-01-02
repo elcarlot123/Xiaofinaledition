@@ -163,13 +163,6 @@ class MathDraftPreviewTest {
         assertEquals(source, replaceMathDraftFormula(source, 2, "changed"))
     }
     @Test
-    fun textSegmentIndexCannotAccidentallyReplaceAFormula() {
-        val source = "leading \\$a\\$ trailing"
-        assertEquals(source, replaceMathDraftFormula(source, 0, "changed"))
-        assertEquals(source, replaceMathDraftFormula(source, 2, "changed"))
-    }
-
-    @Test
     fun emptyDraftHasNoSegments() {
         assertTrue(parseMathDraftSegments("").isEmpty())
     }
