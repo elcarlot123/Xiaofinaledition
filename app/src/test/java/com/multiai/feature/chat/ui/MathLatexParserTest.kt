@@ -69,18 +69,20 @@ class MathLatexParserTest {
     fun attachesPowerToImmediateAtomAfterAddition() {
         val parsed = MathLatexParser.parse("a+b^2")
         val sequence = parsed.asNode() as MathFormulaNode.Sequence
-        assertEquals(2, sequence.children.size)
-        assertEquals("a+", sequence.children[0].toLatex())
-        assertEquals(MathFormulaNode.Power(MathFormulaNode.Text("b"), MathFormulaNode.Text("2")), sequence.children[1])
+        assertEquals(3, sequence.children.size)
+        assertEquals("a", sequence.children[0].toLatex())
+        assertEquals("+", sequence.children[1].toLatex())
+        assertEquals(MathFormulaNode.Power(MathFormulaNode.Text("b"), MathFormulaNode.Text("2")), sequence.children[2])
     }
 
     @Test
     fun attachesSubscriptToImmediateAtomAfterAddition() {
         val parsed = MathLatexParser.parse("a+x_i")
         val sequence = parsed.asNode() as MathFormulaNode.Sequence
-        assertEquals(2, sequence.children.size)
-        assertEquals("a+", sequence.children[0].toLatex())
-        assertEquals(MathFormulaNode.Subscript(MathFormulaNode.Text("x"), MathFormulaNode.Text("i")), sequence.children[1])
+        assertEquals(3, sequence.children.size)
+        assertEquals("a", sequence.children[0].toLatex())
+        assertEquals("+", sequence.children[1].toLatex())
+        assertEquals(MathFormulaNode.Subscript(MathFormulaNode.Text("x"), MathFormulaNode.Text("i")), sequence.children[2])
     }
 
     @Test
