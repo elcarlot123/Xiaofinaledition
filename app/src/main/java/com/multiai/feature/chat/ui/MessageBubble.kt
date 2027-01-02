@@ -161,8 +161,8 @@ private class SoftInlineCodeSpan(
  * Lightweight, anti-flicker code-fence parser.
  * Avoids heavy full Markdown AST re-allocation during rapid SSE token ticks.
  */
-private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSegment> {
-    val lines = raw.split('\n')
+internal fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSegment> {
+    val lines = raw.replace("\r\n", "\n").split('\n')
     val result = mutableListOf<MessageSegment>()
     val prose = StringBuilder()
     fun flushProse() {
@@ -180,15 +180,11 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
         val fence = Regex("^( *)(`{3,}|~{3,})(.*)$").matchEntire(line)
         val fenceIndent = fence?.groupValues?.get(1)?.length ?: 99
         val fenceAllowed = fenceIndent <= 3 || (inListContext && fenceIndent <= 12)
-        // A same-line closing run is an inline code span (e.g. ```ls -la```),
-        // not a fenced block. Leave it to Markwon's inline parser.
-        val hasSameLineCloser = fence?.let { match ->
-            val marker = match.groupValues[2]
-            val tail = match.groupValues[3]
-            Regex("(?<!`)${Regex.escape(marker.first().toString())}{${marker.length},}\\s*$")
-                .containsMatchIn(tail)
-        } ?: false
-        if (fence != null && fenceAllowed && !hasSameLineCloser) {
+        // CommonMark: a backtick fence cannot have a backtick after its opening run,
+        // so lines like ```ls -la``` stay inline code.
+        val isInlineSpan = fence != null && fence.groupValues[2].startsWith("`") &&
+            '`' in fence.groupValues[3]
+        if (fence != null && fenceAllowed && !isInlineSpan) {
             flushProse()
             val marker = fence.groupValues[2]
             val language = fence.groupValues[3].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
@@ -211,7 +207,10 @@ private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSe
             }
             continue
         }
-        if (line.startsWith("    ") || line.startsWith("\t")) {
+        // Indented code needs a blank line before it and cannot be list content.
+        if ((line.startsWith("    ") || line.startsWith("\t")) && !inListContext &&
+            (index == 0 || lines[index - 1].isBlank())
+        ) {
             flushProse()
             val code = StringBuilder()
             while (index < lines.size && (lines[index].startsWith("    ") || lines[index].startsWith("\t") || lines[index].isBlank())) {
@@ -428,7 +427,7 @@ fun MessageBubble(
                 IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onForkFromHere(message) }, modifier = Modifier.testTag("fork_message_button")) {
                     Icon(Icons.Rounded.AccountTree, contentDescription = stringResource(R.string.cd_fork_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                message.modelId?.let { model ->
+                if (!isUser) message.modelId?.let { model ->
                     Text(text = model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f), modifier = Modifier.padding(start = 4.dp))
                 }
             }
