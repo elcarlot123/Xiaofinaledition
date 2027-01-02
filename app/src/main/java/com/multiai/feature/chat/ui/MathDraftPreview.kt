@@ -145,12 +145,25 @@ private fun scanDelimitedMathTokens(source: String): List<DelimitedMathToken> {
     var index = 0
 
     while (index < source.length) {
-        if (source[index] == '`') {
-            val runLength = countRun(source, index, '`')
-            val close = findMatchingBacktickRun(source, index + runLength, runLength)
-            index = if (close >= 0) close + runLength else index + runLength
+        val marker = source[index]
+        if (marker == '`' || marker == '~') {
+            val runLength = countRun(source, index, marker)
+            if (runLength >= 3 && isFenceLineStart(source, index)) {
+                val closingFence = findClosingFenceRun(source, index + runLength, marker, runLength)
+                index = closingFence?.let { it.first + it.second } ?: source.length
+                continue
+            }
+            if (marker == '`') {
+                val close = findMatchingBacktickRun(source, index + runLength, runLength)
+                if (close >= 0) {
+                    index = close + runLength
+                    continue
+                }
+            }
+            index += runLength
             continue
         }
+
         if (source[index] != '$' || isEscapedMathDelimiter(source, index)) {
             index++
             continue
@@ -200,6 +213,46 @@ private fun scanDelimitedMathTokens(source: String): List<DelimitedMathToken> {
         index = close + delimiter.length
     }
     return tokens
+}
+
+private fun isFenceLineStart(source: String, index: Int): Boolean {
+    val lineStart = source.lastIndexOf('\n', index - 1) + 1
+    val prefix = source.substring(lineStart, index)
+    return prefix.length <= 3 && prefix.all { it == ' ' }
+}
+
+/**
+ * A fenced code block closes on a line containing a sufficiently long run of
+ * the same marker and no non-whitespace content after that run.
+ */
+private fun findClosingFenceRun(
+    source: String,
+    start: Int,
+    marker: Char,
+    minimumLength: Int,
+): Pair<Int, Int>? {
+    var cursor = start
+    while (cursor < source.length) {
+        val candidate = source.indexOf(marker, cursor)
+        if (candidate < 0) return null
+        val runLength = countRun(source, candidate, marker)
+        if (runLength >= minimumLength && isFenceLineStart(source, candidate)) {
+            var suffix = candidate + runLength
+            while (suffix < source.length && source[suffix] != '\n' && source[suffix] != '\r') {
+                if (source[suffix] != ' ' && source[suffix] != '\t') break
+                suffix++
+            }
+            if (
+                suffix == source.length ||
+                source[suffix] == '\n' ||
+                source[suffix] == '\r'
+            ) {
+                return candidate to runLength
+            }
+        }
+        cursor = candidate + runLength
+    }
+    return null
 }
 
 /**
