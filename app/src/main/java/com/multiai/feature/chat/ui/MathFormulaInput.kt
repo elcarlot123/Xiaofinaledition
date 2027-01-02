@@ -24,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
@@ -38,7 +37,7 @@ fun MathFormulaInput(
     modifier: Modifier = Modifier,
 ) {
     val slots = remember(node) { node.slots() }
-    var activeSlot by remember(node) { mutableStateOf<Int?>(null) }
+    var activeSlot by remember { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = modifier.fillMaxWidth(),
