@@ -149,7 +149,9 @@ private fun findDollarClosing(source: String, delimiter: String, start: Int): In
 
 private fun looksLikeStandaloneLatex(value: String): Boolean {
     if (value.isEmpty()) return false
-    val knownCommand = listOf("\\frac", "\\sqrt", "\\int", "\\sum").any(value::startsWith)
+    val knownCommand = listOf("\\frac", "\\sqrt", "\\int", "\\sum").any { command ->
+        value.startsWith(command) && value.getOrNull(command.length)?.isLetter() != true
+    }
     val compactScript = (value.contains('^') || value.contains('_')) && value.any(Char::isLetterOrDigit)
     if (!knownCommand && (!compactScript || value.any(Char::isWhitespace))) return false
     val parsed = MathLatexParser.parse(value)
