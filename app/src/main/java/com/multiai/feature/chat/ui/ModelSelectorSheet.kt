@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.multiai.core.designsystem.components.rainbowShimmerBorder
 import com.multiai.core.network.model.TenantPublicModelDto
 
 data class RelayModelOption(
@@ -82,6 +83,18 @@ fun ModelSelectorSheet(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (isSelected) {
+                                Modifier.rainbowShimmerBorder(
+                                    shape = RoundedCornerShape(14.dp),
+                                    width = 1.dp,
+                                    alpha = 0.7f,
+                                    smokeEnabled = false,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .testTag("model_option_${option.publicModelId}"),
                 ) {
                     Row(
