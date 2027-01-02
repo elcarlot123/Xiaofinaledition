@@ -16,6 +16,15 @@ class SelectedMessagePromptTest {
     }
 
     @Test
+    fun preservesLatexSourceInSelectedMessage() {
+        val source = "Evaluate \\(x^2 + \\frac{1}{2}\\)"
+
+        val result = SelectedMessagePrompt.onlyMessage(source)
+
+        assertEquals(source, result.single().content)
+    }
+
+    @Test
     fun emptySelectionDoesNotCreatePrompt() {
         assertEquals(emptyList<RelayChatMessageDto>(), SelectedMessagePrompt.onlyMessage("  "))
     }
