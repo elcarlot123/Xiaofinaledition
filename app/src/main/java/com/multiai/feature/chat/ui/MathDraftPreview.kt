@@ -60,6 +60,49 @@ fun parseMathDraftSegments(value: String): List<MathDraftSegment> {
 }
 
 
+private fun countRun(source: String, start: Int, char: Char): Int {
+    var end = start
+    while (end < source.length && source[end] == char) end++
+    return end - start
+}
+
+private fun findMatchingBacktickRun(source: String, start: Int, length: Int): Int {
+    var cursor = start
+    while (cursor < source.length) {
+        val candidate = source.indexOf('`', cursor)
+        if (candidate < 0) return -1
+        val runLength = countRun(source, candidate, '`')
+        if (runLength == length) return candidate
+        cursor = candidate + runLength
+    }
+    return -1
+}
+
+private fun findDollarClosing(source: String, delimiter: String, start: Int): Int {
+    var cursor = start
+    var braceDepth = 0
+    while (cursor <= source.length - delimiter.length) {
+        val char = source[cursor]
+        if (isEscapedMathDelimiter(source, cursor)) {
+            cursor++
+            continue
+        }
+        when (char) {
+            '{' -> braceDepth++
+            '}' -> if (braceDepth > 0) braceDepth--
+        }
+        if (
+            braceDepth == 0 &&
+            source.startsWith(delimiter, cursor) &&
+            !isEscapedMathDelimiter(source, cursor)
+        ) {
+            return cursor
+        }
+        cursor++
+    }
+    return -1
+}
+
 private data class DelimitedMathToken(
     val start: Int,
     val endExclusive: Int,
