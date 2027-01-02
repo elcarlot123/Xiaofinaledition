@@ -55,3 +55,16 @@ private var formulaCounter: Long = 0L
 
 @Synchronized
 private fun nextFormulaId(): Long = ++formulaCounter
+
+
+/**
+ * Appends one inline formula to the existing draft without discarding typed text.
+ * The app's current send contract remains a single Markdown-compatible String.
+ */
+fun appendFormulaToComposerText(currentText: String, formulaLatex: String): String {
+    if (formulaLatex.isBlank()) return currentText
+    val inlineFormula = "\$\${formulaLatex}\$"
+    if (currentText.isBlank()) return inlineFormula
+    val separator = if (currentText.last().isWhitespace()) "" else " "
+    return currentText + separator + inlineFormula
+}
