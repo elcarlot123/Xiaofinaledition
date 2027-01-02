@@ -147,13 +147,21 @@ class MathDraftPreviewTest {
 
     @Test
     fun replacementUsesPreviewSegmentIndexNotFormulaOrdinal() {
-        val source = "first text \\$a\\$ middle text \\$b\\$ ending \\$c\\$"
-        val expected = "first text \\$a\\$ middle text \\$b\\$ ending \\$updated\\$"
+        val delimiter = "\$"
+        val source = "first text " + delimiter + "a" + delimiter + " middle text " + delimiter + "b" + delimiter + " ending " + delimiter + "c" + delimiter
+        val expected = "first text " + delimiter + "a" + delimiter + " middle text " + delimiter + "b" + delimiter + " ending " + delimiter + "updated" + delimiter
         val segments = parseMathDraftSegments(source)
         assertEquals(5, segments.size)
         assertEquals(expected, replaceMathDraftFormula(source, 4, "updated"))
     }
 
+    @Test
+    fun textSegmentIndexCannotAccidentallyReplaceAFormula() {
+        val delimiter = "\$"
+        val source = "leading " + delimiter + "a" + delimiter + " trailing"
+        assertEquals(source, replaceMathDraftFormula(source, 0, "changed"))
+        assertEquals(source, replaceMathDraftFormula(source, 2, "changed"))
+    }
     @Test
     fun textSegmentIndexCannotAccidentallyReplaceAFormula() {
         val source = "leading \\$a\\$ trailing"
