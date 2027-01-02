@@ -472,6 +472,7 @@ private fun MarkdownText(
         factory = { viewContext ->
             TextView(viewContext).apply {
                 setTextIsSelectable(true)
+                val selectableView = this
                 customSelectionActionModeCallback = object : ActionMode.Callback {
                     override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                         menu.add(0, 9101, 10, "Ask AI in this chat")
@@ -483,10 +484,11 @@ private fun MarkdownText(
 
                     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
                         if (item.itemId != 9101 && item.itemId != 9102) return false
-                        val start = selectionStart
-                        val end = selectionEnd
-                        if (start < 0 || end <= start || end > text.length) return false
-                        val selected = text.subSequence(start, end).toString()
+                        val start = selectableView.selectionStart
+                        val end = selectableView.selectionEnd
+                        val renderedText = selectableView.text
+                        if (start < 0 || end <= start || end > renderedText.length) return false
+                        val selected = renderedText.subSequence(start, end).toString()
                         val inNewThread = item.itemId == 9102
                         mode.finish()
                         if (selected.isNotBlank()) onAskSelectedMessage(selected, inNewThread)
