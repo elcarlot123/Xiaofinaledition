@@ -144,8 +144,16 @@ class MathDraftPreviewTest {
     @Test
     fun replacesDisplayFormulaByOriginalRange() {
         val source = "before \\$x\\$ and \\$\\$a+b\\$\\$ end"
-        val expected = "before \\$x\\$ and \\$result\\$ end"
+        val expected = "before \\$x\\$ and \\$\\$result\\$\\$ end"
         assertEquals(expected, replaceMathDraftFormula(source, 1, "result"))
+    }
+
+    @Test
+    fun recognizesFormulaWithUnitAsMathInsteadOfCurrency() {
+        val segments = parseMathDraftSegments("Mass: \\$10kg\\$")
+        assertEquals(2, segments.size)
+        assertEquals(MathDraftSegment.Text("Mass: "), segments.first())
+        assertTrue(segments.last() is MathDraftSegment.Formula)
     }
 
     @Test
