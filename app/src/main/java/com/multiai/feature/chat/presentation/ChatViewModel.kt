@@ -1651,8 +1651,25 @@ class ChatViewModel(
         _streamingMessageId.value = null
     }
 
-    fun sendMessage(attachmentParts: List<Map<String, Any>> = emptyList()) {
-        val text = _composerText.value.trim()
+    fun askSelectedMessage(selectedText: String, inNewThread: Boolean) {
+        val prompt = selectedText.trim()
+        if (prompt.isEmpty() || _streamingMessageId.value != null) return
+        sendMessage(
+            isolatedPrompt = true,
+            messageOverride = prompt,
+            clearComposer = false,
+            startNewThread = inNewThread,
+        )
+    }
+
+    fun sendMessage(
+        attachmentParts: List<Map<String, Any>> = emptyList(),
+        isolatedPrompt: Boolean = false,
+        messageOverride: String? = null,
+        clearComposer: Boolean = true,
+        startNewThread: Boolean = false,
+    ) {
+        val text = (messageOverride ?: _composerText.value).trim()
         val snap = sessionStore.sessionState.value
         if ((text.isEmpty() && attachmentParts.isEmpty()) || !snap.chatEnabled || _streamingMessageId.value != null) return
         if (attachmentParts.isNotEmpty() && !SecretRedactor.isSafeRelayBaseUrl(snap.relayBaseUrl)) {
@@ -1678,11 +1695,11 @@ class ChatViewModel(
             return
         }
 
-        _composerText.value = ""
+        if (clearComposer) _composerText.value = ""
 
         activeStreamJob = viewModelScope.launch {
             val now = System.currentTimeMillis()
-            val threadId = _activeThreadId.value ?: UUID.randomUUID().toString().also { newId ->
+            val threadId = (if (startNewThread) null else _activeThreadId.value) ?: UUID.randomUUID().toString().also { newId ->
                 val autoTitle = text.lineSequence().firstOrNull()?.take(38).orEmpty().ifBlank { "Lampiran" }
                 chatDao.upsertThread(
                     ThreadEntity(
@@ -1732,7 +1749,9 @@ class ChatViewModel(
             }
 
             // Prepare streaming assistant message with 60ms throttled UI flush
-            val history = chatDao.getMessagesSnapshot(threadId).map { message ->
+            val history = if (isolatedPrompt) {
+                SelectedMessagePrompt.onlyMessage(text)
+            } else chatDao.getMessagesSnapshot(threadId).map { message ->
                 if (message.id == userMsg.id && attachmentParts.isNotEmpty()) {
                     val parts = mutableListOf<Map<String, Any>>()
                     if (text.isNotBlank()) parts.add(mapOf("type" to "text", "text" to text))

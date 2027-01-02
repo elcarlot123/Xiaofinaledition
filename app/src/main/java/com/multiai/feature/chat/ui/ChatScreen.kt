@@ -115,6 +115,7 @@ fun ChatScreen(
     onToggleCompactMode: () -> Unit,
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromMessage: (MessageEntity) -> Unit,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
     onSelectThemePreset: (String) -> Unit,
     onBuildRedactedExport: () -> String,
     onOpenPackageCatalog: () -> Unit,
@@ -708,6 +709,10 @@ fun ChatScreen(
                                     isStreaming = msg.id == streamingMessageId,
                                     onTogglePin = onTogglePin,
                                     onForkFromHere = onForkFromMessage,
+                                    onAskSelectedMessage = onAskSelectedMessage,
+                                    onPasteMessageToComposer = { pasted ->
+                                        onComposerChange(if (composerText.isBlank()) pasted else composerText.trimEnd() + "\n" + pasted)
+                                    },
                                 )
                             }
                         }

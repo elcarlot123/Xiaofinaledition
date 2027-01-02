@@ -4,6 +4,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.Selection
+import android.text.Spannable
+import android.text.method.LinkMovementMethod
 import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.widget.TextView
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Chat
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -42,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +78,7 @@ import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import kotlinx.coroutines.delay
 import org.commonmark.node.Code
 
-private sealed interface MessageSegment {
+internal sealed interface MessageSegment {
     data class Prose(val text: String) : MessageSegment
     data class CodeBlock(val language: String, val code: String) : MessageSegment
 }
@@ -156,32 +161,72 @@ private class SoftInlineCodeSpan(
  * Lightweight, anti-flicker code-fence parser.
  * Avoids heavy full Markdown AST re-allocation during rapid SSE token ticks.
  */
-private fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSegment> {
-    if (!raw.contains("```")) {
-        return listOf(MessageSegment.Prose(raw))
-    }
-    val segments = mutableListOf<MessageSegment>()
-    val parts = raw.split("```")
-    parts.forEachIndexed { index, part ->
-        if (index % 2 == 0) {
-            if (part.isNotBlank()) segments.add(MessageSegment.Prose(part.trim('\n')))
-        } else {
-            val firstNewline = part.indexOf('\n')
-            val lang: String
-            val codeBody: String
-            if (firstNewline >= 0) {
-                lang = part.substring(0, firstNewline).trim().ifEmpty { "code" }
-                codeBody = part.substring(firstNewline + 1).trimEnd()
-            } else {
-                lang = if (isStreaming) "stream" else "code"
-                codeBody = part
-            }
-            if (codeBody.isNotEmpty() || !isStreaming) {
-                segments.add(MessageSegment.CodeBlock(language = lang, code = codeBody))
-            }
+internal fun splitIntoSegments(raw: String, isStreaming: Boolean): List<MessageSegment> {
+    val lines = raw.replace("\r\n", "\n").split('\n')
+    val result = mutableListOf<MessageSegment>()
+    val prose = StringBuilder()
+    fun flushProse() {
+        if (prose.isNotEmpty()) {
+            result += MessageSegment.Prose(prose.toString().trimEnd('\n'))
+            prose.clear()
         }
     }
-    return if (segments.isEmpty()) listOf(MessageSegment.Prose(raw)) else segments
+    var index = 0
+    var inListContext = false
+    while (index < lines.size) {
+        val line = lines[index]
+        val listMarker = Regex("^ {0,3}(?:[-+*]|\\d+[.)])\\s+.*$").matches(line)
+        if (listMarker) inListContext = true else if (line.isNotEmpty() && !line.startsWith(' ')) inListContext = false
+        val fence = Regex("^( *)(`{3,}|~{3,})(.*)$").matchEntire(line)
+        val fenceIndent = fence?.groupValues?.get(1)?.length ?: 99
+        val fenceAllowed = fenceIndent <= 3 || (inListContext && fenceIndent <= 12)
+        // CommonMark: a backtick fence cannot have a backtick after its opening run,
+        // so lines like ```ls -la``` stay inline code.
+        val isInlineSpan = fence != null && fence.groupValues[2].startsWith("`") &&
+            '`' in fence.groupValues[3]
+        if (fence != null && fenceAllowed && !isInlineSpan) {
+            flushProse()
+            val marker = fence.groupValues[2]
+            val language = fence.groupValues[3].trim().substringBefore(' ').ifBlank { if (isStreaming) "stream" else "code" }
+            val code = StringBuilder()
+            index++
+            var closed = false
+            while (index < lines.size) {
+                val candidate = lines[index]
+                val closeTrimmed = candidate.trimStart()
+                val closesFence = closeTrimmed.firstOrNull() == marker.first() &&
+                    closeTrimmed.takeWhile { it == marker.first() }.length >= marker.length &&
+                    closeTrimmed.dropWhile { it == marker.first() }.isBlank()
+                if (closesFence) { closed = true; index++; break }
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(candidate)
+                index++
+            }
+            if (code.isNotEmpty() || !isStreaming || closed) {
+                result += MessageSegment.CodeBlock(language, code.toString().trimEnd('\n'))
+            }
+            continue
+        }
+        // Indented code needs a blank line before it and cannot be list content.
+        if ((line.startsWith("    ") || line.startsWith("\t")) && !inListContext &&
+            (index == 0 || lines[index - 1].isBlank())
+        ) {
+            flushProse()
+            val code = StringBuilder()
+            while (index < lines.size && (lines[index].startsWith("    ") || lines[index].startsWith("\t") || lines[index].isBlank())) {
+                if (code.isNotEmpty()) code.append('\n')
+                code.append(if (lines[index].startsWith("\t")) lines[index].drop(1) else lines[index].drop(4))
+                index++
+            }
+            if (code.isNotEmpty()) result += MessageSegment.CodeBlock("code", code.toString().trimEnd('\n'))
+            continue
+        }
+        if (prose.isNotEmpty()) prose.append('\n')
+        prose.append(line)
+        index++
+    }
+    flushProse()
+    return result.ifEmpty { listOf(MessageSegment.Prose(raw)) }
 }
 
 @Composable
@@ -190,6 +235,8 @@ fun MessageBubble(
     isStreaming: Boolean,
     onTogglePin: (MessageEntity) -> Unit,
     onForkFromHere: (MessageEntity) -> Unit,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
+    onPasteMessageToComposer: (String) -> Unit,
     modifier: Modifier = Modifier,
     codeBlockRadius: Dp = 22.dp,
     inlineCodeRadius: Dp = 8.dp,
@@ -198,11 +245,6 @@ fun MessageBubble(
     val preset = LocalXiaoPreset.current
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
-
-    // Only re-split fenced blocks when content changes cleanly; avoids heavy AST churn per tick
-    val segments = remember(message.content, isStreaming) {
-        splitIntoSegments(message.content, isStreaming)
-    }
 
     val userShape = RoundedCornerShape(
         topStart = 20.dp,
@@ -288,31 +330,27 @@ fun MessageBubble(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val segments = splitIntoSegments(message.content, isStreaming)
                         segments.forEach { segment ->
                             when (segment) {
-                                is MessageSegment.Prose -> {
-                                    MarkdownText(
-                                        text = if (isStreaming && segment == segments.last()) {
-                                            "${segment.text} ▍"
-                                        } else {
-                                            segment.text
-                                        },
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fillMaxWidth = false,
-                                        inlineCodeRadius = inlineCodeRadius,
-                                    )
-                                }
-                                is MessageSegment.CodeBlock -> {
-                                    CodeBlockCard(
-                                        language = segment.language,
-                                        code = segment.code,
-                                        cornerRadius = codeBlockRadius,
-                                        onCopy = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
-                                        },
-                                    )
-                                }
+                                is MessageSegment.Prose -> MarkdownText(
+                                    text = if (isStreaming && segment == segments.last()) "${segment.text} ▍" else segment.text,
+                                    sourceText = segment.text,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fillMaxWidth = false,
+                                    inlineCodeRadius = inlineCodeRadius,
+                                    onAskSelectedMessage = onAskSelectedMessage,
+                                    onPasteMessageToComposer = onPasteMessageToComposer,
+                                )
+                                is MessageSegment.CodeBlock -> CodeBlockCard(
+                                    language = segment.language,
+                                    code = segment.code,
+                                    cornerRadius = codeBlockRadius,
+                                    onCopy = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
+                                    },
+                                )
                             }
                         }
                     }
@@ -339,99 +377,58 @@ fun MessageBubble(
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val segments = splitIntoSegments(message.content, isStreaming)
                 segments.forEach { segment ->
                     when (segment) {
-                        is MessageSegment.Prose -> {
-                            MarkdownText(
-                                text = if (isStreaming && segment == segments.last()) {
-                                    "${segment.text} ▍"
-                                } else {
-                                    segment.text
-                                },
-                                color = if (message.isError) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                fillMaxWidth = true,
-                                inlineCodeRadius = inlineCodeRadius,
-                            )
-                        }
-                        is MessageSegment.CodeBlock -> {
-                            CodeBlockCard(
-                                language = segment.language,
-                                code = segment.code,
-                                cornerRadius = codeBlockRadius,
-                                onCopy = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
-                                },
-                            )
-                        }
+                        is MessageSegment.Prose -> MarkdownText(
+                            text = if (isStreaming && segment == segments.last()) "${segment.text} ▍" else segment.text,
+                            sourceText = segment.text,
+                            color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            fillMaxWidth = true,
+                            inlineCodeRadius = inlineCodeRadius,
+                            onAskSelectedMessage = onAskSelectedMessage,
+                            onPasteMessageToComposer = onPasteMessageToComposer,
+                        )
+                        is MessageSegment.CodeBlock -> CodeBlockCard(
+                            language = segment.language,
+                            code = segment.code,
+                            cornerRadius = codeBlockRadius,
+                            onCopy = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipboard.setText(AnnotatedString(SecretRedactor.redact(segment.code)))
+                            },
+                        )
                     }
                 }
             }
         }
 
-        // Action row for assistant messages (48dp accessible IconButtons)
-        if (!isUser && !isStreaming) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(start = 2.dp),
-            ) {
-                IconButton(
+        // Native TextView long-press selects a word and keeps Android's selection handles.
+        // Ask AI actions use only the range selected in the native selection toolbar.
+        if (!isStreaming) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 2.dp)) {
+                if (!isUser) IconButton(
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         clipboard.setText(AnnotatedString(SecretRedactor.redact(message.content)))
                     },
                     modifier = Modifier.testTag("copy_message_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy message",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy message", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onTogglePin(message)
-                    },
-                    modifier = Modifier.testTag("pin_message_button"),
-                ) {
+                IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); onTogglePin(message) }, modifier = Modifier.testTag("pin_message_button")) {
                     Icon(
                         imageVector = if (message.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
                         contentDescription = stringResource(R.string.cd_pin_message),
-                        tint = if (message.isPinned) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = if (message.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp),
                     )
                 }
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onForkFromHere(message)
-                    },
-                    modifier = Modifier.testTag("fork_message_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AccountTree,
-                        contentDescription = stringResource(R.string.cd_fork_thread),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onForkFromHere(message) }, modifier = Modifier.testTag("fork_message_button")) {
+                    Icon(Icons.Rounded.AccountTree, contentDescription = stringResource(R.string.cd_fork_thread), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                 }
-                message.modelId?.let { model ->
-                    Text(
-                        text = model,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
+                if (!isUser) message.modelId?.let { model ->
+                    Text(text = model, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f), modifier = Modifier.padding(start = 4.dp))
                 }
             }
         }
@@ -445,9 +442,12 @@ fun MessageBubble(
 @Composable
 private fun MarkdownText(
     text: String,
+    sourceText: String,
     color: Color,
     fillMaxWidth: Boolean = true,
     inlineCodeRadius: Dp = 8.dp,
+    onAskSelectedMessage: (String, Boolean) -> Unit,
+    onPasteMessageToComposer: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -457,6 +457,9 @@ private fun MarkdownText(
     val padHorizontalPx = with(density) { 6.dp.toPx() }
     val padVerticalPx = with(density) { 2.dp.toPx() }
     val cornerRadiusPx = with(density) { inlineCodeRadius.toPx() }
+    val latestSourceText = rememberUpdatedState(sourceText)
+    val latestAskSelected = rememberUpdatedState(onAskSelectedMessage)
+    val latestPasteSelected = rememberUpdatedState(onPasteMessageToComposer)
     val pillBgArgb = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f).toArgb()
     val pillTextArgb = MaterialTheme.colorScheme.onSurface.toArgb()
 
@@ -490,14 +493,24 @@ private fun MarkdownText(
             )
             .build()
     }
-    val normalizedText = remember(text) {
-        MarkdownMathSyntax.normalizeInlineLatex(text)
-    }
+    val normalized = remember(text) { MarkdownMathSyntax.normalize(text) }
+    val normalizedText = normalized.text
+    val latestTokens = rememberUpdatedState(normalized.tokens)
+    val latestAsk = rememberUpdatedState(onAskSelectedMessage)
+    val latestPaste = rememberUpdatedState(onPasteMessageToComposer)
 
     AndroidView(
         modifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(),
         factory = { viewContext ->
             TextView(viewContext).apply {
+                setTextIsSelectable(true)
+                movementMethod = LinkMovementMethod.getInstance()
+                customSelectionActionModeCallback = SelectedTextActions(
+                    view = this,
+                    tokens = { latestTokens.value },
+                    onAsk = { selected, newThread -> latestAsk.value(selected, newThread) },
+                    onPaste = { selected -> latestPaste.value(selected) },
+                )
                 includeFontPadding = false
                 setTextSize(TypedValue.COMPLEX_UNIT_PX, textSizePx)
                 setTextColor(color.toArgb())

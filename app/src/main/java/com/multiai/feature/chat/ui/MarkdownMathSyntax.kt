@@ -7,7 +7,44 @@ package com.multiai.feature.chat.ui
  * `$$` delimiters on separate lines. Markdown code spans and existing display math are preserved.
  */
 internal object MarkdownMathSyntax {
-    fun normalizeInlineLatex(source: String): String {
+    /** One formula, in source order. [original] keeps the user's delimiters. */
+    data class MathToken(val original: String, val body: String)
+
+    data class Normalized(val text: String, val tokens: List<MathToken>)
+
+    /** Position of a formula that Markwon actually rendered, taken from its span. */
+    data class FormulaRange(val start: Int, val end: Int, val latex: String)
+
+    /** Restore only complete rendered formula spans within the selected range. */
+    fun restoreSelection(
+        rendered: CharSequence,
+        selStart: Int,
+        selEnd: Int,
+        formulas: List<FormulaRange>,
+        tokens: List<MathToken>,
+    ): String {
+        if (selStart < 0 || selEnd < selStart || selEnd > rendered.length) return ""
+        val plain = rendered.subSequence(selStart, selEnd).toString()
+        val ordered = formulas.sortedBy { it.start }
+        if (ordered.size != tokens.size) return plain
+        if (ordered.indices.any { placeholder(ordered[it].latex) != placeholder(tokens[it].body) }) return plain
+        val out = StringBuilder()
+        var cursor = selStart
+        ordered.forEachIndexed { i, f ->
+            if (f.start >= cursor && f.end <= selEnd) {
+                out.append(rendered, cursor, f.start).append(tokens[i].original)
+                cursor = f.end
+            }
+        }
+        return out.append(rendered, cursor, selEnd).toString()
+    }
+
+    private fun placeholder(latex: String) = latex.replace('\n', ' ').trim()
+
+    fun normalizeInlineLatex(source: String): String = normalize(source).text
+
+    fun normalize(source: String): Normalized {
+        val tokens = mutableListOf<MathToken>()
         val output = StringBuilder(source.length + 16)
         var index = 0
         var codeDelimiterLength = 0
@@ -31,6 +68,7 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\(", index)) {
                     val closing = findUnescaped(source, "\\)", index + 2, allowNewline = false)
                     if (closing > index + 2) {
+                        tokens += MathToken(source.substring(index, closing + 2), source.substring(index + 2, closing))
                         output.append("$$")
                             .append(source, index + 2, closing)
                             .append("$$")
@@ -42,6 +80,7 @@ internal object MarkdownMathSyntax {
                 if (source.startsWith("\\[", index)) {
                     val closing = findUnescaped(source, "\\]", index + 2, allowNewline = true)
                     if (closing > index + 2) {
+                        tokens += MathToken(source.substring(index, closing + 2), source.substring(index + 2, closing))
                         output.append('\n').append('$').append('$').append('\n')
                             .append(source.substring(index + 2, closing).trim('\n'))
                             .append('\n').append('$').append('$').append('\n')
@@ -54,6 +93,15 @@ internal object MarkdownMathSyntax {
                     var runEnd = index
                     while (runEnd < source.length && source[runEnd] == '$') runEnd++
                     if (runEnd - index >= 2) {
+                        if (runEnd - index == 2) {
+                            val end = findUnescaped(source, "$$", runEnd, allowNewline = true)
+                            if (end > runEnd) {
+                                tokens += MathToken(source.substring(index, end + 2), source.substring(runEnd, end))
+                                output.append(source, index, end + 2)
+                                index = end + 2
+                                continue
+                            }
+                        }
                         output.append(source, index, runEnd)
                         index = runEnd
                         continue
@@ -67,8 +115,8 @@ internal object MarkdownMathSyntax {
                             // text literally instead of treating the prose as LaTeX.
                             output.append("\\$").append(expression).append("\\$")
                         } else {
-                            // Markwon's JLatexMath inline syntax uses `$$...$$`
-                            // on one line. Newlines are reserved for display blocks.
+                            // Markwon's JLatexMath inline syntax uses `$$...$$`.
+                            tokens += MathToken(source.substring(index, closing + 1), expression)
                             output.append("$$").append(expression).append("$$")
                         }
                         index = closing + 1
@@ -81,7 +129,7 @@ internal object MarkdownMathSyntax {
             index++
         }
 
-        return output.toString()
+        return Normalized(output.toString(), tokens)
     }
 
     private fun findClosingSingleDollar(source: String, start: Int): Int {

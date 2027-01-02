@@ -27,6 +27,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
@@ -35,12 +39,14 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import android.content.ClipDescription
 import com.example.R
 
 /**
  * Gemini-inspired floating capsule composer with quota-saver compact mode toggle,
  * inline attachment controls, compact mode toggle, and spring send/stop action.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CapsuleComposer(
     value: String,
@@ -56,6 +62,19 @@ fun CapsuleComposer(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val composerDropTarget = androidx.compose.runtime.remember(value, onValueChange) {
+        object : DragAndDropTarget {
+            override fun onDrop(event: androidx.compose.ui.draganddrop.DragAndDropEvent): Boolean {
+                val clip = event.toAndroidDragEvent().clipData ?: return false
+                if (clip.itemCount == 0) return false
+                val droppedText = clip.getItemAt(0).coerceToText(context).toString()
+                if (droppedText.isBlank()) return false
+                onValueChange(if (value.isBlank()) droppedText else value.trimEnd() + "\n" + droppedText)
+                return true
+            }
+        }
+    }
     val canSend = (value.isNotBlank() || hasAttachments) && chatEnabled && !isStreaming
 
     val actionBg by animateColorAsState(
@@ -124,6 +143,12 @@ fun CapsuleComposer(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .dragAndDropTarget(
+                                shouldStartDragAndDrop = { event ->
+                                    event.toAndroidDragEvent().clipDescription.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN)
+                                },
+                                target = composerDropTarget,
+                            )
                             .testTag("composer_input"),
                     )
                 }

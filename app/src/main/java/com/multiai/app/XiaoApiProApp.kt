@@ -149,6 +149,7 @@ fun XiaoApiProApp(container: AppContainer) {
                     onToggleCompactMode = vm::toggleCompactMode,
                     onTogglePin = vm::togglePin,
                     onForkFromMessage = vm::forkFromMessage,
+                    onAskSelectedMessage = vm::askSelectedMessage,
                     onSelectThemePreset = vm::setThemePreset,
                     onBuildRedactedExport = vm::buildRedactedExport,
                     onOpenPackageCatalog = { vm.navigateTo(AppDestination.VOUCHER_CATALOG) },
