@@ -32,6 +32,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.multiai.core.common.result.AppResult
+import com.multiai.core.designsystem.components.rainbowShimmerBorder
 import com.multiai.core.network.model.TenantAdminChallengeResponse
 import com.multiai.core.network.model.TenantDiscoveredModelDto
 import com.multiai.core.network.model.TenantModelMappingDto
@@ -288,12 +289,26 @@ fun TenantProviderSettingsSection(
                         OutlinedButton(
                             onClick = { onTestProvider(providerSelected!!.providerId) },
                             enabled = !state.isBusy,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .rainbowShimmerBorder(
+                                    shape = RoundedCornerShape(50),
+                                    width = 1.dp,
+                                    alpha = 0.62f,
+                                    smokeEnabled = false,
+                                ),
                         ) { Text("Test Connection") }
                         OutlinedButton(
                             onClick = { onDiscoverModels(providerSelected!!.providerId) },
                             enabled = !state.isBusy,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .rainbowShimmerBorder(
+                                    shape = RoundedCornerShape(50),
+                                    width = 1.dp,
+                                    alpha = 0.62f,
+                                    smokeEnabled = false,
+                                ),
                         ) { Text("Discover Models") }
                     }
                     val enabled = providerSelected!!.status == "active"
