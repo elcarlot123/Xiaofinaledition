@@ -3,7 +3,7 @@ package com.multiai.feature.chat.ui
 /**
  * Small recursive-descent parser for the math commands accepted by the composer.
  *
- * Supported commands: \\frac, \\sqrt, \\int, \\sum, groups, powers, and subscripts.
+ * Supported commands: \frac, \sqrt, \int, \sum, groups, powers, and subscripts.
  * Unsupported commands are preserved as literal text instead of being dropped.
  */
 object MathLatexParser {
@@ -49,11 +49,11 @@ object MathLatexParser {
         private fun parseAtom(): MathFormulaNode {
             if (atEnd()) return MathFormulaNode.Text("")
             if (peek() == '{') return parseGroup()
-            if (peek() != '\\\\') {
+            if (peek() != '\\') {
                 val start = index
                 while (
                     !atEnd() && peek() != '{' && peek() != '}' &&
-                    peek() != '\\\\' && peek() != '^' && peek() != '_'
+                    peek() != '\\' && peek() != '^' && peek() != '_'
                 ) index++
                 if (index == start) index++
                 return MathFormulaNode.Text(input.substring(start, index))
@@ -68,7 +68,7 @@ object MathLatexParser {
                 "sqrt" -> MathFormulaNode.Root(parseArgument())
                 "int" -> parseOperator(isIntegral = true)
                 "sum" -> parseOperator(isIntegral = false)
-                else -> MathFormulaNode.Text("\\\\$command")
+                else -> MathFormulaNode.Text("\\$command")
             }
         }
 
@@ -97,8 +97,8 @@ object MathLatexParser {
             if (peek() == '{') return parseGroup()
             if (atEnd()) return MathFormulaNode.Text("")
             // An unbraced TeX argument is one token, not the entire following
-            // plain-text run (for example, \\frac ab means {a}/{b}).
-            if (peek() == '\\\\') return parseAtom()
+            // plain-text run (for example, \frac ab means {a}/{b}).
+            if (peek() == '\\') return parseAtom()
             val start = index
             index++
             return MathFormulaNode.Text(input.substring(start, index))
@@ -108,7 +108,7 @@ object MathLatexParser {
             while (!atEnd() && peek().isWhitespace()) index++
         }
 
-        private fun peek(): Char = input.getOrElse(index) { '\\u0000' }
+        private fun peek(): Char = input.getOrElse(index) { '\u0000' }
 
         private fun compact(nodes: List<MathFormulaNode>): MathFormulaNode {
             val flattened = nodes.flatMap {
