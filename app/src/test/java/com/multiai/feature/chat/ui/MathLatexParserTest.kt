@@ -140,7 +140,8 @@ class MathLatexParserTest {
         assertEquals(2, parsed.children.size)
         assertEquals(MathFormulaNode.Text("a+"), parsed.children[0])
         val power = parsed.children[1] as MathFormulaNode.Power
-        assertEquals("{b+c}", power.base.toLatex())
+        assertTrue(power.base is MathFormulaNode.Sequence)
+        assertEquals("b+c", power.base.toLatex())
         assertEquals("2", power.exponent.toLatex())
     }
 
