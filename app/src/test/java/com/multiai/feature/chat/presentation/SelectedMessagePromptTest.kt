@@ -1,5 +1,7 @@
 package com.multiai.feature.chat.presentation
 
+import com.multiai.core.network.model.RelayChatMessageDto
+
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
