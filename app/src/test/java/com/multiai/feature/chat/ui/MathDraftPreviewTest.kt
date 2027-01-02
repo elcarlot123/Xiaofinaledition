@@ -136,8 +136,8 @@ class MathDraftPreviewTest {
 
     @Test
     fun replacesFormulaAfterCodeSpanWithoutCountingCodeMath() {
-        val source = "code `$ignored$` then \\$x\\$ plus \\$y\\$"
-        val expected = "code `$ignored$` then \\$x\\$ plus \\$z\\$"
+        val source = "code `\$ignored\$` then \\$x\\$ plus \\$y\\$"
+        val expected = "code `\$ignored\$` then \\$x\\$ plus \\$z\\$"
         assertEquals(expected, replaceMathDraftFormula(source, 1, "z"))
     }
 
